@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-debt-delete"
+description = "Enables the debt_delete command without any pre-configured scope."
+commands.allow = ["debt_delete"]
+
+[[permission]]
+identifier = "deny-debt-delete"
+description = "Denies the debt_delete command without any pre-configured scope."
+commands.deny = ["debt_delete"]

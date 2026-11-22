@@ -1,0 +1,70 @@
+@import "tailwindcss";
+@plugin "daisyui" {
+  themes: light --default, dark --prefersdark;
+}
+
+@plugin "daisyui/theme" {
+  name: "light";
+  default: true;
+  --color-primary: #0e7c6b;
+  --color-primary-content: #ffffff;
+}
+
+/* Print: receipt/report only — no chrome, black on white. */
+@media print {
+  @page {
+    margin: 0;
+  }
+
+  body {
+    background: white !important;
+    color: black !important;
+  }
+
+  body * {
+    visibility: hidden;
+  }
+
+  .print-area,
+  .print-area * {
+    visibility: visible;
+  }
+
+  .print-area {
+    position: absolute;
+    inset-inline-start: 0;
+    top: 0;
+  }
+
+  .drawer-side,
+  .navbar,
+  button,
+  .drawer-overlay,
+  .modal-action {
+    display: none !important;
+  }
+
+  dialog {
+    position: static !important;
+    border: none !important;
+  }
+
+  dialog::backdrop {
+    display: none !important;
+  }
+
+  dialog .modal-box {
+    box-shadow: none !important;
+    border: none !important;
+    background: transparent !important;
+  }
+
+  .print-area,
+  .print-area * {
+    background: transparent !important;
+    box-shadow: none !important;
+    color: black !important;
+  }
+}
+
+

@@ -1,0 +1,144 @@
+//! Strict JSON boundaries shared by native callers and the Tauri adapters.
+//! Hold Store for decoding/services, releasing it between selection begin/complete.
+#![cfg(windows)]
+
+use crate::{
+    backup, candidate,
+    db::{Identity, Paths},
+    dto::{self, AppStatus, PublicEnvelope},
+    error::{ApiError, Result},
+    setup,
+    state::{Gate, Generation, Store},
+    time::UtcMicros,
+};
+use serde_json::Value;
+use std::path::PathBuf;
+use uuid::Uuid;
+
+/// One Rust-owned save attempt, consumed under Store after the dialog.
+/// Candidate preparation/discard does not change this read-only authority.
+pub struct BackupSelection {
+    generation: Generation,
+    actor: dto::Id,
+    paths: Paths,
+    identity: Identity,
+    database_path: PathBuf,
+    suggested_basename: String,
+}
+
+impl BackupSelection {
+    pub fn suggested_basename(&self) -> &str {
+        &self.suggested_basename
+    }
+}
+
+/// Decode and authorize without creating files or changing Store authority.
+pub fn backup_create_begin(store: &mut Store, body: Value) -> Result<BackupSelection> {
+    let request = dto::decode::<dto::AuthEnvelope<dto::Empty>>(body)?.request;
+    let generation = store.generation(&request.session_id)?;
+    let actor = store.authorize(&generation, Gate::Admin)?;
+    let database = store.database.as_ref().ok_or_else(ApiError::internal)?;
+    if database.identity.dataset_epoch != generation.dataset_epoch {
+        return Err(ApiError::new("stale_session", "Sign in again."));
+    }
+    let shop_time = UtcMicros::now()
+        .datetime()?
+        .with_timezone(&chrono_tz::Asia::Damascus);
+    Ok(BackupSelection {
+        generation,
+        actor: actor.id,
+        paths: store.paths.clone(),
+        identity: database.identity.clone(),
+        database_path: database
+            .connection
+            .path()
+            .map(PathBuf::from)
+            .ok_or_else(ApiError::internal)?,
+        suggested_basename: format!(
+            "Safqa-{}-{}.sqlite3",
+            shop_time.format("%Y%m%d-%H%M%S"),
+            Uuid::new_v4()
+        ),
+    })
+}
+
+/// Revalidate even cancellation or failed native path conversion. The caller
+/// holds Store throughout the borrowed core snapshot and verified publication.
+pub fn complete_backup_selection(
+    store: &mut Store,
+    selection: BackupSelection,
+    selected: Result<Option<PathBuf>>,
+) -> Result<Option<dto::BackupResult>> {
+    let actor = store.authorize(&selection.generation, Gate::Admin)?;
+    let database = store.database.as_ref().ok_or_else(ApiError::internal)?;
+    if actor.id != selection.actor
+        || database.identity != selection.identity
+        || database.connection.path().map(PathBuf::from) != Some(selection.database_path)
+        || [
+            (&store.paths.root, &selection.paths.root),
+            (&store.paths.database, &selection.paths.database),
+            (&store.paths.backups, &selection.paths.backups),
+            (&store.paths.staging, &selection.paths.staging),
+            (&store.paths.recovery, &selection.paths.recovery),
+            (&store.paths.logs, &selection.paths.logs),
+        ]
+        .iter()
+        .any(|(current, original)| current != original)
+    {
+        return Err(ApiError::new("stale_session", "Sign in again."));
+    }
+    let Some(destination) = selected? else {
+        return Ok(None);
+    };
+    backup::create_manual_snapshot(database, &store.paths, &destination).map(Some)
+}
+
+/// Decode before any service/state effects. Release Store after receiving this
+/// token, then call candidate::complete_legacy_import_selection under Store again.
+pub fn import_prepare_begin(
+    store: &mut Store,
+    body: Value,
+) -> Result<candidate::LegacyImportSelection> {
+    let _input = dto::decode::<PublicEnvelope<dto::Empty>>(body)?.input;
+    candidate::begin_legacy_import_selection(store)
+}
+
+/// Decode the public dual-mode envelope before any scope or authorization work.
+pub fn restore_prepare_begin(
+    store: &mut Store,
+    body: Value,
+) -> Result<candidate::RestoreSelection> {
+    let input = dto::decode::<PublicEnvelope<dto::RestorePrepare>>(body)?.input;
+    candidate::begin_restore_selection(store, input.session_id.as_deref())
+}
+
+pub fn setup_create(store: &mut Store, body: Value) -> Result<AppStatus> {
+    let input = dto::decode::<PublicEnvelope<dto::SetupCreate>>(body)?.input;
+    setup::setup_create(store, &input)
+}
+
+pub fn import_apply(store: &mut Store, body: Value) -> Result<AppStatus> {
+    let input = dto::decode::<PublicEnvelope<dto::ImportApply>>(body)?.input;
+    candidate::apply_legacy_import(
+        store,
+        &input.candidate_id,
+        Some(&input.username),
+        Some(&input.password),
+    )
+}
+
+pub fn restore_apply(store: &mut Store, body: Value) -> Result<AppStatus> {
+    let input = dto::decode::<PublicEnvelope<dto::RestoreApply>>(body)?.input;
+    candidate::apply_restore(
+        store,
+        &input.candidate_id,
+        input.session_id.as_deref(),
+        input.username.as_deref(),
+        input.password.as_deref(),
+    )
+}
+
+pub fn candidate_discard(store: &mut Store, body: Value) -> Result<()> {
+    let input = dto::decode::<PublicEnvelope<dto::CandidateDiscard>>(body)?.input;
+    candidate::discard_candidate(store, &input.candidate_id, input.session_id.as_deref())
+}

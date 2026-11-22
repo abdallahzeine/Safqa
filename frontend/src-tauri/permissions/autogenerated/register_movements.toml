@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-register-movements"
+description = "Enables the register_movements command without any pre-configured scope."
+commands.allow = ["register_movements"]
+
+[[permission]]
+identifier = "deny-register-movements"
+description = "Denies the register_movements command without any pre-configured scope."
+commands.deny = ["register_movements"]

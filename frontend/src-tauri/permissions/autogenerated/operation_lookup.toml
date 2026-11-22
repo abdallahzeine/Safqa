@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-operation-lookup"
+description = "Enables the operation_lookup command without any pre-configured scope."
+commands.allow = ["operation_lookup"]
+
+[[permission]]
+identifier = "deny-operation-lookup"
+description = "Denies the operation_lookup command without any pre-configured scope."
+commands.deny = ["operation_lookup"]

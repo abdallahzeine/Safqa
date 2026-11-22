@@ -1,0 +1,49 @@
+[package]
+name = "safqa-desktop"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.90"
+default-run = "desktop"
+publish = false
+
+[lib]
+name = "safqa"
+crate-type = ["lib", "staticlib", "cdylib"]
+
+[[bin]]
+name = "desktop"
+path = "src/main.rs"
+required-features = ["desktop"]
+
+[[bin]]
+name = "maintenance"
+path = "src/bin/maintenance.rs"
+required-features = ["maintenance-cli"]
+
+[features]
+default = ["desktop"]
+desktop = ["dep:tauri", "dep:tauri-build", "dep:tauri-plugin-single-instance", "dep:tauri-plugin-dialog"]
+maintenance-cli = ["windows-sys/Win32_System_Console"]
+
+[build-dependencies]
+tauri-build = { version = "2", optional = true }
+
+[dependencies]
+argon2 = { version = "=0.6.0", default-features = false, features = ["alloc", "getrandom", "password-hash"] }
+base64 = { version = "=0.23.1", default-features = false }
+chrono = { version = "0.4", features = ["serde"] }
+chrono-tz = "0.10"
+pbkdf2 = { version = "=0.12.2", default-features = false, features = ["hmac"] }
+rusqlite = { version = "0.43", default-features = false, features = ["bundled", "backup"] }
+rust_decimal = { version = "1.43", default-features = false, features = ["std"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+sha2 = "0.10"
+subtle = { version = "=2.6.1", default-features = false }
+uuid = { version = "1", features = ["v4", "serde"] }
+tauri = { version = "2", optional = true }
+tauri-plugin-single-instance = { version = "2", optional = true }
+tauri-plugin-dialog = { version = "2", optional = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }

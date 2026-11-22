@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-product-save"
+description = "Enables the product_save command without any pre-configured scope."
+commands.allow = ["product_save"]
+
+[[permission]]
+identifier = "deny-product-save"
+description = "Denies the product_save command without any pre-configured scope."
+commands.deny = ["product_save"]

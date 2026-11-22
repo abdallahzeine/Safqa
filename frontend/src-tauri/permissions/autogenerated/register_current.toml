@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-register-current"
+description = "Enables the register_current command without any pre-configured scope."
+commands.allow = ["register_current"]
+
+[[permission]]
+identifier = "deny-register-current"
+description = "Denies the register_current command without any pre-configured scope."
+commands.deny = ["register_current"]

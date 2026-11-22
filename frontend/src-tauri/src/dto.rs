@@ -1,0 +1,866 @@
+use crate::{
+    error::{ApiError, Result},
+    money::Money,
+    time::{Period, Preset, UtcMicros},
+};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use std::collections::BTreeMap;
+
+pub const MAX_SAFE_ID: i64 = 9_007_199_254_740_991;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Id(i64);
+impl Id {
+    pub fn new(value: i64) -> Result<Self> {
+        if (1..=MAX_SAFE_ID).contains(&value) {
+            Ok(Self(value))
+        } else {
+            Err(ApiError::validation("id", "Invalid identifier."))
+        }
+    }
+    pub fn value(self) -> i64 {
+        self.0
+    }
+}
+impl Serialize for Id {
+    fn serialize<S: Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        s.serialize_i64(self.0)
+    }
+}
+impl<'de> Deserialize<'de> for Id {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        Self::new(i64::deserialize(d)?).map_err(serde::de::Error::custom)
+    }
+}
+
+// A present optional field must have its declared type; JSON null is not omission.
+pub fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    d: D,
+) -> std::result::Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Empty {}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Request<T> {
+    pub session_id: String,
+    #[serde(
+        deserialize_with = "object",
+        bound(deserialize = "T: Deserialize<'de>")
+    )]
+    pub input: T,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PublicEnvelope<T> {
+    #[serde(
+        deserialize_with = "object",
+        bound(deserialize = "T: Deserialize<'de>")
+    )]
+    pub input: T,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AuthEnvelope<T> {
+    #[serde(
+        deserialize_with = "object",
+        bound(deserialize = "T: Deserialize<'de>")
+    )]
+    pub request: Request<T>,
+}
+
+// Serde structs also accept sequences; command envelopes require JSON objects.
+fn object<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    deserializer: D,
+) -> std::result::Result<T, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    if !value.is_object() {
+        return Err(serde::de::Error::custom("Expected a JSON object."));
+    }
+    T::deserialize(value).map_err(serde::de::Error::custom)
+}
+
+// Decode at the adapter boundary so serde failures use the public error envelope.
+pub fn decode<T: serde::de::DeserializeOwned>(value: serde_json::Value) -> Result<T> {
+    if !value.is_object() {
+        return Err(ApiError::validation("input", "Invalid command input."));
+    }
+    serde_json::from_value(value)
+        .map_err(|_| ApiError::validation("input", "Invalid command input."))
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "snake_case")]
+pub enum Method {
+    Cash,
+    Card,
+    Other,
+}
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Role {
+    Admin,
+    User,
+}
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "snake_case")]
+pub enum SaleStatus {
+    Paid,
+    Partial,
+    Debt,
+}
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum DebtStatus {
+    Open,
+    Paid,
+    Cancelled,
+}
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RegisterStatus {
+    Open,
+    Closed,
+}
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MovementKind {
+    Sale,
+    DebtPayment,
+    CashIn,
+    CashOut,
+}
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CashKind {
+    CashIn,
+    CashOut,
+}
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Language {
+    Ar,
+    En,
+}
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PaymentFilter {
+    Cash,
+    Card,
+    Other,
+    All,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RecoveryReason {
+    MissingDatabase,
+    CorruptDatabase,
+    NewerSchema,
+    MigrationFailed,
+    ReplacementInterrupted,
+    StorageError,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum AppStatus {
+    FirstRun {
+        schema_version: Option<u32>,
+        dataset_epoch: Option<String>,
+        reason: RecoveryReason,
+    },
+    Ready {
+        schema_version: u32,
+        dataset_epoch: String,
+        reason: Option<RecoveryReason>,
+    },
+    Recovery {
+        schema_version: Option<u32>,
+        dataset_epoch: Option<String>,
+        reason: RecoveryReason,
+    },
+}
+
+#[derive(Debug, Serialize)]
+pub struct PosUser {
+    pub id: Id,
+    pub username: String,
+    pub role: Role,
+    pub is_active: bool,
+    pub must_change_password: bool,
+    pub is_admin: bool,
+}
+#[derive(Debug, Serialize)]
+pub struct AuthSession {
+    pub session_id: String,
+    pub user: PosUser,
+}
+#[derive(Debug, Serialize)]
+pub struct Variant {
+    pub id: Id,
+    pub product: Id,
+    pub name: String,
+    pub price: Money,
+    pub is_active: bool,
+    pub sort_order: u32,
+}
+#[derive(Debug, Serialize)]
+pub struct Product {
+    pub id: Id,
+    pub name: String,
+    pub category: String,
+    pub price: Money,
+    pub is_active: bool,
+    pub created_at: UtcMicros,
+    pub updated_at: UtcMicros,
+    pub variants: Vec<Variant>,
+}
+#[derive(Debug, Serialize, Deserialize)]
+pub struct SaleItem {
+    pub id: Id,
+    pub sale: Id,
+    pub product: Id,
+    pub product_name: String,
+    pub variant: Option<Id>,
+    pub variant_name: String,
+    pub unit_price: Money,
+    pub quantity: u32,
+    pub line_total: Money,
+}
+#[derive(Debug, Serialize, Deserialize)]
+pub struct SalePayment {
+    pub id: Id,
+    pub sale: Id,
+    pub amount: Money,
+    pub method: Method,
+    pub occurred_at: UtcMicros,
+    pub recorded_by: Option<Id>,
+    pub cash_attached: Option<bool>,
+}
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Sale {
+    pub id: Id,
+    pub order_number: u64,
+    pub occurred_at: UtcMicros,
+    pub total: Money,
+    pub status: SaleStatus,
+    pub method: Method,
+    pub amount_paid: Money,
+    pub remaining: Money,
+    pub created_by: Option<Id>,
+    pub created_by_username: Option<String>,
+    pub is_cancelled: bool,
+    pub client_reference: Option<String>,
+    pub notes: String,
+    pub items: Vec<SaleItem>,
+    pub payments: Vec<SalePayment>,
+}
+#[derive(Debug, Serialize, Deserialize)]
+pub struct SaleCreated {
+    pub sale: Sale,
+    pub cash_attached: Option<bool>,
+    pub duplicate: bool,
+}
+#[derive(Debug, Serialize)]
+pub struct SaleCancelled {
+    pub sale: Sale,
+    pub duplicate: bool,
+}
+#[derive(Debug, Serialize, Deserialize)]
+pub struct DebtPayment {
+    pub id: Id,
+    pub debt: Id,
+    pub amount: Money,
+    pub method: Method,
+    pub occurred_at: UtcMicros,
+    pub recorded_by: Option<Id>,
+    pub cash_attached: Option<bool>,
+}
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Debt {
+    pub id: Id,
+    pub customer_name: String,
+    pub sale: Option<Id>,
+    pub original_amount: Money,
+    pub remaining_balance: Money,
+    pub status: DebtStatus,
+    pub notes: String,
+    pub created_by: Option<Id>,
+    pub created_at: UtcMicros,
+    pub updated_at: UtcMicros,
+    pub payments: Vec<DebtPayment>,
+}
+#[derive(Debug, Serialize, Deserialize)]
+pub struct DebtCreated {
+    pub debt: Debt,
+    pub duplicate: bool,
+}
+#[derive(Debug, Serialize, Deserialize)]
+pub struct DebtPaymentCreated {
+    pub payment: DebtPayment,
+    pub debt: Debt,
+    pub sale: Option<Sale>,
+    pub duplicate: bool,
+}
+#[derive(Debug, Serialize)]
+pub struct Outstanding {
+    pub customer_name: String,
+    pub total_outstanding: String,
+    pub count: u64,
+}
+#[derive(Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum LedgerEntry {
+    Debt {
+        id: Id,
+        amount: Money,
+        remaining_balance: Money,
+        status: DebtStatus,
+        occurred_at: UtcMicros,
+        sale_id: Option<Id>,
+        order_number: Option<u64>,
+        notes: String,
+    },
+    Payment {
+        id: Id,
+        amount: Money,
+        method: Method,
+        occurred_at: UtcMicros,
+        debt_id: Id,
+        recorded_by: Option<Id>,
+    },
+}
+#[derive(Debug, Serialize)]
+pub struct CustomerLedger {
+    pub customer_name: String,
+    pub entries: Vec<LedgerEntry>,
+    pub total_remaining: String,
+    pub debt_count: u64,
+    pub payment_count: u64,
+}
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PaymentKind {
+    Sale,
+    Debt,
+}
+#[derive(Debug, Serialize)]
+pub struct UnifiedPayment {
+    pub id: String,
+    pub kind: PaymentKind,
+    pub amount: Money,
+    pub method: Method,
+    pub occurred_at: UtcMicros,
+    pub sale_id: Option<Id>,
+    pub debt_id: Option<Id>,
+    pub customer_name: String,
+    pub order_number: Option<u64>,
+    pub recorded_by: Option<Id>,
+}
+#[derive(Debug, Serialize, Deserialize)]
+pub struct RegisterSession {
+    pub id: Id,
+    pub status: RegisterStatus,
+    pub opened_at: UtcMicros,
+    pub closed_at: Option<UtcMicros>,
+    pub opening_float: Money,
+    pub closing_count: Option<Money>,
+    pub expected_total: Option<String>,
+    pub difference: Option<String>,
+    pub opened_by: Option<Id>,
+    pub closed_by: Option<Id>,
+    pub opening_note: String,
+    pub closing_note: String,
+}
+#[derive(Debug, Serialize)]
+pub struct RegisterSummary {
+    pub opening: String,
+    pub sales_cash_total: String,
+    pub sales_cash_count: u64,
+    pub debt_cash_total: String,
+    pub debt_cash_count: u64,
+    pub cash_in_total: String,
+    pub cash_out_total: String,
+    pub expected: String,
+    pub counted: Option<String>,
+    pub difference: Option<String>,
+}
+#[derive(Debug, Serialize, Deserialize)]
+pub struct RegisterMovement {
+    pub id: Id,
+    pub session: Id,
+    pub kind: MovementKind,
+    pub amount: Money,
+    pub reason: String,
+    pub sale: Option<Id>,
+    pub sale_payment: Option<Id>,
+    pub debt_payment: Option<Id>,
+    pub method: String,
+    pub created_by: Option<Id>,
+    pub occurred_at: UtcMicros,
+}
+#[derive(Debug, Serialize)]
+pub struct RegisterCurrent {
+    pub session: Option<RegisterSession>,
+    pub summary: Option<RegisterSummary>,
+}
+#[derive(Debug, Serialize, Deserialize)]
+pub struct RegisterOpened {
+    pub session: RegisterSession,
+    pub duplicate: bool,
+}
+#[derive(Debug, Serialize)]
+pub struct RegisterClosed {
+    pub session: RegisterSession,
+    pub summary: RegisterSummary,
+    pub duplicate: bool,
+}
+#[derive(Debug, Serialize, Deserialize)]
+pub struct CashMovementCreated {
+    pub movement: RegisterMovement,
+    pub duplicate: bool,
+}
+#[derive(Debug, Serialize)]
+pub struct SalesSummary {
+    pub total_sales: String,
+    pub order_count: u64,
+    pub average_order: String,
+    pub total_items_sold: u64,
+    pub total_paid: String,
+    pub total_remaining: String,
+}
+#[derive(Debug, Serialize)]
+pub struct CancelledTotals {
+    pub count: u64,
+    pub total: String,
+}
+#[derive(Debug, Serialize)]
+pub struct BestSeller {
+    pub product_id: Id,
+    pub product_name: String,
+    pub variant_id: Option<Id>,
+    pub variant_name: String,
+    pub quantity_sold: u64,
+    pub revenue: String,
+}
+#[derive(Debug, Serialize)]
+pub struct Collections {
+    pub debt_payments: String,
+    pub sale_payments: String,
+    pub total: String,
+}
+#[derive(Debug, Serialize)]
+pub struct ManualDebts {
+    pub count: u64,
+    pub total: String,
+}
+#[derive(Debug, Serialize)]
+pub struct SalesReport {
+    pub period_label: String,
+    pub from_date: String,
+    pub to_date: String,
+    pub summary: SalesSummary,
+    pub cancelled: CancelledTotals,
+    pub best_sellers: Vec<BestSeller>,
+    pub by_method: BTreeMap<Method, String>,
+    pub by_status: BTreeMap<SaleStatus, String>,
+    pub collections: Collections,
+    pub manual_debts: ManualDebts,
+}
+#[derive(Debug, Serialize)]
+pub struct Setting {
+    pub key: String,
+    pub value: String,
+    pub updated_at: UtcMicros,
+}
+#[derive(Debug, Serialize)]
+pub struct AuditEntry {
+    pub id: Id,
+    pub user: Option<Id>,
+    pub username: Option<String>,
+    pub action: String,
+    pub entity_type: String,
+    pub entity_id: Option<u64>,
+    pub occurred_at: UtcMicros,
+    // JSON text preserves number tokens through the webview's transport decoder.
+    pub details: String,
+}
+#[derive(Debug, Serialize)]
+pub struct Receipt {
+    pub receipt: String,
+    pub width: u32,
+    pub printed: bool,
+}
+#[derive(Debug, Serialize)]
+pub struct DeleteResult {
+    pub id: Id,
+    pub deleted: bool,
+    pub deactivated: bool,
+}
+#[derive(Debug, Serialize)]
+pub struct PasswordReset {
+    pub user: PosUser,
+    pub reauthenticate: bool,
+}
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CandidateKind {
+    LegacyImport,
+    BackupRestore,
+}
+#[derive(Debug, Serialize)]
+pub struct Anomaly {
+    pub code: String,
+    pub entity: String,
+    pub id: Option<Id>,
+}
+#[derive(Debug, Serialize)]
+pub struct Candidate {
+    pub candidate_id: String,
+    pub kind: CandidateKind,
+    pub source_filename: String,
+    pub schema_version: u32,
+    pub backup_created_at: Option<UtcMicros>,
+    pub counts: BTreeMap<String, u64>,
+    pub anomalies: Vec<Anomaly>,
+    pub report_path: String,
+    pub requires_owner_login: bool,
+}
+#[derive(Debug, Serialize)]
+pub struct BackupResult {
+    pub path: String,
+    pub sha256: String,
+    pub schema_version: u32,
+    pub created_at: UtcMicros,
+}
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+pub enum OperationResult {
+    Sale(SaleCreated),
+    Debt(DebtCreated),
+    Payment(DebtPaymentCreated),
+    Register(RegisterOpened),
+    Cash(CashMovementCreated),
+}
+#[derive(Debug, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum OperationLookup {
+    Absent,
+    Committed {
+        command: String,
+        result: OperationResult,
+    },
+}
+
+// Typed future command inputs. All adapters fail explicitly until their phase lands.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Login {
+    pub username: String,
+    pub password: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChangePassword {
+    pub current: String,
+    pub new_password: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResetPassword {
+    pub user_id: Id,
+    pub new_password: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CreateUser {
+    pub username: String,
+    pub password: String,
+    pub role: Role,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateUser {
+    pub id: Id,
+    #[serde(default, deserialize_with = "present")]
+    pub role: Option<Role>,
+    #[serde(default, deserialize_with = "present")]
+    pub is_active: Option<bool>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProductFilter {
+    #[serde(default, deserialize_with = "present")]
+    pub search: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    pub category: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    pub is_active: Option<bool>,
+    #[serde(default, deserialize_with = "present")]
+    pub ordering: Option<String>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VariantFilter {
+    #[serde(default, deserialize_with = "present")]
+    pub product: Option<Id>,
+    #[serde(default, deserialize_with = "present")]
+    pub is_active: Option<bool>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProductSave {
+    #[serde(deserialize_with = "required_nullable_id")]
+    pub id: Option<Id>,
+    pub name: String,
+    pub category: String,
+    pub is_active: bool,
+    #[serde(deserialize_with = "variant_save_objects")]
+    pub variants: Vec<VariantSave>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VariantSave {
+    #[serde(deserialize_with = "required_nullable_id")]
+    pub id: Option<Id>,
+    pub name: String,
+    pub price: Money,
+    pub is_active: bool,
+}
+
+fn required_nullable_id<'de, D: Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<Id>, D::Error> {
+    Option::<Id>::deserialize(d)
+}
+
+fn variant_save_objects<'de, D: Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Vec<VariantSave>, D::Error> {
+    #[derive(Deserialize)]
+    struct Entry(#[serde(deserialize_with = "object")] VariantSave);
+    Vec::<Entry>::deserialize(d).map(|entries| entries.into_iter().map(|entry| entry.0).collect())
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetActive {
+    pub id: Id,
+    pub is_active: bool,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeleteInput {
+    pub id: Id,
+    #[serde(default)]
+    pub force: bool,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SettingsSave {
+    pub values: BTreeMap<String, String>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AuditFilter {
+    #[serde(default, deserialize_with = "present")]
+    pub action: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    pub entity_type: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    pub user: Option<Id>,
+    #[serde(default, deserialize_with = "present")]
+    pub search: Option<String>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ById {
+    pub id: Id,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SaleLine {
+    pub variant: Id,
+    pub quantity: u32,
+    pub expected_unit_price: Money,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SaleCreate {
+    pub client_reference: String,
+    #[serde(deserialize_with = "sale_line_objects")]
+    pub lines: Vec<SaleLine>,
+    pub method: Method,
+    pub amount_paid: Money,
+    #[serde(default)]
+    pub customer_name: String,
+    #[serde(default)]
+    pub notes: String,
+}
+
+fn sale_line_objects<'de, D: Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Vec<SaleLine>, D::Error> {
+    #[derive(Deserialize)]
+    struct Entry(#[serde(deserialize_with = "object")] SaleLine);
+    Vec::<Entry>::deserialize(d).map(|entries| entries.into_iter().map(|entry| entry.0).collect())
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DebtCreate {
+    pub client_reference: String,
+    pub customer_name: String,
+    pub original_amount: Money,
+    #[serde(default)]
+    pub notes: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DebtUpdate {
+    pub id: Id,
+    #[serde(default, deserialize_with = "present")]
+    pub customer_name: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    pub original_amount: Option<Money>,
+    #[serde(default, deserialize_with = "present")]
+    pub notes: Option<String>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DebtFilter {
+    #[serde(default, deserialize_with = "present")]
+    pub search: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    pub status: Option<DebtStatus>,
+    #[serde(default, deserialize_with = "present")]
+    pub ordering: Option<String>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DebtPaymentCreate {
+    pub client_reference: String,
+    pub debt: Id,
+    pub amount: Money,
+    pub method: Method,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Customer {
+    pub customer: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MovementFilter {
+    #[serde(default, deserialize_with = "present")]
+    pub session: Option<Id>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RegisterOpen {
+    pub client_reference: String,
+    pub opening_float: Money,
+    #[serde(default)]
+    pub note: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RegisterClose {
+    pub id: Id,
+    pub counted_total: Money,
+    #[serde(default)]
+    pub note: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CashMovementCreate {
+    pub client_reference: String,
+    pub session: Id,
+    pub kind: CashKind,
+    pub amount: Money,
+    pub reason: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Reference {
+    pub client_reference: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetupCreate {
+    pub username: String,
+    pub password: String,
+    pub shop_name: String,
+    pub language: Language,
+    pub currency: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImportApply {
+    pub candidate_id: String,
+    pub username: String,
+    pub password: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RestorePrepare {
+    #[serde(default, deserialize_with = "present")]
+    pub session_id: Option<String>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RestoreApply {
+    pub candidate_id: String,
+    #[serde(default, deserialize_with = "present")]
+    pub session_id: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    pub username: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    pub password: Option<String>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CandidateDiscard {
+    pub candidate_id: String,
+    #[serde(default, deserialize_with = "present")]
+    pub session_id: Option<String>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SaleFilter {
+    #[serde(default, deserialize_with = "present")]
+    pub preset: Option<Preset>,
+    #[serde(default, deserialize_with = "present")]
+    pub from_date: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    pub to_date: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    pub search: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    pub ordering: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    pub status: Option<SaleStatus>,
+    #[serde(default, deserialize_with = "present")]
+    pub method: Option<Method>,
+    #[serde(default, deserialize_with = "present")]
+    pub is_cancelled: Option<bool>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PaymentsFilter {
+    #[serde(default, deserialize_with = "present")]
+    pub preset: Option<Preset>,
+    #[serde(default, deserialize_with = "present")]
+    pub from_date: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    pub to_date: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    pub method: Option<PaymentFilter>,
+}
+
+pub type ReportInput = Period;

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-register-close"
+description = "Enables the register_close command without any pre-configured scope."
+commands.allow = ["register_close"]
+
+[[permission]]
+identifier = "deny-register-close"
+description = "Denies the register_close command without any pre-configured scope."
+commands.deny = ["register_close"]

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-debts-outstanding"
+description = "Enables the debts_outstanding command without any pre-configured scope."
+commands.allow = ["debts_outstanding"]
+
+[[permission]]
+identifier = "deny-debts-outstanding"
+description = "Denies the debts_outstanding command without any pre-configured scope."
+commands.deny = ["debts_outstanding"]

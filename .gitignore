@@ -1,0 +1,43 @@
+# Safqa POS: files git should never track.
+# frontend/.gitignore and frontend/src-tauri/.gitignore add a few more rules for their folders.
+
+# Installed packages and build output (rebuilt from package.json / Cargo.toml)
+node_modules/
+frontend/dist/
+frontend/src-tauri/target/
+frontend/src-tauri/gen/
+
+# Python virtual env (only used by the old tools/ scripts)
+.venv/
+__pycache__/
+*.pyc
+
+# Shop data: databases and backups must never go into git
+*.sqlite
+*.sqlite3
+*.sqlite3-*
+*.db
+*.db-shm
+*.db-wal
+*.zip
+
+# Secrets and per-machine settings
+.env
+.env.*
+*.local
+.claude/settings.local.json
+
+# Logs
+*.log
+logs/
+
+# Editors and Windows clutter
+.vscode/*
+!.vscode/extensions.json
+.idea/
+Thumbs.db
+Desktop.ini
+.DS_Store
+.agents
+docs
+tools

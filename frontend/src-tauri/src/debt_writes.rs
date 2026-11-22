@@ -1,0 +1,429 @@
+//! Debt mutations under Store exclusion.
+#![cfg(windows)]
+
+use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
+use serde::Serialize;
+use serde_json::{Map, json};
+
+use crate::{
+    debts::project_debt,
+    dto::{
+        ById, Debt, DebtCreate, DebtCreated, DebtStatus, DebtUpdate, DeleteResult, Id,
+        OperationResult, PosUser,
+    },
+    error::{ApiError, Result},
+    money::Money,
+    operations::{self, DEBT_CREATE},
+    register::{RegisterBackupWarning, daily_backup_warning, validate_reference},
+    state::{Gate, Store},
+    time::UtcMicros,
+};
+
+#[derive(Serialize)]
+struct ManualDebtRequest<'a> {
+    actor_id: Id,
+    customer_name: &'a str,
+    original_amount: Money,
+    notes: &'a str,
+}
+
+pub fn debt_create(
+    store: &Store,
+    session_id: &str,
+    input: &DebtCreate,
+    backup_warning: &mut Option<RegisterBackupWarning>,
+) -> Result<DebtCreated> {
+    *backup_warning = None;
+    let (preflight, actor) = store.authorized_transaction_with_actor(
+        session_id,
+        TransactionBehavior::Deferred,
+        Gate::Staff,
+    )?;
+    let reference = input.client_reference.as_str();
+    validate_reference(reference)?;
+    let customer_name = validate_customer_name(&input.customer_name)?;
+    let notes = validate_notes(&input.notes)?;
+    let original_amount = validate_original_amount(input.original_amount)?;
+    let mut request = ManualDebtRequest {
+        actor_id: actor.id,
+        customer_name,
+        original_amount,
+        notes,
+    };
+    let (_, replay) = check_retry(&preflight, &actor, reference, &request)?;
+    preflight.commit()?;
+    if let Some(replay) = replay {
+        return Ok(replay);
+    }
+
+    *backup_warning = daily_backup_warning(store)?;
+    let (transaction, actor) = store.authorized_transaction_with_actor(
+        session_id,
+        TransactionBehavior::Immediate,
+        Gate::Staff,
+    )?;
+    request.actor_id = actor.id;
+    let (canonical, replay) = check_retry(&transaction, &actor, reference, &request)?;
+    if let Some(replay) = replay {
+        transaction.commit()?;
+        return Ok(replay);
+    }
+
+    let now = UtcMicros::now();
+    let id: i64 = transaction.query_row(
+        "INSERT INTO debts (customer_name, sale_id, original_amount_cents,
+            remaining_balance_cents, status, notes, created_by, created_at, updated_at)
+         VALUES (?1, NULL, ?2, ?2, 'open', ?3, ?4, ?5, ?5) RETURNING id",
+        params![
+            customer_name,
+            original_amount.cents(),
+            notes,
+            actor.id.value(),
+            now.value()
+        ],
+        |row| row.get(0),
+    )?;
+    let details =
+        json!({"customer_name": customer_name, "amount": original_amount, "manual": true});
+    if transaction.execute(
+        "INSERT INTO audit_log (user_id, action, entity_type, entity_id, occurred_at, details_json)
+         VALUES (?1, 'create', 'debt', ?2, ?3, ?4)",
+        params![actor.id.value(), id, now.value(), details.to_string()],
+    )? != 1
+    {
+        return Err(storage_error());
+    }
+    let debt = project_debt(&transaction, Id::new(id).map_err(|_| storage_error())?)?
+        .ok_or_else(storage_error)?;
+    let result = DebtCreated {
+        debt,
+        duplicate: false,
+    };
+    operations::save(
+        &transaction,
+        DEBT_CREATE,
+        reference,
+        actor.id,
+        &canonical,
+        &result,
+        now,
+    )?;
+    transaction.commit()?;
+    Ok(result)
+}
+
+pub fn debt_update(
+    store: &Store,
+    session_id: &str,
+    input: &DebtUpdate,
+    backup_warning: &mut Option<RegisterBackupWarning>,
+) -> Result<Debt> {
+    *backup_warning = None;
+    let (preflight, _) =
+        store.authorized_transaction(session_id, TransactionBehavior::Deferred, Gate::Admin)?;
+    let current = read_editable_debt(&preflight, input.id)?;
+    let edit = DebtEdit::against(input, &current)?;
+    preflight.commit()?;
+    if edit.is_empty() {
+        return Ok(current);
+    }
+
+    *backup_warning = daily_backup_warning(store)?;
+    let (transaction, actor_id) =
+        store.authorized_transaction(session_id, TransactionBehavior::Immediate, Gate::Admin)?;
+    let current = read_editable_debt(&transaction, input.id)?;
+    let edit = DebtEdit::against(input, &current)?;
+    let result = if edit.is_empty() {
+        current
+    } else {
+        edit.apply(&transaction, &current, actor_id)?;
+        project_debt(&transaction, input.id)?.ok_or_else(storage_error)?
+    };
+    transaction.commit()?;
+    Ok(result)
+}
+
+pub fn debt_delete(
+    store: &Store,
+    session_id: &str,
+    input: &ById,
+    backup_warning: &mut Option<RegisterBackupWarning>,
+) -> Result<DeleteResult> {
+    *backup_warning = None;
+    let (preflight, _) =
+        store.authorized_transaction(session_id, TransactionBehavior::Deferred, Gate::Admin)?;
+    read_deletable_debt(&preflight, input.id)?;
+    preflight.commit()?;
+
+    *backup_warning = daily_backup_warning(store)?;
+    let (transaction, actor_id) =
+        store.authorized_transaction(session_id, TransactionBehavior::Immediate, Gate::Admin)?;
+    let (customer_name, amount) = read_deletable_debt(&transaction, input.id)?;
+    if transaction.execute("DELETE FROM debts WHERE id = ?1", [input.id.value()])? != 1 {
+        return Err(storage_error());
+    }
+    let now = UtcMicros::now();
+    let details = json!({"customer_name": customer_name, "amount": amount});
+    if transaction.execute(
+        "INSERT INTO audit_log (user_id, action, entity_type, entity_id, occurred_at, details_json)
+         VALUES (?1, 'delete', 'debt', ?2, ?3, ?4)",
+        params![
+            actor_id.value(),
+            input.id.value(),
+            now.value(),
+            details.to_string()
+        ],
+    )? != 1
+    {
+        return Err(storage_error());
+    }
+    transaction.commit()?;
+    Ok(DeleteResult {
+        id: input.id,
+        deleted: true,
+        deactivated: false,
+    })
+}
+
+fn read_deletable_debt(transaction: &Transaction<'_>, id: Id) -> Result<(String, Money)> {
+    let (customer_name, original, remaining, linked, has_payments): (String, i64, i64, bool, bool) =
+        transaction
+            .query_row(
+                "SELECT d.customer_name, d.original_amount_cents, d.remaining_balance_cents,
+                        d.sale_id IS NOT NULL,
+                        EXISTS(SELECT 1 FROM debt_payments p WHERE p.debt_id = d.id)
+                 FROM debts d WHERE d.id = ?1",
+                [id.value()],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
+                },
+            )
+            .optional()?
+            .ok_or_else(|| ApiError::new("not_found", "Debt was not found."))?;
+
+    let amount = Money::from_cents(original).map_err(|_| storage_error())?;
+    let remaining = Money::from_cents(remaining).map_err(|_| storage_error())?;
+    let paid_to_date = amount.cents() - remaining.cents();
+    if linked || has_payments || paid_to_date > 0 {
+        return Err(ApiError::new(
+            "protected_history",
+            "Cannot delete a debt linked to a sale or with payment history.",
+        ));
+    }
+    if paid_to_date < 0 {
+        return Err(storage_error());
+    }
+    Ok((customer_name, amount))
+}
+
+fn read_editable_debt(transaction: &Transaction<'_>, id: Id) -> Result<Debt> {
+    let debt = project_debt(transaction, id)?
+        .ok_or_else(|| ApiError::new("not_found", "Debt was not found."))?;
+    if debt.status == DebtStatus::Cancelled {
+        return Err(ApiError::new("cancelled", "Cannot edit a cancelled debt."));
+    }
+    Ok(debt)
+}
+
+struct DebtEdit<'a> {
+    customer_name: Option<&'a str>,
+    notes: Option<&'a str>,
+    balance: Option<(Money, Money)>,
+}
+
+impl<'a> DebtEdit<'a> {
+    fn against(input: &'a DebtUpdate, current: &Debt) -> Result<Self> {
+        let customer_name = input
+            .customer_name
+            .as_deref()
+            .map(validate_customer_name)
+            .transpose()?
+            .filter(|name| *name != current.customer_name);
+        let notes = input
+            .notes
+            .as_deref()
+            .map(validate_notes)
+            .transpose()?
+            .filter(|notes| *notes != current.notes);
+        let balance = input
+            .original_amount
+            .map(validate_original_amount)
+            .transpose()?
+            .filter(|amount| *amount != current.original_amount)
+            .map(|amount| edited_balance(current, amount).map(|remaining| (amount, remaining)))
+            .transpose()?;
+        Ok(Self {
+            customer_name,
+            notes,
+            balance,
+        })
+    }
+
+    fn is_empty(&self) -> bool {
+        self.customer_name.is_none() && self.notes.is_none() && self.balance.is_none()
+    }
+
+    fn apply(&self, transaction: &Transaction<'_>, current: &Debt, actor_id: Id) -> Result<()> {
+        let mut details = Map::new();
+        let mut assignments = vec!["updated_at = ?6"];
+        if let Some(name) = self.customer_name {
+            assignments.push("customer_name = ?1");
+            details.insert(
+                "customer_name".into(),
+                json!({"from": current.customer_name, "to": name}),
+            );
+        }
+        if let Some(notes) = self.notes {
+            assignments.push("notes = ?2");
+            details.insert("notes".into(), json!({"from": current.notes, "to": notes}));
+        }
+        let (original, remaining, status) = if let Some((original, remaining)) = self.balance {
+            assignments.extend([
+                "original_amount_cents = ?3",
+                "remaining_balance_cents = ?4",
+                "status = ?5",
+            ]);
+            details.insert(
+                "original_amount".into(),
+                json!({"from": current.original_amount, "to": original}),
+            );
+            let status = if remaining == Money::ZERO {
+                "paid"
+            } else {
+                "open"
+            };
+            (
+                Some(original.cents()),
+                Some(remaining.cents()),
+                Some(status),
+            )
+        } else {
+            (None, None, None)
+        };
+        let now = UtcMicros::now();
+        // Keep numbered parameter slots fixed while assigning only the edited columns.
+        if transaction.execute(
+            &format!("UPDATE debts SET {} WHERE id = ?7", assignments.join(", ")),
+            params![
+                self.customer_name,
+                self.notes,
+                original,
+                remaining,
+                status,
+                now.value(),
+                current.id.value()
+            ],
+        )? != 1
+        {
+            return Err(storage_error());
+        }
+        if transaction.execute(
+            "INSERT INTO audit_log (user_id, action, entity_type, entity_id, occurred_at, details_json)
+             VALUES (?1, 'update', 'debt', ?2, ?3, ?4)",
+            params![actor_id.value(), current.id.value(), now.value(), json!(details).to_string()],
+        )? != 1
+        {
+            return Err(storage_error());
+        }
+        Ok(())
+    }
+}
+
+fn edited_balance(current: &Debt, original: Money) -> Result<Money> {
+    if current.sale.is_some() {
+        return Err(ApiError::new(
+            "linked_amount_immutable",
+            "Cannot change the amount of a sale-linked debt.",
+        ));
+    }
+    let paid_to_date = current
+        .original_amount
+        .cents()
+        .checked_sub(current.remaining_balance.cents())
+        .and_then(|cents| Money::from_cents(cents).ok())
+        .ok_or_else(storage_error)?;
+    if original < paid_to_date {
+        return Err(ApiError::new(
+            "below_paid",
+            "New amount cannot be less than what was already paid.",
+        ));
+    }
+    original
+        .cents()
+        .checked_sub(paid_to_date.cents())
+        .and_then(|cents| Money::from_cents(cents).ok())
+        .ok_or_else(storage_error)
+}
+
+fn validate_customer_name(value: &str) -> Result<&str> {
+    let name = value.trim();
+    if name.is_empty() {
+        return Err(ApiError::validation(
+            "customer_name",
+            "Enter a customer name.",
+        ));
+    }
+    if name.chars().take(256).count() > 255 {
+        return Err(ApiError::validation(
+            "customer_name",
+            "Use at most 255 characters.",
+        ));
+    }
+    Ok(name)
+}
+
+fn validate_notes(value: &str) -> Result<&str> {
+    let notes = value.trim();
+    if notes.chars().take(4001).count() > 4000 {
+        return Err(ApiError::validation(
+            "notes",
+            "Use at most 4000 characters.",
+        ));
+    }
+    Ok(notes)
+}
+
+fn validate_original_amount(amount: Money) -> Result<Money> {
+    amount
+        .positive()
+        .map_err(|_| ApiError::validation("original_amount", "Amount must be positive."))
+}
+
+fn check_retry(
+    transaction: &Transaction<'_>,
+    actor: &PosUser,
+    reference: &str,
+    request: &ManualDebtRequest<'_>,
+) -> Result<(String, Option<DebtCreated>)> {
+    let canonical = serde_json::to_string(request).map_err(|_| ApiError::internal())?;
+    let replay = match operations::retry(transaction, actor, DEBT_CREATE, reference, &canonical)? {
+        None => None,
+        Some(OperationResult::Debt(mut saved))
+            if !saved.duplicate
+                && saved.debt.created_by == Some(actor.id)
+                && saved.debt.customer_name == request.customer_name
+                && saved.debt.notes == request.notes
+                && saved.debt.original_amount == request.original_amount
+                && saved.debt.remaining_balance == request.original_amount
+                && saved.debt.status == DebtStatus::Open
+                && saved.debt.sale.is_none()
+                && saved.debt.created_at == saved.debt.updated_at
+                && saved.debt.payments.is_empty() =>
+        {
+            saved.duplicate = true;
+            Some(saved)
+        }
+        Some(_) => return Err(storage_error()),
+    };
+    Ok((canonical, replay))
+}
+
+fn storage_error() -> ApiError {
+    ApiError::new("storage_error", "Storage is unavailable.")
+}

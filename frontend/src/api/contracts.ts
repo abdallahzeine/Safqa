@@ -1,0 +1,644 @@
+import { z } from 'zod'
+
+const text = z.string()
+const flag = z.boolean()
+const empty = z.strictObject({})
+const unitResult = z.null()
+const count = z.int().nonnegative()
+const uint32 = z.uint32()
+
+export const idSchema = z.int().positive().brand<'Id'>()
+const orderNumber = z.int().positive().brand<'OrderNumber'>()
+const byId = z.strictObject({ id: idSchema })
+const uuidV4 = z.uuidv4()
+const sessionId = uuidV4.brand<'SessionId'>()
+const candidateId = uuidV4.brand<'CandidateId'>()
+// Rust's database validation checks the UUID version and canonical spelling.
+const datasetEpoch = z.string()
+  .regex(/^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[\da-f]{4}-[\da-f]{12}$/)
+  .brand<'DatasetEpoch'>()
+const newReference = uuidV4.refine(value => value === value.toLowerCase()).brand<'ClientReference'>()
+
+// A stored amount can contain at most 10 significant whole digits. Aggregates
+// have a wider range, and only cash expectations and differences are signed.
+export const moneyInputSchema = z.string()
+  .regex(/^0*\d{1,10}(?:\.\d{1,2})?$/)
+  .brand<'MoneyInput'>()
+const positiveMoneyInput = moneyInputSchema.refine(value => /[1-9]/.test(value))
+export const wireMoneySchema = z.string().regex(/^(?:0|[1-9]\d*)\.\d{2}$/).brand<'WireMoney'>()
+const storedMoney = wireMoneySchema.max(13)
+export const signedMoneySchema = z.string()
+  .regex(/^-?(?:0|[1-9]\d*)\.\d{2}$/)
+  .refine(value => value !== '-0.00')
+  .brand<'SignedMoney'>()
+export const utcMicrosSchema = z.iso.datetime({ precision: 6 }).brand<'UtcMicros'>()
+
+const method = z.enum(['cash', 'card', 'other'])
+const role = z.enum(['admin', 'user'])
+const saleStatus = z.enum(['paid', 'partial', 'debt'])
+const debtStatus = z.enum(['open', 'paid', 'cancelled'])
+const cashKind = z.enum(['cash_in', 'cash_out'])
+const movementKind = cashKind.or(z.enum(['sale', 'debt_payment']))
+const language = z.enum(['ar', 'en'])
+const quantity = z.int().min(1).max(100_000)
+const nullableId = idSchema.nullable()
+const nullableText = text.nullable()
+const nullableCashAttachment = flag.nullable()
+
+const recoveryReason = z.enum([
+  'missing_database', 'corrupt_database', 'newer_schema', 'migration_failed',
+  'replacement_interrupted', 'storage_error',
+])
+
+export const appStatusSchema = z.discriminatedUnion('state', [
+  z.strictObject({
+    state: z.literal('first_run'),
+    schema_version: z.null(),
+    dataset_epoch: z.null(),
+    reason: z.literal('missing_database'),
+  }),
+  z.strictObject({
+    state: z.literal('ready'),
+    schema_version: uint32,
+    dataset_epoch: datasetEpoch,
+    reason: z.null(),
+  }),
+  z.strictObject({
+    state: z.literal('recovery'),
+    schema_version: uint32.nullable(),
+    dataset_epoch: z.null(),
+    reason: recoveryReason,
+  }),
+])
+
+const posUser = z.strictObject({
+  id: idSchema,
+  username: text,
+  role,
+  is_active: flag,
+  must_change_password: flag,
+  is_admin: flag,
+})
+const authSession = z.strictObject({ session_id: sessionId, user: posUser })
+const passwordReset = z.strictObject({ user: posUser, reauthenticate: flag })
+
+const variant = z.strictObject({
+  id: idSchema,
+  product: idSchema,
+  name: text,
+  price: storedMoney,
+  is_active: flag,
+  sort_order: uint32,
+})
+const product = z.strictObject({
+  id: idSchema,
+  name: text,
+  category: text,
+  price: storedMoney,
+  is_active: flag,
+  created_at: utcMicrosSchema,
+  updated_at: utcMicrosSchema,
+  variants: variant.array(),
+})
+const deleteResult = byId.extend({ deleted: flag, deactivated: flag })
+const setting = z.strictObject({ key: text, value: text, updated_at: utcMicrosSchema })
+const auditDetails = text.refine(value => {
+  try {
+    // Check syntax while retaining the original number tokens and keys.
+    JSON.parse(value)
+    return true
+  } catch {
+    return false
+  }
+}, 'Invalid audit details JSON').brand<'AuditDetailsJson'>()
+const auditEntry = z.strictObject({
+  id: idSchema,
+  user: nullableId,
+  username: nullableText,
+  action: text,
+  entity_type: text,
+  entity_id: count.nullable(),
+  occurred_at: utcMicrosSchema,
+  details: auditDetails,
+})
+
+const saleItem = z.strictObject({
+  id: idSchema,
+  sale: idSchema,
+  product: idSchema,
+  product_name: text,
+  variant: nullableId,
+  variant_name: text,
+  unit_price: storedMoney,
+  quantity,
+  line_total: storedMoney,
+})
+const storedPayment = z.strictObject({
+  id: idSchema,
+  amount: storedMoney,
+  method,
+  occurred_at: utcMicrosSchema,
+  recorded_by: nullableId,
+  cash_attached: nullableCashAttachment,
+})
+const salePayment = storedPayment.extend({ sale: idSchema })
+const debtPayment = storedPayment.extend({ debt: idSchema })
+const sale = z.strictObject({
+  id: idSchema,
+  order_number: orderNumber,
+  occurred_at: utcMicrosSchema,
+  total: storedMoney,
+  status: saleStatus,
+  method,
+  amount_paid: storedMoney,
+  remaining: storedMoney,
+  created_by: nullableId,
+  created_by_username: nullableText,
+  is_cancelled: flag,
+  client_reference: nullableText,
+  notes: text,
+  items: saleItem.array(),
+  payments: salePayment.array(),
+})
+const saleCancelled = z.strictObject({ sale, duplicate: flag })
+const saleCreated = saleCancelled.extend({ cash_attached: nullableCashAttachment })
+
+const debt = z.strictObject({
+  id: idSchema,
+  customer_name: text,
+  sale: nullableId,
+  original_amount: storedMoney,
+  remaining_balance: storedMoney,
+  status: debtStatus,
+  notes: text,
+  created_by: nullableId,
+  created_at: utcMicrosSchema,
+  updated_at: utcMicrosSchema,
+  payments: debtPayment.array(),
+})
+const debtCreated = z.strictObject({ debt, duplicate: flag })
+const debtPaymentCreated = debtCreated.extend({
+  payment: debtPayment,
+  sale: sale.nullable(),
+})
+const outstanding = z.strictObject({
+  customer_name: text,
+  total_outstanding: wireMoneySchema,
+  count,
+})
+const ledgerRow = z.strictObject({ id: idSchema, amount: storedMoney, occurred_at: utcMicrosSchema })
+const ledgerEntry = z.discriminatedUnion('kind', [
+  ledgerRow.extend({
+    kind: z.literal('debt'),
+    remaining_balance: storedMoney,
+    status: debtStatus,
+    sale_id: nullableId,
+    order_number: orderNumber.nullable(),
+    notes: text,
+  }),
+  ledgerRow.extend({
+    kind: z.literal('payment'),
+    method,
+    debt_id: idSchema,
+    recorded_by: nullableId,
+  }),
+])
+const customerLedger = z.strictObject({
+  customer_name: text,
+  entries: ledgerEntry.array(),
+  total_remaining: wireMoneySchema,
+  debt_count: count,
+  payment_count: count,
+})
+const paymentHistoryRow = z.strictObject({
+  amount: storedMoney,
+  method,
+  occurred_at: utcMicrosSchema,
+  customer_name: text,
+  recorded_by: nullableId,
+})
+
+function paymentHistoryId(kind: 'sale' | 'debt') {
+  return z.string().regex(new RegExp(`^${kind}-[1-9][0-9]*$`))
+    .refine(value => Number.isSafeInteger(Number(value.slice(5))))
+}
+
+const unifiedPayment = z.discriminatedUnion('kind', [
+  paymentHistoryRow.extend({
+    kind: z.literal('sale'),
+    id: paymentHistoryId('sale'),
+    sale_id: idSchema,
+    debt_id: z.null(),
+    order_number: orderNumber,
+  }),
+  paymentHistoryRow.extend({
+    kind: z.literal('debt'),
+    id: paymentHistoryId('debt'),
+    sale_id: z.null(),
+    debt_id: idSchema,
+    order_number: z.null(),
+  }),
+])
+
+const registerSession = z.strictObject({
+  id: idSchema,
+  status: z.enum(['open', 'closed']),
+  opened_at: utcMicrosSchema,
+  closed_at: utcMicrosSchema.nullable(),
+  opening_float: storedMoney,
+  closing_count: storedMoney.nullable(),
+  expected_total: signedMoneySchema.nullable(),
+  difference: signedMoneySchema.nullable(),
+  opened_by: nullableId,
+  closed_by: nullableId,
+  opening_note: text,
+  closing_note: text,
+})
+const registerSummary = z.strictObject({
+  opening: wireMoneySchema,
+  sales_cash_total: wireMoneySchema,
+  sales_cash_count: count,
+  debt_cash_total: wireMoneySchema,
+  debt_cash_count: count,
+  cash_in_total: wireMoneySchema,
+  cash_out_total: wireMoneySchema,
+  expected: signedMoneySchema,
+  counted: wireMoneySchema.nullable(),
+  difference: signedMoneySchema.nullable(),
+})
+const registerCurrent = z.union([
+  z.strictObject({ session: z.null(), summary: z.null() }),
+  z.strictObject({ session: registerSession, summary: registerSummary }),
+])
+const registerOpened = z.strictObject({ session: registerSession, duplicate: flag })
+const registerClosed = registerOpened.extend({ summary: registerSummary })
+const registerMovement = z.strictObject({
+  id: idSchema,
+  session: idSchema,
+  kind: movementKind,
+  amount: storedMoney,
+  reason: text,
+  sale: nullableId,
+  sale_payment: nullableId,
+  debt_payment: nullableId,
+  method: text,
+  created_by: nullableId,
+  occurred_at: utcMicrosSchema,
+})
+const cashMovementCreated = z.strictObject({ movement: registerMovement, duplicate: flag })
+const receipt = z.strictObject({ receipt: text, width: z.literal(32), printed: z.literal(false) })
+
+const preset = z.enum(['today', 'this_week', 'this_month', 'allTime'])
+const reportDate = utcMicrosSchema.or(z.literal(''))
+const countAndTotal = z.strictObject({ count, total: wireMoneySchema })
+const salesReport = z.strictObject({
+  period_label: preset.or(z.literal('custom')),
+  from_date: reportDate,
+  to_date: reportDate,
+  summary: z.strictObject({
+    total_sales: wireMoneySchema,
+    order_count: count,
+    average_order: wireMoneySchema,
+    total_items_sold: count,
+    total_paid: wireMoneySchema,
+    total_remaining: wireMoneySchema,
+  }),
+  cancelled: countAndTotal,
+  best_sellers: z.strictObject({
+    product_id: idSchema,
+    product_name: text,
+    variant_id: nullableId,
+    variant_name: text,
+    quantity_sold: count,
+    revenue: wireMoneySchema,
+  }).array(),
+  by_method: z.partialRecord(method, wireMoneySchema),
+  by_status: z.partialRecord(saleStatus, wireMoneySchema),
+  collections: z.strictObject({
+    debt_payments: wireMoneySchema,
+    sale_payments: wireMoneySchema,
+    total: wireMoneySchema,
+  }),
+  manual_debts: countAndTotal,
+})
+
+const candidate = z.strictObject({
+  candidate_id: candidateId,
+  kind: z.enum(['legacy_import', 'backup_restore']),
+  source_filename: text,
+  schema_version: uint32,
+  backup_created_at: utcMicrosSchema.nullable(),
+  counts: z.record(text, count),
+  anomalies: z.strictObject({ code: text, entity: text, id: nullableId }).array(),
+  report_path: text,
+  requires_owner_login: flag,
+}).nullable()
+const backupResult = z.strictObject({
+  path: text,
+  sha256: z.string().regex(/^[\da-f]{64}$/),
+  schema_version: uint32,
+  created_at: utcMicrosSchema,
+}).nullable()
+
+function committedOperation<const Name extends string, Shape extends z.ZodRawShape>(
+  command: Name,
+  result: z.ZodObject<Shape>,
+) {
+  return z.strictObject({
+    state: z.literal('committed'),
+    command: z.literal(command),
+    result: result.extend({ duplicate: z.literal(true) }),
+  })
+}
+
+export const operationLookupSchema = z.discriminatedUnion('state', [
+  z.strictObject({ state: z.literal('absent') }),
+  z.discriminatedUnion('command', [
+    committedOperation('sale_create', saleCreated),
+    committedOperation('debt_create', debtCreated),
+    committedOperation('debt_payment_create', debtPaymentCreated),
+    committedOperation('register_open', registerOpened),
+    committedOperation('cash_movement_create', cashMovementCreated),
+  ]),
+])
+
+const errorFields = z.strictObject({
+  message: text,
+  fields: z.record(text, text.array()).optional(),
+})
+
+export const apiErrorSchema = z.discriminatedUnion('code', [
+  errorFields.extend({
+    code: z.literal('price_changed'),
+    details: z.strictObject({ variants: variant.array().min(1) }),
+  }),
+  errorFields.extend({
+    code: z.literal('legacy_reference_unverifiable'),
+    details: z.strictObject({ sale_id: idSchema }),
+  }),
+  errorFields.extend({
+    code: z.literal('protected_history'),
+    details: z.strictObject({ variant_ids: idSchema.array().min(1) }).optional(),
+  }),
+  errorFields.extend({
+    code: z.enum([
+      'unauthenticated', 'stale_session', 'forbidden', 'must_change_password',
+      'validation', 'not_found', 'database_busy', 'storage_full', 'storage_error',
+      'recovery_required', 'maintenance_in_progress', 'internal',
+      'reference_conflict', 'outcome_unknown',
+      'invalid_backup', 'unsupported_schema', 'import_invalid', 'candidate_expired',
+      'setup_already_completed', 'invalid_credentials', 'already_authenticated',
+      'username_taken', 'self_deactivation', 'last_admin', 'not_sellable',
+      'overpayment', 'register_required', 'cancelled', 'linked_amount_immutable',
+      'below_paid', 'inconsistent_balance', 'register_already_open', 'register_closed',
+    ]),
+    details: z.never().optional(),
+  }),
+])
+
+const login = z.strictObject({ username: text, password: text })
+const changePassword = z.strictObject({ current: text, new_password: text })
+const resetPassword = z.strictObject({ user_id: idSchema, new_password: text })
+const userUpdate = byId.extend({ role: role.optional(), is_active: flag.optional() })
+
+const productFilter = z.strictObject({
+  search: text.optional(),
+  category: text.optional(),
+  is_active: flag.optional(),
+  ordering: z.enum([
+    'name', '-name', 'price', '-price', 'created_at', '-created_at', 'category', '-category',
+  ]).optional(),
+})
+const variantFilter = z.strictObject({ product: idSchema.optional(), is_active: flag.optional() })
+const variantSave = z.strictObject({
+  id: nullableId,
+  name: text,
+  price: moneyInputSchema,
+  is_active: flag,
+})
+const productSave = z.strictObject({
+  id: nullableId,
+  name: text,
+  category: text,
+  is_active: flag,
+  variants: variantSave.array(),
+})
+const setActive = byId.extend({ is_active: flag })
+const forceDelete = byId.extend({ force: flag.optional() })
+const setupValues = z.strictObject({ shop_name: text, language, currency: text })
+const settingsSave = z.strictObject({
+  values: setupValues.partial().extend({
+    receipt_header: text.optional(),
+    receipt_footer: text.optional(),
+    auto_print: z.enum(['0', '1']).optional(),
+  }),
+})
+const auditFilter = z.strictObject({
+  action: text.optional(),
+  entity_type: text.optional(),
+  user: idSchema.optional(),
+  search: text.optional(),
+})
+
+// Rust resolves bounds against the shop calendar and checks ordering and DST.
+const period = z.strictObject({
+  preset: preset.optional(),
+  from_date: text.optional(),
+  to_date: text.optional(),
+}).refine(
+  value => value.preset === undefined || value.preset === 'allTime'
+    || (value.from_date === undefined && value.to_date === undefined),
+  { message: 'Use a preset or explicit bounds.' },
+)
+const saleFilter = period.safeExtend({
+  search: text.optional(),
+  ordering: z.enum(['occurred_at', '-occurred_at', 'order_number', '-order_number', 'total', '-total']).optional(),
+  status: saleStatus.optional(),
+  method: method.optional(),
+  is_cancelled: flag.optional(),
+})
+const saleLine = z.strictObject({
+  variant: idSchema,
+  quantity,
+  expected_unit_price: positiveMoneyInput,
+})
+const saleCreate = z.strictObject({
+  client_reference: newReference,
+  lines: saleLine.array().min(1).refine(
+    lines => new Set(lines.map(line => line.variant)).size === lines.length,
+    { message: 'Use distinct variants.' },
+  ),
+  method,
+  amount_paid: moneyInputSchema,
+  customer_name: text.optional(),
+  notes: text.optional(),
+})
+
+const debtFilter = z.strictObject({
+  search: text.optional(),
+  status: debtStatus.optional(),
+  ordering: z.enum([
+    'created_at', '-created_at', 'original_amount', '-original_amount',
+    'remaining_balance', '-remaining_balance', 'customer_name', '-customer_name',
+  ]).optional(),
+})
+const debtCreate = z.strictObject({
+  client_reference: newReference,
+  customer_name: text,
+  original_amount: positiveMoneyInput,
+  notes: text.optional(),
+})
+const debtUpdate = byId.extend({
+  customer_name: text.optional(),
+  original_amount: positiveMoneyInput.optional(),
+  notes: text.optional(),
+})
+const debtPaymentCreate = z.strictObject({
+  client_reference: newReference,
+  debt: idSchema,
+  amount: positiveMoneyInput,
+  method,
+})
+const customer = z.strictObject({ customer: text })
+const movementFilter = z.strictObject({ session: idSchema.optional() })
+const registerOpen = z.strictObject({
+  client_reference: newReference,
+  opening_float: moneyInputSchema,
+  note: text.optional(),
+})
+const registerClose = byId.extend({ counted_total: moneyInputSchema, note: text.optional() })
+const cashMovementCreate = z.strictObject({
+  client_reference: newReference,
+  session: idSchema,
+  kind: cashKind,
+  amount: positiveMoneyInput,
+  reason: text,
+})
+const paymentFilter = period.safeExtend({ method: method.or(z.literal('all')).optional() })
+// A lookup also accepts historical reference strings.
+const operationReference = z.strictObject({ client_reference: text })
+
+const setupCreate = login.extend(setupValues.shape)
+const candidateById = z.strictObject({ candidate_id: text })
+const importApply = candidateById.extend(login.shape)
+// Rust's authorization gate requires session_id only in Ready, and candidate
+// credentials on recovery apply. The adapter decodes these as optional fields.
+const restorePrepare = z.strictObject({ session_id: text.optional() })
+const candidateDiscard = candidateById.extend(restorePrepare.shape)
+const restoreApply = candidateDiscard.extend(login.partial().shape)
+
+function publicCommand<
+  const Family extends 'public' | 'dual-mode',
+  Input extends z.ZodType,
+  Output extends z.ZodType,
+>(family: Family, input: Input, output: Output) {
+  return { family, input, output, envelope: z.strictObject({ input }) }
+}
+
+function authenticatedCommand<Input extends z.ZodType, Output extends z.ZodType>(
+  input: Input,
+  output: Output,
+) {
+  return {
+    family: 'authenticated' satisfies EnvelopeFamily,
+    input,
+    output,
+    envelope: z.strictObject({ request: z.strictObject({ session_id: text, input }) }),
+  }
+}
+
+export const commandSchemas = {
+  auth_login: publicCommand('public', login, authSession),
+  auth_me: publicCommand('public', empty, authSession),
+  auth_logout: authenticatedCommand(empty, unitResult),
+  auth_change_password: authenticatedCommand(changePassword, authSession),
+  auth_reset_password: authenticatedCommand(resetPassword, passwordReset),
+  users_list: authenticatedCommand(empty, posUser.array()),
+  user_create: authenticatedCommand(login.extend({ role }), posUser),
+  user_update: authenticatedCommand(userUpdate, posUser),
+  products_list: authenticatedCommand(productFilter, product.array()),
+  variants_list: authenticatedCommand(variantFilter, variant.array()),
+  product_save: authenticatedCommand(productSave, product),
+  product_set_active: authenticatedCommand(setActive, product),
+  product_delete: authenticatedCommand(forceDelete, deleteResult),
+  variant_delete: authenticatedCommand(forceDelete, deleteResult),
+  settings_get: authenticatedCommand(empty, setting.array()),
+  settings_save: authenticatedCommand(settingsSave, setting.array()),
+  audit_list: authenticatedCommand(auditFilter, auditEntry.array()),
+  sales_list: authenticatedCommand(saleFilter, sale.array()),
+  sale_create: authenticatedCommand(saleCreate, saleCreated),
+  sale_cancel: authenticatedCommand(byId, saleCancelled),
+  debts_list: authenticatedCommand(debtFilter, debt.array()),
+  debt_get: authenticatedCommand(byId, debt),
+  debt_create: authenticatedCommand(debtCreate, debtCreated),
+  debt_update: authenticatedCommand(debtUpdate, debt),
+  debt_delete: authenticatedCommand(byId, deleteResult),
+  debt_payment_create: authenticatedCommand(debtPaymentCreate, debtPaymentCreated),
+  debts_outstanding: authenticatedCommand(empty, outstanding.array()),
+  customer_ledger: authenticatedCommand(customer, customerLedger),
+  debt_statement: authenticatedCommand(customer, receipt),
+  register_current: authenticatedCommand(empty, registerCurrent),
+  register_sessions: authenticatedCommand(empty, registerSession.array()),
+  register_movements: authenticatedCommand(movementFilter, registerMovement.array()),
+  register_open: authenticatedCommand(registerOpen, registerOpened),
+  register_close: authenticatedCommand(registerClose, registerClosed),
+  cash_movement_create: authenticatedCommand(cashMovementCreate, cashMovementCreated),
+  register_receipt: authenticatedCommand(byId, receipt),
+  payments_history: authenticatedCommand(paymentFilter, unifiedPayment.array()),
+  sales_report: authenticatedCommand(period, salesReport),
+  operation_lookup: authenticatedCommand(operationReference, operationLookupSchema),
+  app_status: publicCommand('public', empty, appStatusSchema),
+  recovery_retry: publicCommand('public', empty, appStatusSchema),
+  setup_create: publicCommand('public', setupCreate, appStatusSchema),
+  import_prepare: publicCommand('public', empty, candidate),
+  import_apply: publicCommand('public', importApply, appStatusSchema),
+  backup_create: authenticatedCommand(empty, backupResult),
+  restore_prepare: publicCommand('dual-mode', restorePrepare, candidate),
+  restore_apply: publicCommand('dual-mode', restoreApply, appStatusSchema),
+  candidate_discard: publicCommand('dual-mode', candidateDiscard, unitResult),
+}
+
+export type EnvelopeFamily = 'public' | 'authenticated' | 'dual-mode'
+type CommandSchemas = typeof commandSchemas
+export type CommandName = keyof CommandSchemas
+export type CommandInput<Name extends CommandName> = z.input<CommandSchemas[Name]['input']>
+export type CommandEnvelope<Name extends CommandName> = z.input<CommandSchemas[Name]['envelope']>
+type CommandOutputs = { [Name in CommandName]: z.output<CommandSchemas[Name]['output']> }
+export type CommandOutput<Name extends CommandName> = CommandOutputs[Name]
+
+// This mapped view keeps a generic command name tied to its parsed result.
+const outputContracts: { [Name in CommandName]: { output: z.ZodType<CommandOutputs[Name]> } } =
+  commandSchemas
+
+export function parseCommandOutput<Name extends CommandName>(
+  name: Name,
+  payload: unknown,
+): CommandOutput<Name> {
+  return outputContracts[name].output.parse(payload)
+}
+
+export type Id = z.infer<typeof idSchema>
+export type MoneyInput = z.infer<typeof moneyInputSchema>
+export type WireMoney = z.infer<typeof wireMoneySchema>
+export type SignedMoney = z.infer<typeof signedMoneySchema>
+export type UtcMicros = z.infer<typeof utcMicrosSchema>
+export type AppStatus = z.infer<typeof appStatusSchema>
+export type ApiError = z.infer<typeof apiErrorSchema>
+export type OperationLookup = z.infer<typeof operationLookupSchema>
+export type AuthSession = z.infer<typeof authSession>
+export type PosUser = z.infer<typeof posUser>
+export type Variant = z.infer<typeof variant>
+export type Product = z.infer<typeof product>
+export type Sale = z.infer<typeof sale>
+export type SaleCreated = z.infer<typeof saleCreated>
+export type Debt = z.infer<typeof debt>
+export type DebtPaymentCreated = z.infer<typeof debtPaymentCreated>
+export type LedgerEntry = z.infer<typeof ledgerEntry>
+export type CustomerLedger = z.infer<typeof customerLedger>
+export type UnifiedPayment = z.infer<typeof unifiedPayment>
+export type RegisterSession = z.infer<typeof registerSession>
+export type RegisterSummary = z.infer<typeof registerSummary>
+export type RegisterMovement = z.infer<typeof registerMovement>
+export type SalesReport = z.infer<typeof salesReport>
+export type AuditEntry = z.infer<typeof auditEntry>
+export type Setting = z.infer<typeof setting>

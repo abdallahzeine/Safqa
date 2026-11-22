@@ -1,0 +1,453 @@
+//! Catalog services. Callers hold Store exclusion throughout.
+#![cfg(windows)]
+
+use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::{
+    dto::{
+        DeleteInput, DeleteResult, Id, Product, ProductFilter, ProductSave, SetActive, Variant,
+        VariantFilter,
+    },
+    error::{ApiError, Result},
+    money::Money,
+    search::literal_search_term,
+    state::{Gate, Store},
+    time::UtcMicros,
+};
+
+fn snapshot<'a>(store: &'a Store, session_id: &str) -> Result<Transaction<'a>> {
+    store
+        .authorized_transaction(session_id, TransactionBehavior::Deferred, Gate::Staff)
+        .map(|(transaction, _)| transaction)
+}
+
+fn project_variant(row: &rusqlite::Row<'_>, offset: usize) -> Result<Variant> {
+    Ok(Variant {
+        id: Id::new(row.get(offset)?)?,
+        product: Id::new(row.get(offset + 1)?)?,
+        name: row.get(offset + 2)?,
+        price: Money::from_cents(row.get(offset + 3)?)?,
+        is_active: row.get(offset + 4)?,
+        sort_order: row.get(offset + 5)?,
+    })
+}
+
+/// Return every matching product with all its actual variants in one read snapshot.
+pub fn products_list(
+    store: &Store,
+    session_id: &str,
+    input: &ProductFilter,
+) -> Result<Vec<Product>> {
+    let order = match input.ordering.as_deref().unwrap_or("name") {
+        "name" => "p.name ASC",
+        "-name" => "p.name DESC",
+        "price" => "p.price_cents ASC",
+        "-price" => "p.price_cents DESC",
+        "created_at" => "p.created_at ASC",
+        "-created_at" => "p.created_at DESC",
+        "category" => "p.category ASC",
+        "-category" => "p.category DESC",
+        _ => return Err(ApiError::validation("ordering", "Invalid ordering.")),
+    };
+    let search = literal_search_term(input.search.as_deref());
+    let transaction = snapshot(store, session_id)?;
+    let products = {
+        // Only the fixed allowlisted order fragment is interpolated. All input
+        // values are bound; EXISTS keeps multiple variant hits duplicate-free.
+        let sql = format!(
+            "SELECT p.id,p.name,p.category,p.price_cents,p.is_active,p.created_at,p.updated_at, \
+             v.id,v.product_id,v.name,v.price_cents,v.is_active,v.sort_order \
+             FROM products p LEFT JOIN product_variants v ON v.product_id=p.id \
+             WHERE (?1 IS NULL OR instr(lower(p.name), lower(?1)) > 0 \
+               OR instr(lower(p.category), lower(?1)) > 0 \
+               OR EXISTS(SELECT 1 FROM product_variants matched \
+                 WHERE matched.product_id=p.id AND instr(lower(matched.name), lower(?1)) > 0)) \
+             AND (?2 IS NULL OR p.category=?2) AND (?3 IS NULL OR p.is_active=?3) \
+             ORDER BY {order},p.id ASC,v.sort_order ASC,v.id ASC"
+        );
+        let mut statement = transaction.prepare(&sql)?;
+        let mut rows = statement.query(params![search, input.category, input.is_active])?;
+        let mut products: Vec<Product> = Vec::new();
+        while let Some(row) = rows.next()? {
+            let id = Id::new(row.get(0)?)?;
+            if products.last().is_none_or(|product| product.id != id) {
+                products.push(Product {
+                    id,
+                    name: row.get(1)?,
+                    category: row.get(2)?,
+                    price: Money::from_cents(row.get(3)?)?,
+                    is_active: row.get(4)?,
+                    created_at: UtcMicros::new(row.get(5)?)?,
+                    updated_at: UtcMicros::new(row.get(6)?)?,
+                    variants: Vec::new(),
+                });
+            }
+            if row.get::<_, Option<i64>>(7)?.is_some() {
+                products
+                    .last_mut()
+                    .ok_or_else(ApiError::internal)?
+                    .variants
+                    .push(project_variant(row, 7)?);
+            }
+        }
+        products
+    };
+    transaction.commit()?;
+    Ok(products)
+}
+
+/// Return all matching variants, independent of their parent product's activity.
+pub fn variants_list(
+    store: &Store,
+    session_id: &str,
+    input: &VariantFilter,
+) -> Result<Vec<Variant>> {
+    let transaction = snapshot(store, session_id)?;
+    let variants = {
+        let mut statement = transaction.prepare(
+            "SELECT id,product_id,name,price_cents,is_active,sort_order FROM product_variants \
+             WHERE (?1 IS NULL OR product_id=?1) AND (?2 IS NULL OR is_active=?2) \
+             ORDER BY sort_order ASC,id ASC",
+        )?;
+        let mut rows = statement.query(params![input.product.map(Id::value), input.is_active])?;
+        let mut variants = Vec::new();
+        while let Some(row) = rows.next()? {
+            variants.push(project_variant(row, 0)?);
+        }
+        variants
+    };
+    transaction.commit()?;
+    Ok(variants)
+}
+
+fn trimmed_name<'a>(value: &'a str, field: &str, max: usize, blank: bool) -> Result<&'a str> {
+    let value = value.trim();
+    if (!blank && value.is_empty()) || value.chars().count() > max {
+        return Err(ApiError::validation(field, "Invalid name length."));
+    }
+    Ok(value)
+}
+
+/// Replace the full catalog form atomically, preserving every historical variant link.
+pub fn product_save(store: &Store, session_id: &str, input: &ProductSave) -> Result<Product> {
+    let (transaction, _) =
+        store.authorized_transaction(session_id, TransactionBehavior::Immediate, Gate::Admin)?;
+    let name = trimmed_name(&input.name, "name", 255, false)?;
+    let category = trimmed_name(&input.category, "category", 100, true)?;
+    let first = input
+        .variants
+        .first()
+        .ok_or_else(|| ApiError::validation("variants", "At least one variant is required."))?;
+    let active = input.variants.iter().find(|variant| variant.is_active);
+    if input.is_active && active.is_none() {
+        return Err(ApiError::validation(
+            "variants",
+            "An active product requires an active variant.",
+        ));
+    }
+    let price = active.unwrap_or(first).price.positive()?;
+    let mut retained = BTreeSet::new();
+    for (position, variant) in input.variants.iter().enumerate() {
+        trimmed_name(&variant.name, "variants", 100, false)?;
+        variant.price.positive()?;
+        i64::try_from(position)
+            .map_err(|_| ApiError::validation("variants", "Too many variants."))?;
+        if let Some(id) = variant.id {
+            if input.id.is_none() || !retained.insert(id.value()) {
+                return Err(ApiError::validation(
+                    "variants",
+                    "Invalid variant identifier.",
+                ));
+            }
+        }
+    }
+    let mut existing = BTreeMap::new();
+    if let Some(id) = input.id {
+        let exists: bool = transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM products WHERE id=?1)",
+            [id.value()],
+            |row| row.get(0),
+        )?;
+        if !exists {
+            return Err(ApiError::new("not_found", "Product was not found."));
+        }
+        let mut statement = transaction.prepare(
+            "SELECT v.id,EXISTS(SELECT 1 FROM sale_items i WHERE i.variant_id=v.id) \
+             FROM product_variants v WHERE v.product_id=?1 ORDER BY v.id",
+        )?;
+        let mut rows = statement.query([id.value()])?;
+        while let Some(row) = rows.next()? {
+            existing.insert(Id::new(row.get(0)?)?.value(), row.get::<_, bool>(1)?);
+        }
+    }
+    if retained.iter().any(|id| !existing.contains_key(id)) {
+        return Err(ApiError::validation(
+            "variants",
+            "Invalid variant identifier.",
+        ));
+    }
+    let omitted: Vec<i64> = existing
+        .keys()
+        .filter(|id| !retained.contains(id))
+        .copied()
+        .collect();
+    let protected: Vec<i64> = omitted.iter().filter(|id| existing[id]).copied().collect();
+    if !protected.is_empty() {
+        let mut error = ApiError::new("protected_history", "Retain variants used in sale history.");
+        error.details = Some(serde_json::json!({ "variant_ids": protected }));
+        return Err(error);
+    }
+
+    let now = UtcMicros::now();
+    let id = if let Some(id) = input.id {
+        transaction.execute(
+            "UPDATE products SET name=?1,category=?2,price_cents=?3,is_active=?4,updated_at=?5 \
+             WHERE id=?6",
+            params![
+                name,
+                category,
+                price.cents(),
+                input.is_active,
+                now.value(),
+                id.value()
+            ],
+        )?;
+        id
+    } else {
+        transaction.execute(
+            "INSERT INTO products(name,category,price_cents,is_active,created_at,updated_at) \
+             VALUES(?1,?2,?3,?4,?5,?5)",
+            params![name, category, price.cents(), input.is_active, now.value()],
+        )?;
+        Id::new(transaction.last_insert_rowid())?
+    };
+    for (position, variant) in input.variants.iter().enumerate() {
+        let order = i64::try_from(position)
+            .map_err(|_| ApiError::validation("variants", "Too many variants."))?;
+        if let Some(variant_id) = variant.id {
+            transaction.execute(
+                "UPDATE product_variants SET name=?1,price_cents=?2,is_active=?3,sort_order=?4 \
+                 WHERE id=?5 AND product_id=?6",
+                params![
+                    variant.name.trim(),
+                    variant.price.cents(),
+                    variant.is_active,
+                    order,
+                    variant_id.value(),
+                    id.value()
+                ],
+            )?;
+        } else {
+            transaction.execute(
+                "INSERT INTO product_variants(product_id,name,price_cents,is_active,sort_order) \
+                 VALUES(?1,?2,?3,?4,?5)",
+                params![
+                    id.value(),
+                    variant.name.trim(),
+                    variant.price.cents(),
+                    variant.is_active,
+                    order
+                ],
+            )?;
+        }
+    }
+    for variant_id in omitted {
+        transaction.execute(
+            "DELETE FROM product_variants WHERE id=?1 AND product_id=?2",
+            params![variant_id, id.value()],
+        )?;
+    }
+    let product = project_product(&transaction, id)?;
+    transaction.commit()?;
+    Ok(product)
+}
+
+/// Change only the product flag, including for imported catalog anomalies.
+pub fn product_set_active(store: &Store, session_id: &str, input: &SetActive) -> Result<Product> {
+    let (transaction, _) =
+        store.authorized_transaction(session_id, TransactionBehavior::Immediate, Gate::Admin)?;
+    let current: bool = transaction
+        .query_row(
+            "SELECT is_active FROM products WHERE id=?1",
+            [input.id.value()],
+            |row| row.get(0),
+        )
+        .optional()?
+        .ok_or_else(|| ApiError::new("not_found", "Product was not found."))?;
+    if current != input.is_active {
+        transaction.execute(
+            "UPDATE products SET is_active=?1 WHERE id=?2",
+            params![input.is_active, input.id.value()],
+        )?;
+    }
+    let product = project_product(&transaction, input.id)?;
+    transaction.commit()?;
+    Ok(product)
+}
+
+/// Delete an unused product or, when forced, deactivate a product with sale history.
+pub fn product_delete(
+    store: &Store,
+    session_id: &str,
+    input: &DeleteInput,
+) -> Result<DeleteResult> {
+    let (transaction, actor_id) =
+        store.authorized_transaction(session_id, TransactionBehavior::Immediate, Gate::Admin)?;
+    let id = input.id.value();
+    let (name, is_active): (String, bool) = transaction
+        .query_row(
+            "SELECT name,is_active FROM products WHERE id=?1",
+            [id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?
+        .ok_or_else(|| ApiError::new("not_found", "Product was not found."))?;
+    let has_history: bool = transaction.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sale_items WHERE product_id=?1) \
+         OR EXISTS(SELECT 1 FROM product_variants v JOIN sale_items i ON i.variant_id=v.id \
+                   WHERE v.product_id=?1)",
+        [id],
+        |row| row.get(0),
+    )?;
+    if has_history && !input.force {
+        return Err(ApiError::new(
+            "protected_history",
+            "Product is used in sale history.",
+        ));
+    }
+    let result = DeleteResult {
+        id: input.id,
+        deleted: !has_history,
+        deactivated: has_history,
+    };
+    let now = UtcMicros::now().value();
+    if has_history {
+        let needs_deactivation = is_active
+            || transaction.query_row(
+                "SELECT EXISTS(SELECT 1 FROM product_variants WHERE product_id=?1 AND is_active=1)",
+                [id],
+                |row| row.get::<_, bool>(0),
+            )?;
+        if !needs_deactivation {
+            transaction.commit()?;
+            return Ok(result);
+        }
+        transaction.execute(
+            "UPDATE products SET is_active=0,updated_at=?1 WHERE id=?2",
+            params![now, id],
+        )?;
+        transaction.execute(
+            "UPDATE product_variants SET is_active=0 WHERE product_id=?1 AND is_active=1",
+            [id],
+        )?;
+    } else {
+        transaction.execute("DELETE FROM products WHERE id=?1", [id])?;
+    }
+    if input.force {
+        let details = serde_json::json!({
+            "name": name,
+            "forced": true,
+            "deleted": result.deleted,
+            "deactivated": result.deactivated,
+        });
+        transaction.execute(
+            "INSERT INTO audit_log(user_id,action,entity_type,entity_id,occurred_at,details_json) \
+             VALUES(?1,'delete','product',?2,?3,?4)",
+            params![actor_id.value(), id, now, details.to_string()],
+        )?;
+    }
+    transaction.commit()?;
+    Ok(result)
+}
+
+/// Delete an unused variant or, when forced, deactivate a variant with sale history.
+pub fn variant_delete(
+    store: &Store,
+    session_id: &str,
+    input: &DeleteInput,
+) -> Result<DeleteResult> {
+    let (transaction, actor_id) =
+        store.authorized_transaction(session_id, TransactionBehavior::Immediate, Gate::Admin)?;
+    let id = input.id.value();
+    let (name, is_active, has_history): (String, bool, bool) = transaction
+        .query_row(
+            "SELECT name,is_active,EXISTS(SELECT 1 FROM sale_items WHERE variant_id=?1) \
+             FROM product_variants WHERE id=?1",
+            [id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?
+        .ok_or_else(|| ApiError::new("not_found", "Variant was not found."))?;
+    if has_history && !input.force {
+        return Err(ApiError::new(
+            "protected_history",
+            "Variant is used in sale history.",
+        ));
+    }
+    let result = DeleteResult {
+        id: input.id,
+        deleted: !has_history,
+        deactivated: has_history,
+    };
+    if has_history {
+        if !is_active {
+            transaction.commit()?;
+            return Ok(result);
+        }
+        transaction.execute("UPDATE product_variants SET is_active=0 WHERE id=?1", [id])?;
+    } else {
+        transaction.execute("DELETE FROM product_variants WHERE id=?1", [id])?;
+    }
+    if input.force {
+        let details = serde_json::json!({
+            "name": name,
+            "forced": true,
+            "deleted": result.deleted,
+            "deactivated": result.deactivated,
+        });
+        transaction.execute(
+            "INSERT INTO audit_log(user_id,action,entity_type,entity_id,occurred_at,details_json) \
+             VALUES(?1,'delete','variant',?2,?3,?4)",
+            params![
+                actor_id.value(),
+                id,
+                UtcMicros::now().value(),
+                details.to_string()
+            ],
+        )?;
+    }
+    transaction.commit()?;
+    Ok(result)
+}
+
+fn project_product(transaction: &Transaction<'_>, id: Id) -> Result<Product> {
+    let (name, category, price, is_active, created_at, updated_at) = transaction.query_row(
+        "SELECT name,category,price_cents,is_active,created_at,updated_at FROM products WHERE id=?1",
+        [id.value()],
+        |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, i64>(2)?,
+            row.get::<_, bool>(3)?, row.get::<_, i64>(4)?, row.get::<_, i64>(5)?)),
+    )?;
+    let variants = {
+        let mut statement = transaction.prepare(
+            "SELECT id,product_id,name,price_cents,is_active,sort_order FROM product_variants \
+             WHERE product_id=?1 ORDER BY sort_order ASC,id ASC",
+        )?;
+        let mut rows = statement.query([id.value()])?;
+        let mut variants = Vec::new();
+        while let Some(row) = rows.next()? {
+            variants.push(project_variant(row, 0)?);
+        }
+        variants
+    };
+    Ok(Product {
+        id,
+        name,
+        category,
+        price: Money::from_cents(price)?,
+        is_active,
+        created_at: UtcMicros::new(created_at)?,
+        updated_at: UtcMicros::new(updated_at)?,
+        variants,
+    })
+}

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-product-set-active"
+description = "Enables the product_set_active command without any pre-configured scope."
+commands.allow = ["product_set_active"]
+
+[[permission]]
+identifier = "deny-product-set-active"
+description = "Denies the product_set_active command without any pre-configured scope."
+commands.deny = ["product_set_active"]

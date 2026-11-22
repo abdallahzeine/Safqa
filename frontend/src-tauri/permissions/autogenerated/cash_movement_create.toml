@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-cash-movement-create"
+description = "Enables the cash_movement_create command without any pre-configured scope."
+commands.allow = ["cash_movement_create"]
+
+[[permission]]
+identifier = "deny-cash-movement-create"
+description = "Denies the cash_movement_create command without any pre-configured scope."
+commands.deny = ["cash_movement_create"]

@@ -1,0 +1,864 @@
+//! Register operations. Callers hold Store exclusion throughout.
+#![cfg(windows)]
+
+use rusqlite::{
+    OptionalExtension, Row, Transaction, TransactionBehavior, params, params_from_iter,
+};
+use serde::Serialize;
+use serde_json::json;
+use uuid::Uuid;
+
+use crate::{
+    daily_backup::{self, DailyBackup, PruningWarnings},
+    dto::{
+        CashKind, CashMovementCreate, CashMovementCreated, Id, MovementFilter, MovementKind,
+        OperationResult, PosUser, Receipt, RegisterClose, RegisterClosed, RegisterCurrent,
+        RegisterMovement, RegisterOpen, RegisterOpened, RegisterSession, RegisterStatus,
+        RegisterSummary,
+    },
+    error::{ApiError, Result},
+    money::{MAX_CENTS, Money, format_cents},
+    operations::{self, CASH_MOVEMENT_CREATE, REGISTER_OPEN},
+    printing::{RECEIPT_WIDTH, receipt_centered, receipt_minute, receipt_row, receipt_title},
+    settings,
+    state::{Gate, Store},
+    time::UtcMicros,
+};
+
+const SESSION_SELECT: &str = "SELECT id, status, opened_at, closed_at, opening_float_cents,
+    closing_count_cents, expected_total_cents, difference_cents, opened_by, closed_by,
+    opening_note, closing_note FROM register_sessions";
+const MOVEMENT_SELECT: &str = "SELECT id, session_id, kind, amount_cents, reason, sale_id,
+    sale_payment_id, debt_payment_id, method, created_by, occurred_at FROM register_movements";
+
+#[derive(Serialize)]
+#[serde(untagged)]
+pub enum RegisterBackupWarning {
+    Failed { code: &'static str },
+    Pruning(PruningWarnings),
+}
+
+#[derive(Clone, Serialize)]
+pub struct RegisterReceiptNotice {
+    fallback_keys: Vec<&'static str>,
+    closed_expected_mismatch: bool,
+}
+
+#[derive(Serialize)]
+struct OpenRequest<'a> {
+    actor_id: Id,
+    opening_float: Money,
+    note: &'a str,
+}
+
+/// The caller can dispatch the redacted warning after releasing Store exclusion.
+pub fn open(
+    store: &Store,
+    session_id: &str,
+    input: &RegisterOpen,
+    backup_warning: &mut Option<RegisterBackupWarning>,
+) -> Result<RegisterOpened> {
+    *backup_warning = None;
+    let reference = input.client_reference.as_str();
+    let note = input.note.trim();
+    let (preflight, actor) = store.authorized_transaction_with_actor(
+        session_id,
+        TransactionBehavior::Deferred,
+        Gate::Staff,
+    )?;
+    validate_reference(reference)?;
+    if note.chars().take(4001).count() > 4000 {
+        return Err(ApiError::validation("note", "Use at most 4000 characters."));
+    }
+    let (_, replay) = check_open(&preflight, &actor, reference, input.opening_float, note)?;
+    preflight.commit()?;
+    if let Some(replay) = replay {
+        return Ok(replay);
+    }
+
+    *backup_warning = daily_backup_warning(store)?;
+
+    let (transaction, actor) = store.authorized_transaction_with_actor(
+        session_id,
+        TransactionBehavior::Immediate,
+        Gate::Staff,
+    )?;
+    let (request_json, replay) =
+        check_open(&transaction, &actor, reference, input.opening_float, note)?;
+    if let Some(replay) = replay {
+        transaction.commit()?;
+        return Ok(replay);
+    }
+
+    let now = UtcMicros::now();
+    let id: i64 = transaction.query_row(
+        "INSERT INTO register_sessions(status, opened_at, opening_float_cents, opened_by, opening_note)
+         VALUES('open', ?1, ?2, ?3, ?4) RETURNING id",
+        params![now.value(), input.opening_float.cents(), actor.id.value(), note],
+        |row| row.get(0),
+    )?;
+    let session = session_by_id(&transaction, id)?.ok_or_else(storage_error)?;
+    let details = json!({ "opening_float": input.opening_float }).to_string();
+    if transaction.execute(
+        "INSERT INTO audit_log(user_id, action, entity_type, entity_id, occurred_at, details_json)
+         VALUES(?1, 'create', 'register_session', ?2, ?3, ?4)",
+        params![actor.id.value(), id, now.value(), details],
+    )? != 1
+    {
+        return Err(storage_error());
+    }
+    let result = RegisterOpened {
+        session,
+        duplicate: false,
+    };
+    operations::save(
+        &transaction,
+        REGISTER_OPEN,
+        reference,
+        actor.id,
+        &request_json,
+        &result,
+        now,
+    )?;
+    transaction.commit()?;
+    Ok(result)
+}
+
+pub(crate) fn validate_reference(reference: &str) -> Result<()> {
+    if Uuid::parse_str(reference).is_ok_and(|id| {
+        id.get_version_num() == 4
+            && id.get_variant() == uuid::Variant::RFC4122
+            && id.to_string() == reference
+    }) {
+        return Ok(());
+    }
+    Err(ApiError::validation(
+        "client_reference",
+        "Use a canonical UUID v4.",
+    ))
+}
+
+pub(crate) fn daily_backup_warning(store: &Store) -> Result<Option<RegisterBackupWarning>> {
+    let database = store.database.as_ref().ok_or_else(storage_error)?;
+    Ok(
+        match daily_backup::ensure_daily_backup(database, &store.paths, UtcMicros::now()) {
+            Err(error) => Some(RegisterBackupWarning::Failed { code: error.code }),
+            Ok(DailyBackup::Created { warnings, .. })
+                if warnings.unrecognized != 0
+                    || warnings.unverifiable != 0
+                    || warnings.delete_failed != 0
+                    || warnings.scan_failed =>
+            {
+                Some(RegisterBackupWarning::Pruning(warnings))
+            }
+            Ok(_) => None,
+        },
+    )
+}
+
+fn check_open(
+    transaction: &Transaction<'_>,
+    actor: &PosUser,
+    reference: &str,
+    opening_float: Money,
+    note: &str,
+) -> Result<(String, Option<RegisterOpened>)> {
+    let request_json = serde_json::to_string(&OpenRequest {
+        actor_id: actor.id,
+        opening_float,
+        note,
+    })
+    .map_err(|_| ApiError::internal())?;
+    let replay = operations::retry(transaction, actor, REGISTER_OPEN, reference, &request_json)?;
+    if let Some(saved) = replay {
+        let OperationResult::Register(mut replay) = saved else {
+            return Err(storage_error());
+        };
+        let session = &replay.session;
+        if replay.duplicate
+            || !matches!(session.status, RegisterStatus::Open)
+            || session.opened_by != Some(actor.id)
+            || session.opening_float != opening_float
+            || session.opening_note != note
+            || session.closed_at.is_some()
+            || session.closed_by.is_some()
+            || session.closing_count.is_some()
+            || session.expected_total.is_some()
+            || session.difference.is_some()
+            || !session.closing_note.is_empty()
+        {
+            return Err(storage_error());
+        }
+        replay.duplicate = true;
+        return Ok((request_json, Some(replay)));
+    }
+    if open_exists(transaction)? {
+        return Err(ApiError::new(
+            "register_already_open",
+            "A cash session is already open.",
+        ));
+    }
+    Ok((request_json, None))
+}
+
+fn open_exists(transaction: &Transaction<'_>) -> Result<bool> {
+    Ok(transaction.query_row(
+        "SELECT EXISTS(SELECT 1 FROM register_sessions WHERE status = 'open')",
+        [],
+        |row| row.get(0),
+    )?)
+}
+
+/// The caller can dispatch the redacted warning after releasing Store exclusion.
+pub fn close(
+    store: &Store,
+    session_id: &str,
+    input: &RegisterClose,
+    backup_warning: &mut Option<RegisterBackupWarning>,
+) -> Result<RegisterClosed> {
+    *backup_warning = None;
+    let id = input.id.value();
+    let note = input.note.trim();
+    let counted = input.counted_total;
+    let (preflight, _) =
+        store.authorized_transaction(session_id, TransactionBehavior::Deferred, Gate::Staff)?;
+    let target = check_close(&preflight, id, counted, note)?;
+    preflight.commit()?;
+    if let CloseTarget::Replay(replay) = target {
+        return Ok(replay);
+    }
+
+    *backup_warning = daily_backup_warning(store)?;
+    let (transaction, actor) =
+        store.authorized_transaction(session_id, TransactionBehavior::Immediate, Gate::Staff)?;
+    let session = match check_close(&transaction, id, counted, note)? {
+        CloseTarget::Open(session) => session,
+        CloseTarget::Replay(replay) => {
+            transaction.commit()?;
+            return Ok(replay);
+        }
+    };
+
+    let totals = movement_totals(&transaction, session.id)?;
+    let opening = session.opening_float;
+    let expected = close_cents("expected", totals.expected(opening)?)?;
+    let difference = close_cents(
+        "difference",
+        i128::from(counted.cents()) - i128::from(expected),
+    )?;
+    let now = UtcMicros::now();
+    if transaction.execute(
+        "UPDATE register_sessions
+         SET status='closed', expected_total_cents=?1, closing_count_cents=?2,
+             difference_cents=?3, closed_at=?4, closed_by=?5, closing_note=?6
+         WHERE id=?7 AND status='open'",
+        params![
+            expected,
+            counted.cents(),
+            difference,
+            now.value(),
+            actor.value(),
+            note,
+            id
+        ],
+    )? != 1
+    {
+        return Err(storage_error());
+    }
+    let details = json!({
+        "opening": opening,
+        "expected": format_cents(i128::from(expected)),
+        "counted": counted,
+        "difference": format_cents(i128::from(difference)),
+    })
+    .to_string();
+    if transaction.execute(
+        "INSERT INTO audit_log(user_id, action, entity_type, entity_id, occurred_at, details_json)
+         VALUES(?1, 'update', 'register_session', ?2, ?3, ?4)",
+        params![actor.value(), id, now.value(), details],
+    )? != 1
+    {
+        return Err(storage_error());
+    }
+
+    let session = session_by_id(&transaction, id)?.ok_or_else(storage_error)?;
+    let summary = totals.summary(&session)?;
+    transaction.commit()?;
+    Ok(RegisterClosed {
+        session,
+        summary,
+        duplicate: false,
+    })
+}
+
+enum CloseTarget {
+    Open(RegisterSession),
+    Replay(RegisterClosed),
+}
+
+fn check_close(
+    transaction: &Transaction<'_>,
+    id: i64,
+    counted: Money,
+    note: &str,
+) -> Result<CloseTarget> {
+    let session = session_by_id(transaction, id)?
+        .ok_or_else(|| ApiError::new("not_found", "Cash session was not found."))?;
+    if matches!(session.status, RegisterStatus::Closed) {
+        if session.closing_count != Some(counted) || session.closing_note.trim() != note {
+            return Err(ApiError::new(
+                "register_closed",
+                "The cash session is closed.",
+            ));
+        }
+        let summary = movement_totals(transaction, session.id)?.summary(&session)?;
+        return Ok(CloseTarget::Replay(RegisterClosed {
+            session,
+            summary,
+            duplicate: true,
+        }));
+    }
+    if note.chars().take(4001).count() > 4000 {
+        return Err(ApiError::validation("note", "Use at most 4000 characters."));
+    }
+    Ok(CloseTarget::Open(session))
+}
+
+fn close_cents(field: &str, cents: i128) -> Result<i64> {
+    i64::try_from(cents)
+        .ok()
+        .filter(|cents| (-MAX_CENTS..=MAX_CENTS).contains(cents))
+        .ok_or_else(|| ApiError::validation(field, "Amount is out of range."))
+}
+
+#[derive(Serialize)]
+struct CashMovementRequest<'a> {
+    actor_id: Id,
+    session: Id,
+    kind: &'static str,
+    amount: Money,
+    reason: &'a str,
+}
+
+/// The caller can dispatch the redacted warning after releasing Store exclusion.
+pub fn cash_movement_create(
+    store: &Store,
+    session_id: &str,
+    input: &CashMovementCreate,
+    backup_warning: &mut Option<RegisterBackupWarning>,
+) -> Result<CashMovementCreated> {
+    *backup_warning = None;
+    let (preflight, actor) = store.authorized_transaction_with_actor(
+        session_id,
+        TransactionBehavior::Deferred,
+        Gate::Staff,
+    )?;
+    let reference = input.client_reference.as_str();
+    let reason = input.reason.trim();
+    validate_reference(reference)?;
+    let amount = input.amount.positive()?;
+    if reason.is_empty() {
+        return Err(ApiError::validation("reason", "Enter a reason."));
+    }
+    if reason.chars().take(4001).count() > 4000 {
+        return Err(ApiError::validation(
+            "reason",
+            "Use at most 4000 characters.",
+        ));
+    }
+    let mut request = CashMovementRequest {
+        actor_id: actor.id,
+        session: input.session,
+        kind: match input.kind {
+            CashKind::CashIn => "cash_in",
+            CashKind::CashOut => "cash_out",
+        },
+        amount,
+        reason,
+    };
+    let (_, replay) = check_cash_movement(&preflight, &actor, reference, &request)?;
+    preflight.commit()?;
+    if let Some(replay) = replay {
+        return Ok(replay);
+    }
+
+    *backup_warning = daily_backup_warning(store)?;
+    let (transaction, actor) = store.authorized_transaction_with_actor(
+        session_id,
+        TransactionBehavior::Immediate,
+        Gate::Staff,
+    )?;
+    request.actor_id = actor.id;
+    let (request_json, replay) = check_cash_movement(&transaction, &actor, reference, &request)?;
+    if let Some(replay) = replay {
+        transaction.commit()?;
+        return Ok(replay);
+    }
+
+    let now = UtcMicros::now();
+    let id: i64 = transaction.query_row(
+        "INSERT INTO register_movements(
+            session_id, kind, amount_cents, reason, method, created_by, occurred_at,
+            sale_id, sale_payment_id, debt_payment_id)
+         VALUES(?1, ?2, ?3, ?4, 'cash', ?5, ?6, NULL, NULL, NULL) RETURNING id",
+        params![
+            request.session.value(),
+            request.kind,
+            request.amount.cents(),
+            request.reason,
+            actor.id.value(),
+            now.value()
+        ],
+        |row| row.get(0),
+    )?;
+    let movement =
+        transaction.query_row(&format!("{MOVEMENT_SELECT} WHERE id = ?1"), [id], |row| {
+            Ok(project_movement(row))
+        })??;
+    let details = json!({
+        "kind": request.kind,
+        "amount": request.amount,
+        "session_id": request.session,
+    })
+    .to_string();
+    if transaction.execute(
+        "INSERT INTO audit_log(user_id, action, entity_type, entity_id, occurred_at, details_json)
+         VALUES(?1, 'create', 'register_movement', ?2, ?3, ?4)",
+        params![actor.id.value(), id, now.value(), details],
+    )? != 1
+    {
+        return Err(storage_error());
+    }
+    let result = CashMovementCreated {
+        movement,
+        duplicate: false,
+    };
+    operations::save(
+        &transaction,
+        CASH_MOVEMENT_CREATE,
+        reference,
+        actor.id,
+        &request_json,
+        &result,
+        now,
+    )?;
+    transaction.commit()?;
+    Ok(result)
+}
+
+fn check_cash_movement(
+    transaction: &Transaction<'_>,
+    actor: &PosUser,
+    reference: &str,
+    request: &CashMovementRequest<'_>,
+) -> Result<(String, Option<CashMovementCreated>)> {
+    let request_json = serde_json::to_string(request).map_err(|_| ApiError::internal())?;
+    if let Some(saved) = operations::retry(
+        transaction,
+        actor,
+        CASH_MOVEMENT_CREATE,
+        reference,
+        &request_json,
+    )? {
+        let OperationResult::Cash(mut replay) = saved else {
+            return Err(storage_error());
+        };
+        let movement = &replay.movement;
+        if replay.duplicate
+            || movement.session != request.session
+            || !matches!(
+                (request.kind, movement.kind),
+                ("cash_in", MovementKind::CashIn) | ("cash_out", MovementKind::CashOut)
+            )
+            || movement.amount != request.amount
+            || movement.reason != request.reason
+            || movement.created_by != Some(actor.id)
+            || movement.method != "cash"
+            || movement.sale.is_some()
+            || movement.sale_payment.is_some()
+            || movement.debt_payment.is_some()
+        {
+            return Err(storage_error());
+        }
+        replay.duplicate = true;
+        return Ok((request_json, Some(replay)));
+    }
+
+    let status: Option<String> = transaction
+        .query_row(
+            "SELECT status FROM register_sessions WHERE id = ?1",
+            [request.session.value()],
+            |row| row.get(0),
+        )
+        .optional()?;
+    match status.as_deref() {
+        Some("open") => Ok((request_json, None)),
+        Some("closed") if open_exists(transaction)? => Err(ApiError::new(
+            "register_closed",
+            "The cash session is closed.",
+        )),
+        Some("closed") => Err(ApiError::new(
+            "register_required",
+            "Open a cash session to record this cash movement.",
+        )),
+        None => Err(ApiError::new("not_found", "Cash session was not found.")),
+        _ => Err(storage_error()),
+    }
+}
+
+pub fn current(store: &Store, session_id: &str) -> Result<RegisterCurrent> {
+    let (transaction, _) =
+        store.authorized_transaction(session_id, TransactionBehavior::Deferred, Gate::Staff)?;
+    let result = project(&transaction)?;
+    transaction.commit()?;
+    Ok(result)
+}
+
+/// The notice is separate from the receipt and can be emitted after releasing the Store lock.
+pub fn receipt(
+    store: &Store,
+    session_id: &str,
+    id: Id,
+) -> Result<(Receipt, Option<RegisterReceiptNotice>)> {
+    let (transaction, _) =
+        store.authorized_transaction(session_id, TransactionBehavior::Deferred, Gate::Staff)?;
+    let session = session_by_id(&transaction, id.value())
+        .map_err(|_| storage_error())?
+        .ok_or_else(|| ApiError::new("not_found", "Cash session was not found."))?;
+    let totals = movement_totals(&transaction, session.id).map_err(|_| storage_error())?;
+    let recomputed = format_cents(totals.expected(session.opening_float)?);
+    let (expected, closed_expected_mismatch) = match session.status {
+        RegisterStatus::Open => (Some(recomputed.as_str()), false),
+        RegisterStatus::Closed => (
+            session.expected_total.as_deref(),
+            session
+                .expected_total
+                .as_ref()
+                .is_some_and(|saved| saved != &recomputed),
+        ),
+    };
+    let (settings, fallback_keys) = receipt_settings(&transaction)?;
+    let receipt = Receipt {
+        receipt: compose_receipt(
+            &session,
+            &totals,
+            expected,
+            settings.each_ref().map(String::as_str),
+        )?,
+        width: RECEIPT_WIDTH as u32,
+        printed: false,
+    };
+    transaction.commit().map_err(|_| storage_error())?;
+    let notice =
+        (!fallback_keys.is_empty() || closed_expected_mismatch).then_some(RegisterReceiptNotice {
+            fallback_keys,
+            closed_expected_mismatch,
+        });
+    Ok((receipt, notice))
+}
+
+pub(crate) fn receipt_settings(
+    transaction: &Transaction<'_>,
+) -> Result<([String; 3], Vec<&'static str>)> {
+    let mut fallback_keys = Vec::new();
+    let shop = receipt_setting(transaction, "shop_name", "صفقة", &mut fallback_keys)?;
+    let header = receipt_setting(transaction, "receipt_header", "صفقة", &mut fallback_keys)?;
+    let footer = receipt_setting(
+        transaction,
+        "receipt_footer",
+        "شكراً لكم",
+        &mut fallback_keys,
+    )?;
+    Ok(([shop, header, footer], fallback_keys))
+}
+
+fn receipt_setting(
+    transaction: &Transaction<'_>,
+    key: &'static str,
+    default: &'static str,
+    fallback_keys: &mut Vec<&'static str>,
+) -> Result<String> {
+    let value: Option<String> = transaction
+        .query_row("SELECT value FROM settings WHERE key = ?1", [key], |row| {
+            row.get(0)
+        })
+        .optional()
+        .map_err(|_| storage_error())?;
+    if let Some(value) = value
+        && let Ok(validated) = settings::validated_value(key, &value)
+    {
+        return Ok(validated);
+    }
+    fallback_keys.push(key);
+    Ok(default.into())
+}
+
+fn compose_receipt(
+    session: &RegisterSession,
+    totals: &MovementTotals,
+    expected: Option<&str>,
+    [shop, header, footer]: [&str; 3],
+) -> Result<String> {
+    let mut text = String::new();
+    receipt_title(&mut text, shop, header);
+    receipt_centered(&mut text, "Z-REPORT");
+    receipt_centered(&mut text, "تقرير إغلاق الصندوق");
+    let separator = "=".repeat(RECEIPT_WIDTH) + "\n";
+    let subsection = "-".repeat(RECEIPT_WIDTH) + "\n";
+    text.push_str(&separator);
+
+    let status = match session.status {
+        RegisterStatus::Open => "open",
+        RegisterStatus::Closed => "closed",
+    };
+    let actor = |id: Option<Id>| id.map_or_else(|| "-".into(), |id| id.value().to_string());
+    let closed = session.closed_at.map(receipt_minute).transpose()?;
+    receipt_row(
+        &mut text,
+        "Session:",
+        &format!("#{} ({status})", session.id.value()),
+    );
+    receipt_row(&mut text, "Opened:", &receipt_minute(session.opened_at)?);
+    receipt_row(&mut text, "Opened by:", &actor(session.opened_by));
+    receipt_row(&mut text, "Closed by:", &actor(session.closed_by));
+    receipt_row(&mut text, "Closed:", closed.as_deref().unwrap_or("-"));
+    text.push_str(&subsection);
+
+    receipt_row(&mut text, "Opening:", &session.opening_float.to_string());
+    receipt_row(
+        &mut text,
+        &format!("Cash sales ({}):", totals.sales_cash_count),
+        &format_cents(totals.sales_cash_total),
+    );
+    receipt_row(
+        &mut text,
+        &format!("Debt collections ({}):", totals.debt_cash_count),
+        &format_cents(totals.debt_cash_total),
+    );
+    receipt_row(&mut text, "Cash In:", &format_cents(totals.cash_in_total));
+    receipt_row(&mut text, "Cash Out:", &format_cents(totals.cash_out_total));
+    text.push_str(&subsection);
+    receipt_row(&mut text, "Expected:", expected.unwrap_or("-"));
+    let counted = session.closing_count.map(|count| count.to_string());
+    receipt_row(&mut text, "Counted:", counted.as_deref().unwrap_or("-"));
+    receipt_row(
+        &mut text,
+        "Difference:",
+        session.difference.as_deref().unwrap_or("-"),
+    );
+    text.push_str(&separator);
+    receipt_centered(&mut text, footer);
+    Ok(text)
+}
+
+pub fn sessions(store: &Store, session_id: &str) -> Result<Vec<RegisterSession>> {
+    let (transaction, _) =
+        store.authorized_transaction(session_id, TransactionBehavior::Deferred, Gate::Staff)?;
+    let mut sessions = Vec::new();
+    {
+        let mut statement = transaction.prepare(&format!(
+            "{SESSION_SELECT} ORDER BY opened_at DESC, id DESC"
+        ))?;
+        let mut rows = statement.query([])?;
+        while let Some(row) = rows.next()? {
+            sessions.push(project_session(row)?);
+        }
+    }
+    transaction.commit()?;
+    Ok(sessions)
+}
+
+pub fn movements(
+    store: &Store,
+    session_id: &str,
+    filter: &MovementFilter,
+) -> Result<Vec<RegisterMovement>> {
+    let (transaction, _) =
+        store.authorized_transaction(session_id, TransactionBehavior::Deferred, Gate::Staff)?;
+    let shift_id = filter.session.map(Id::value);
+    let selection = if shift_id.is_some() {
+        "WHERE session_id = ?1"
+    } else {
+        ""
+    };
+    let mut movements = Vec::new();
+    {
+        let mut statement = transaction.prepare(&format!(
+            "{MOVEMENT_SELECT} {selection} ORDER BY occurred_at DESC, id DESC"
+        ))?;
+        let mut rows = statement.query(params_from_iter(shift_id))?;
+        while let Some(row) = rows.next()? {
+            movements.push(project_movement(row)?);
+        }
+    }
+    transaction.commit()?;
+    Ok(movements)
+}
+
+fn project(transaction: &Transaction<'_>) -> Result<RegisterCurrent> {
+    let mut statement = transaction.prepare(&format!("{SESSION_SELECT} WHERE status = ?1"))?;
+    let mut rows = statement.query(["open"])?;
+    let Some(row) = rows.next()? else {
+        return Ok(RegisterCurrent {
+            session: None,
+            summary: None,
+        });
+    };
+    let session = project_session(row)?;
+    let summary = movement_totals(transaction, session.id)?.summary(&session)?;
+    Ok(RegisterCurrent {
+        session: Some(session),
+        summary: Some(summary),
+    })
+}
+
+fn session_by_id(transaction: &Transaction<'_>, id: i64) -> Result<Option<RegisterSession>> {
+    transaction
+        .query_row(&format!("{SESSION_SELECT} WHERE id = ?1"), [id], |row| {
+            Ok(project_session(row))
+        })
+        .optional()?
+        .transpose()
+}
+
+fn project_session(row: &Row<'_>) -> Result<RegisterSession> {
+    let status = match row.get_ref(1)?.as_str().map_err(|_| storage_error())? {
+        "open" => RegisterStatus::Open,
+        "closed" => RegisterStatus::Closed,
+        _ => return Err(storage_error()),
+    };
+    Ok(RegisterSession {
+        id: Id::new(row.get(0)?).map_err(|_| storage_error())?,
+        status,
+        opened_at: UtcMicros::new(row.get(2)?).map_err(|_| storage_error())?,
+        closed_at: row
+            .get::<_, Option<i64>>(3)?
+            .map(UtcMicros::new)
+            .transpose()
+            .map_err(|_| storage_error())?,
+        opening_float: Money::from_cents(row.get(4)?).map_err(|_| storage_error())?,
+        closing_count: row
+            .get::<_, Option<i64>>(5)?
+            .map(Money::from_cents)
+            .transpose()
+            .map_err(|_| storage_error())?,
+        expected_total: row
+            .get::<_, Option<i64>>(6)?
+            .map(|cents| format_cents(i128::from(cents))),
+        difference: row
+            .get::<_, Option<i64>>(7)?
+            .map(|cents| format_cents(i128::from(cents))),
+        opened_by: optional_id(row, 8)?,
+        closed_by: optional_id(row, 9)?,
+        opening_note: row.get(10)?,
+        closing_note: row.get(11)?,
+    })
+}
+
+fn project_movement(row: &Row<'_>) -> Result<RegisterMovement> {
+    let kind = match row.get_ref(2)?.as_str().map_err(|_| storage_error())? {
+        "sale" => MovementKind::Sale,
+        "debt_payment" => MovementKind::DebtPayment,
+        "cash_in" => MovementKind::CashIn,
+        "cash_out" => MovementKind::CashOut,
+        _ => return Err(storage_error()),
+    };
+    Ok(RegisterMovement {
+        id: Id::new(row.get(0)?).map_err(|_| storage_error())?,
+        session: Id::new(row.get(1)?).map_err(|_| storage_error())?,
+        kind,
+        amount: Money::from_cents(row.get(3)?)
+            .and_then(Money::positive)
+            .map_err(|_| storage_error())?,
+        reason: row.get(4)?,
+        sale: optional_id(row, 5)?,
+        sale_payment: optional_id(row, 6)?,
+        debt_payment: optional_id(row, 7)?,
+        method: row.get(8)?,
+        created_by: optional_id(row, 9)?,
+        occurred_at: UtcMicros::new(row.get(10)?).map_err(|_| storage_error())?,
+    })
+}
+
+fn optional_id(row: &Row<'_>, column: usize) -> Result<Option<Id>> {
+    row.get::<_, Option<i64>>(column)?
+        .map(Id::new)
+        .transpose()
+        .map_err(|_| storage_error())
+}
+
+#[derive(Default)]
+struct MovementTotals {
+    sales_cash_total: i128,
+    sales_cash_count: u64,
+    debt_cash_total: i128,
+    debt_cash_count: u64,
+    cash_in_total: i128,
+    cash_out_total: i128,
+}
+
+impl MovementTotals {
+    fn expected(&self, opening: Money) -> Result<i128> {
+        i128::from(opening.cents())
+            .checked_add(self.sales_cash_total)
+            .and_then(|total| total.checked_add(self.debt_cash_total))
+            .and_then(|total| total.checked_add(self.cash_in_total))
+            .and_then(|total| total.checked_sub(self.cash_out_total))
+            .ok_or_else(storage_error)
+    }
+
+    fn summary(&self, session: &RegisterSession) -> Result<RegisterSummary> {
+        let expected = match session.status {
+            RegisterStatus::Open => format_cents(self.expected(session.opening_float)?),
+            RegisterStatus::Closed if session.difference.is_some() => {
+                session.expected_total.clone().ok_or_else(storage_error)?
+            }
+            RegisterStatus::Closed => return Err(storage_error()),
+        };
+        Ok(RegisterSummary {
+            opening: session.opening_float.to_string(),
+            sales_cash_total: format_cents(self.sales_cash_total),
+            sales_cash_count: self.sales_cash_count,
+            debt_cash_total: format_cents(self.debt_cash_total),
+            debt_cash_count: self.debt_cash_count,
+            cash_in_total: format_cents(self.cash_in_total),
+            cash_out_total: format_cents(self.cash_out_total),
+            expected,
+            counted: session.closing_count.map(|count| count.to_string()),
+            difference: session.difference.clone(),
+        })
+    }
+}
+
+fn movement_totals(transaction: &Transaction<'_>, id: Id) -> Result<MovementTotals> {
+    let mut statement = transaction
+        .prepare("SELECT kind, amount_cents FROM register_movements WHERE session_id = ?1")?;
+    let mut rows = statement.query([id.value()])?;
+    let mut totals = MovementTotals::default();
+    while let Some(row) = rows.next()? {
+        let kind: String = row.get(0)?;
+        let amount_cents: i64 = row.get(1)?;
+        let total = match kind.as_str() {
+            "sale" => {
+                totals.sales_cash_count += 1;
+                &mut totals.sales_cash_total
+            }
+            "debt_payment" => {
+                totals.debt_cash_count += 1;
+                &mut totals.debt_cash_total
+            }
+            "cash_in" => &mut totals.cash_in_total,
+            "cash_out" => &mut totals.cash_out_total,
+            _ => return Err(storage_error()),
+        };
+        *total = total
+            .checked_add(i128::from(amount_cents))
+            .ok_or_else(storage_error)?;
+    }
+
+    Ok(totals)
+}
+
+fn storage_error() -> ApiError {
+    ApiError::new("storage_error", "Storage is unavailable.")
+}

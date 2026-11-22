@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-variants-list"
+description = "Enables the variants_list command without any pre-configured scope."
+commands.allow = ["variants_list"]
+
+[[permission]]
+identifier = "deny-variants-list"
+description = "Denies the variants_list command without any pre-configured scope."
+commands.deny = ["variants_list"]

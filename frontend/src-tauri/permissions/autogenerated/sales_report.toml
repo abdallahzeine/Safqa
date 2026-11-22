@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-sales-report"
+description = "Enables the sales_report command without any pre-configured scope."
+commands.allow = ["sales_report"]
+
+[[permission]]
+identifier = "deny-sales-report"
+description = "Denies the sales_report command without any pre-configured scope."
+commands.deny = ["sales_report"]

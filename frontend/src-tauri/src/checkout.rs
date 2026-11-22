@@ -1,0 +1,441 @@
+//! Atomic sale creation and immutable checkout retry.
+#![cfg(windows)]
+
+use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
+use serde::Serialize;
+use serde_json::{Value, json};
+
+use crate::{
+    dto::{Id, MAX_SAFE_ID, Method, OperationResult, PosUser, SaleCreate, SaleCreated, Variant},
+    error::{ApiError, Result},
+    money::Money,
+    operations::{self, SALE_CREATE},
+    register::{RegisterBackupWarning, daily_backup_warning, validate_reference},
+    sales::{SALE_HEADERS, SaleProjector},
+    state::{Gate, Store},
+    time::UtcMicros,
+};
+
+#[derive(Serialize)]
+struct CheckoutLine {
+    variant: Id,
+    quantity: u32,
+    expected_unit_price: Money,
+}
+
+#[derive(Serialize)]
+struct CheckoutRequest<'a> {
+    actor_id: Id,
+    lines: Vec<CheckoutLine>,
+    method: Method,
+    amount_paid: Money,
+    customer_name: &'a str,
+    notes: &'a str,
+}
+
+impl<'a> CheckoutRequest<'a> {
+    fn normalize(input: &'a SaleCreate, actor_id: Id) -> Result<Self> {
+        validate_reference(&input.client_reference)?;
+        let customer_name = input.customer_name.trim();
+        let notes = input.notes.trim();
+        if customer_name.chars().take(256).count() > 255 {
+            return Err(ApiError::validation(
+                "customer_name",
+                "Use at most 255 characters.",
+            ));
+        }
+        if notes.chars().take(4001).count() > 4000 {
+            return Err(ApiError::validation(
+                "notes",
+                "Use at most 4000 characters.",
+            ));
+        }
+        if input.lines.is_empty() {
+            return Err(ApiError::validation(
+                "lines",
+                "At least one sale line is required.",
+            ));
+        }
+        let mut lines = Vec::with_capacity(input.lines.len());
+        for line in &input.lines {
+            if !(1..=100_000).contains(&line.quantity) {
+                return Err(ApiError::validation(
+                    "lines",
+                    "Quantity must be between 1 and 100000.",
+                ));
+            }
+            if line.expected_unit_price == Money::ZERO {
+                return Err(ApiError::validation(
+                    "lines",
+                    "Expected unit price must be positive.",
+                ));
+            }
+            lines.push(CheckoutLine {
+                variant: line.variant,
+                quantity: line.quantity,
+                expected_unit_price: line.expected_unit_price,
+            });
+        }
+        lines.sort_unstable_by_key(|line| line.variant.value());
+        if lines
+            .windows(2)
+            .any(|pair| pair[0].variant == pair[1].variant)
+        {
+            return Err(ApiError::validation(
+                "lines",
+                "Sale variants must be distinct.",
+            ));
+        }
+        Ok(Self {
+            actor_id,
+            lines,
+            method: input.method,
+            amount_paid: input.amount_paid,
+            customer_name,
+            notes,
+        })
+    }
+
+    fn canonical_json(&self) -> Result<String> {
+        serde_json::to_string(self).map_err(|_| ApiError::internal())
+    }
+}
+
+struct PricedLine {
+    variant: Variant,
+    product_name: String,
+    quantity: u32,
+    line_total: Money,
+}
+
+struct PreparedSale {
+    lines: Vec<PricedLine>,
+    total: Money,
+    remaining: Money,
+    order_number: i64,
+}
+
+/// Run under Store exclusion. The caller can dispatch a redacted backup warning after release.
+pub fn sale_create(
+    store: &Store,
+    session_id: &str,
+    input: &SaleCreate,
+    backup_warning: &mut Option<RegisterBackupWarning>,
+) -> Result<SaleCreated> {
+    *backup_warning = None;
+    let reference = &input.client_reference;
+    let (preflight, actor) = store.authorized_transaction_with_actor(
+        session_id,
+        TransactionBehavior::Deferred,
+        Gate::Staff,
+    )?;
+    let mut request = CheckoutRequest::normalize(input, actor.id)?;
+    let canonical = request.canonical_json()?;
+    let replay = retry(&preflight, &actor, reference, &canonical)?;
+    if replay.is_none() {
+        prepare_sale(&preflight, &request)?;
+    }
+    preflight.commit()?;
+    if let Some(replay) = replay {
+        return Ok(replay);
+    }
+
+    *backup_warning = daily_backup_warning(store)?;
+
+    let (transaction, actor) = store.authorized_transaction_with_actor(
+        session_id,
+        TransactionBehavior::Immediate,
+        Gate::Staff,
+    )?;
+    request.actor_id = actor.id;
+    let canonical = request.canonical_json()?;
+    if let Some(replay) = retry(&transaction, &actor, reference, &canonical)? {
+        transaction.commit()?;
+        return Ok(replay);
+    }
+
+    let prepared = prepare_sale(&transaction, &request)?;
+    let now = UtcMicros::now();
+    let result = write_sale(&transaction, reference, &request, &prepared, now)?;
+    operations::save(
+        &transaction,
+        SALE_CREATE,
+        reference,
+        actor.id,
+        &canonical,
+        &result,
+        now,
+    )?;
+    transaction.commit()?;
+    Ok(result)
+}
+
+fn retry(
+    transaction: &Transaction<'_>,
+    actor: &PosUser,
+    reference: &str,
+    canonical: &str,
+) -> Result<Option<SaleCreated>> {
+    match operations::retry(transaction, actor, SALE_CREATE, reference, canonical)? {
+        None => Ok(None),
+        Some(OperationResult::Sale(mut saved))
+            if !saved.duplicate
+                && saved.sale.created_by == Some(actor.id)
+                && saved.sale.client_reference.as_deref() == Some(reference) =>
+        {
+            saved.duplicate = true;
+            Ok(Some(saved))
+        }
+        Some(_) => Err(storage_error()),
+    }
+}
+
+fn prepare_sale(
+    transaction: &Transaction<'_>,
+    request: &CheckoutRequest<'_>,
+) -> Result<PreparedSale> {
+    let mut catalog = transaction.prepare(
+        "SELECT v.product_id, v.name, v.price_cents, v.sort_order, p.name
+         FROM product_variants v JOIN products p ON p.id=v.product_id
+         WHERE v.id=?1 AND v.is_active=1 AND p.is_active=1",
+    )?;
+    let mut priced = Vec::with_capacity(request.lines.len());
+    for line in &request.lines {
+        let mut rows = catalog.query([line.variant.value()])?;
+        let row = rows.next()?.ok_or_else(|| {
+            ApiError::new("not_sellable", "A sale variant is no longer available.")
+        })?;
+        let variant = Variant {
+            id: line.variant,
+            product: Id::new(row.get(0)?).map_err(|_| storage_error())?,
+            name: row.get(1)?,
+            price: Money::from_cents(row.get(2)?)
+                .and_then(Money::positive)
+                .map_err(|_| storage_error())?,
+            is_active: true,
+            sort_order: row.get(3)?,
+        };
+        priced.push(PricedLine {
+            variant,
+            product_name: row.get(4)?,
+            quantity: line.quantity,
+            line_total: Money::ZERO,
+        });
+    }
+
+    let changed: Vec<_> = priced
+        .iter()
+        .zip(&request.lines)
+        .filter(|(priced, line)| priced.variant.price != line.expected_unit_price)
+        .map(|(priced, _)| &priced.variant)
+        .collect();
+    if !changed.is_empty() {
+        let mut error = ApiError::new("price_changed", "Sale prices have changed.");
+        error.details = Some(json!({ "variants": changed }));
+        return Err(error);
+    }
+    let mut total = Money::ZERO;
+    for line in &mut priced {
+        line.line_total = line.variant.price.checked_mul(line.quantity)?;
+        total = total.checked_add(line.line_total)?;
+    }
+    if request.amount_paid > total {
+        return Err(ApiError::new(
+            "overpayment",
+            "Payment exceeds the sale total.",
+        ));
+    }
+    let remaining = Money::from_cents(total.cents() - request.amount_paid.cents())?;
+    if remaining != Money::ZERO && request.customer_name.is_empty() {
+        return Err(ApiError::validation(
+            "customer_name",
+            "Enter a customer name for the balance.",
+        ));
+    }
+    let last: i64 = transaction.query_row(
+        "SELECT COALESCE(MAX(order_number), 0) FROM sales",
+        [],
+        |row| row.get(0),
+    )?;
+    let order_number = last
+        .checked_add(1)
+        .filter(|number| (1..=MAX_SAFE_ID).contains(number))
+        .ok_or_else(storage_error)?;
+    Ok(PreparedSale {
+        lines: priced,
+        total,
+        remaining,
+        order_number,
+    })
+}
+
+fn write_sale(
+    transaction: &Transaction<'_>,
+    reference: &str,
+    request: &CheckoutRequest<'_>,
+    prepared: &PreparedSale,
+    now: UtcMicros,
+) -> Result<SaleCreated> {
+    let actor = request.actor_id.value();
+    let time = now.value();
+    let paid = request.amount_paid.cents();
+    let remaining = prepared.remaining.cents();
+    let status = match (paid, remaining) {
+        (_, 0) => "paid",
+        (0, _) => "debt",
+        _ => "partial",
+    };
+    let method = match request.method {
+        Method::Cash => "cash",
+        Method::Card => "card",
+        Method::Other => "other",
+    };
+    let sale_id: i64 = transaction.query_row(
+        "INSERT INTO sales(order_number, occurred_at, total_cents, status, method, amount_paid_cents,
+             remaining_cents, created_by, is_cancelled, client_reference, notes)
+         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, ?9, ?10) RETURNING id",
+        params![prepared.order_number, time, prepared.total.cents(), status, method, paid,
+                remaining, actor, reference, request.notes],
+        |row| row.get(0),
+    )?;
+    {
+        let mut insert_item = transaction.prepare(
+            "INSERT INTO sale_items(sale_id, product_id, product_name, variant_id, variant_name,
+                 unit_price_cents, quantity, line_total_cents)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        )?;
+        for line in &prepared.lines {
+            if insert_item.execute(params![
+                sale_id,
+                line.variant.product.value(),
+                line.product_name,
+                line.variant.id.value(),
+                line.variant.name,
+                line.variant.price.cents(),
+                line.quantity,
+                line.line_total.cents()
+            ])? != 1
+            {
+                return Err(storage_error());
+            }
+        }
+    }
+
+    let payment_id = if paid > 0 {
+        Some(transaction.query_row(
+            "INSERT INTO sale_payments(sale_id, amount_cents, method, occurred_at, recorded_by)
+             VALUES(?1, ?2, ?3, ?4, ?5) RETURNING id",
+            params![sale_id, paid, method, time, actor],
+            |row| row.get::<_, i64>(0),
+        )?)
+    } else {
+        None
+    };
+    let debt_id: Option<i64> = if remaining > 0 {
+        Some(transaction.query_row(
+            "INSERT INTO debts(customer_name, sale_id, original_amount_cents, remaining_balance_cents,
+                 status, notes, created_by, created_at, updated_at)
+             VALUES(?1, ?2, ?3, ?3, 'open', ?4, ?5, ?6, ?6) RETURNING id",
+            params![request.customer_name, sale_id, remaining, request.notes, actor, time],
+            |row| row.get(0),
+        )?)
+    } else {
+        None
+    };
+    let cash_attached = match (request.method, payment_id) {
+        (Method::Cash, Some(id)) => {
+            let session: Option<i64> = transaction
+                .query_row(
+                    "SELECT id FROM register_sessions WHERE status='open'",
+                    [],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if let Some(session) = session
+                && transaction.execute(
+                    "INSERT INTO register_movements(session_id, kind, amount_cents, sale_id,
+                         sale_payment_id, method, created_by, occurred_at)
+                     VALUES(?1, 'sale', ?2, ?3, ?4, 'cash', ?5, ?6)",
+                    params![session, paid, sale_id, id, actor, time],
+                )? != 1
+            {
+                return Err(storage_error());
+            }
+            Some(session.is_some())
+        }
+        _ => None,
+    };
+
+    let mut audit = transaction.prepare(
+        "INSERT INTO audit_log(user_id, action, entity_type, entity_id, occurred_at, details_json)
+         VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
+    )?;
+    let mut write_audit = |action: &str, entity: &str, id: i64, details: Value| -> Result<()> {
+        if audit.execute(params![
+            actor,
+            action,
+            entity,
+            id,
+            time,
+            details.to_string()
+        ])? != 1
+        {
+            return Err(storage_error());
+        }
+        Ok(())
+    };
+    write_audit(
+        "create",
+        "sale",
+        sale_id,
+        json!({
+            "order_number": prepared.order_number,
+            "total": prepared.total,
+        }),
+    )?;
+    if let Some(id) = debt_id {
+        write_audit(
+            "create",
+            "debt",
+            id,
+            json!({
+                "customer_name": request.customer_name,
+                "amount": prepared.remaining,
+                "sale_id": sale_id,
+            }),
+        )?;
+    }
+    if cash_attached == Some(false) {
+        write_audit(
+            "update",
+            "sale",
+            sale_id,
+            json!({
+                "cash_attach_missed": true,
+                "amount": request.amount_paid,
+            }),
+        )?;
+    }
+
+    let mut header = transaction.prepare(&format!("{SALE_HEADERS} WHERE s.id=?1"))?;
+    let mut headers = header.query([sale_id])?;
+    let mut sale =
+        SaleProjector::prepare(transaction)?.project(headers.next()?.ok_or_else(storage_error)?)?;
+    match (sale.payments.as_mut_slice(), payment_id) {
+        ([payment], Some(id)) if payment.id.value() == id => {
+            // History gets the unattached payment's identity from the receipt we are about to save.
+            payment.cash_attached = cash_attached;
+        }
+        ([], None) => {}
+        _ => return Err(storage_error()),
+    }
+    Ok(SaleCreated {
+        sale,
+        cash_attached,
+        duplicate: false,
+    })
+}
+
+fn storage_error() -> ApiError {
+    ApiError::new("storage_error", "Storage is unavailable.")
+}
