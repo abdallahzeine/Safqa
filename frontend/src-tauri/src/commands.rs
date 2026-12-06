@@ -744,6 +744,28 @@ pub async fn operation_lookup(
 }
 
 #[tauri::command]
+pub async fn pending_operations_load(
+    state: tauri::State<'_, AppState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<Option<String>> {
+    let body = json_body(&request)?;
+    state
+        .blocking(move |store| operation_commands::pending_operations_load(store, body))
+        .await
+}
+
+#[tauri::command]
+pub async fn pending_operations_save(
+    state: tauri::State<'_, AppState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<()> {
+    let body = json_body(&request)?;
+    state
+        .blocking(move |store| operation_commands::pending_operations_save(store, body))
+        .await
+}
+
+#[tauri::command]
 pub async fn app_status(
     state: tauri::State<'_, AppState>,
     request: tauri::ipc::Request<'_>,
@@ -883,7 +905,7 @@ pub async fn backup_location_set(
         return Ok(None);
     };
     let title = match selection.language {
-        dto::Language::Ar => "???? ???? ????? ????????? ??????",
+        dto::Language::Ar => "اختر مجلد النسخ الاحتياطي الثاني",
         dto::Language::En => "Choose the second backup folder",
     };
     let selected = tauri::async_runtime::spawn_blocking(move || {

@@ -28,8 +28,10 @@ export const en: Strings = {
     messages: {
       secondary_backup_failed: {
         invalid_backup: 'The second backup folder is unavailable or invalid.',
+        database_busy: 'The second backup copy could not be checked because storage was busy.',
         storage_error: 'The second backup could not be saved. Check the drive.',
         storage_full: 'The second backup drive is full.',
+        internal: 'The second backup copy failed.',
         pruning_warnings: 'Some older second-location copies could not be pruned.',
       },
       daily_backup_failed: {
@@ -751,6 +753,7 @@ export const en: Strings = {
   candidate: {
     staffChangesTitle: 'Staff access changes',
     staffComparisonUnavailable: 'The current staff list is unavailable for comparison. The backup will replace staff access.',
+    confirmStaffChanges: 'I understand these staff access changes',
     staffChanges: {
       removed: 'Account removed',
       reactivated: 'Access restored',

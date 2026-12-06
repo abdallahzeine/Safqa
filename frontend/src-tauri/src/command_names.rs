@@ -18,7 +18,7 @@ macro_rules! with_commands {
             implemented [sales_report],
             implemented [document_get],
             implemented [printers_list, print_document],
-            implemented [operation_lookup],
+            implemented [operation_lookup, pending_operations_load, pending_operations_save],
             implemented [app_status, recovery_retry, setup_create, import_prepare, import_apply],
             implemented [backup_create, backup_location_get, backup_location_set, daily_copies_list, failure_log_list],
             implemented [restore_prepare, restore_apply, candidate_discard],

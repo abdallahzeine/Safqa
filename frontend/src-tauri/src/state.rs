@@ -104,6 +104,16 @@ pub enum Gate {
 
 impl Store {
     pub fn startup(paths: Paths) -> Self {
+        let store = Self::open(paths);
+        // Best effort: a failure here leaves the mark as it was, and selling still checks it.
+        #[cfg(windows)]
+        if let Some(database) = &store.database {
+            let _ = crate::local_storage::raise_order_mark(&store.paths, &database.connection);
+        }
+        store
+    }
+
+    fn open(paths: Paths) -> Self {
         let mut store = Self {
             paths,
             #[cfg(windows)]

@@ -1014,6 +1014,14 @@ pub struct BackupLocationSet {
     pub clear: bool,
 }
 
+/// The window's list of requests whose outcome is not known yet, as opaque JSON text.
+/// `None` (or an empty list on the window side) clears it.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PendingOperationsSave {
+    pub value: Option<String>,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DailyCopiesList {

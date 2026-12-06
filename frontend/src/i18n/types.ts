@@ -33,7 +33,7 @@ export interface Strings {
     backupPruning: string;
     messages: {
       daily_backup_failed: Record<'invalid_backup' | 'database_busy' | 'storage_error' | 'storage_full' | 'internal' | 'validation', string>;
-      secondary_backup_failed: Record<'invalid_backup' | 'storage_error' | 'storage_full' | 'pruning_warnings', string>;
+      secondary_backup_failed: Record<'invalid_backup' | 'database_busy' | 'storage_error' | 'storage_full' | 'internal' | 'pruning_warnings', string>;
       daily_backup_pruning: Record<'pruning_warnings', string>;
       startup_recovery: Record<RecoveryReason, string>;
       print_failed: Record<'printer_missing' | 'print_failed', string>;
@@ -658,6 +658,7 @@ export interface Strings {
   candidate: {
     staffChangesTitle: string;
     staffComparisonUnavailable: string;
+    confirmStaffChanges: string;
     staffChanges: Record<(typeof staffAccessChange)['options'][number], string>;
     countsTitle: string;
     unknownCount: string;

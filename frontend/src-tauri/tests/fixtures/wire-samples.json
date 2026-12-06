@@ -257,6 +257,8 @@
         "sale_id": 1
       }
     ],
+    "pending_operations_load": "{\"operations\":[]}",
+    "pending_operations_save": null,
     "recovery_code_create": {
       "created_at": "2026-11-29T09:30:00.123456Z",
       "recovery_code": "7K3M-0QX9-B2RT-H8VW",

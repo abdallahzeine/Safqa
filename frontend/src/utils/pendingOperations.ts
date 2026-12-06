@@ -101,12 +101,17 @@ type RetainResult =
 
 type RemovalResult = 'removed' | 'removed-from-memory' | 'persist-failed' | 'missing'
 
+/** Where this person's list lived in WebView storage (still the key inside the saved list's storage). */
+export function pendingOperationsKey(owner: PendingOperationOwner): string {
+  return `safqa.pending.v2:${owner.dataset_epoch}:${owner.user_id}`
+}
+
 export function createPendingOperations(
   scope: PendingOperationOwner,
   getStorage: () => PendingOperationStorage | undefined,
 ) {
   const owner = ownerSchema.parse(scope)
-  const key = `safqa.pending.v2:${owner.dataset_epoch}:${owner.user_id}`
+  const key = pendingOperationsKey(owner)
   const loaded = loadOperations(owner, key, getStorage)
   const operations = new Map<Reference, PendingOperation>()
   if (loaded.status === 'ready') {

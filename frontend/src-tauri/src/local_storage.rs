@@ -122,11 +122,15 @@ fn invalid_order_mark() -> ApiError {
     ApiError::new("storage_error", "The saved order number is invalid.")
 }
 
-pub(crate) fn order_mark(paths: &Paths, connection: &Connection) -> Result<i64> {
-    let local = read(&paths.root.join("order-high-water"), 32)?
+fn local_order_mark(paths: &Paths) -> Result<i64> {
+    Ok(read(&paths.root.join("order-high-water"), 32)?
         .map(|value| valid_order_mark(&value).ok_or_else(invalid_order_mark))
         .transpose()?
-        .unwrap_or(0);
+        .unwrap_or(0))
+}
+
+pub(crate) fn order_mark(paths: &Paths, connection: &Connection) -> Result<i64> {
+    let local = local_order_mark(paths)?;
     let carried: Option<String> = connection
         .query_row(
             "SELECT value FROM app_meta WHERE key=?1",
@@ -144,6 +148,16 @@ pub(crate) fn order_mark(paths: &Paths, connection: &Connection) -> Result<i64> 
         |row| row.get(0),
     )?;
     Ok(local.max(carried).max(sales))
+}
+
+/// Raise this PC's mark to the open shop's highest order number. A shop that existed before the
+/// mark was kept outside the database gets it here, before a later restore could roll it back.
+pub(crate) fn raise_order_mark(paths: &Paths, connection: &Connection) -> Result<()> {
+    let mark = order_mark(paths, connection)?;
+    if mark > local_order_mark(paths)? {
+        reserve_order_mark(paths, mark)?;
+    }
+    Ok(())
 }
 
 pub(crate) fn reserve_order_mark(paths: &Paths, number: i64) -> Result<()> {

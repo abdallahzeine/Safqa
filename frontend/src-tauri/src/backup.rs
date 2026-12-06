@@ -444,6 +444,8 @@ mod windows {
                 }
                 pin_ancestry(&path, &mut pins)?;
             }
+            // This worker is the only writer here, so any unfinished copy is left over.
+            crate::daily_backup::remove_unfinished_copies(&path);
             let name = Path::new(&self.backup.path)
                 .file_name()
                 .and_then(|name| name.to_str())

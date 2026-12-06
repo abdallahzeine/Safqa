@@ -24,13 +24,13 @@ fn main() {
         .map(|line| line.trim().trim_end_matches(',').trim_matches('"'))
         .filter(|line| !line.is_empty())
         .collect();
-    assert_eq!(COMMAND_NAMES.len(), 68, "contract command inventory");
+    assert_eq!(COMMAND_NAMES.len(), 70, "contract command inventory");
     assert_eq!(
         COMMAND_NAMES
             .iter()
             .collect::<std::collections::BTreeSet<_>>()
             .len(),
-        68,
+        70,
         "duplicate command"
     );
     assert_eq!(permission_names, COMMAND_NAMES, "permission/manifest drift");

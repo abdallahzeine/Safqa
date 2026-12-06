@@ -787,6 +787,8 @@ export const commandSchemas = {
   printers_list: authenticatedCommand(empty, printerInfo.array()),
   print_document: authenticatedCommand(documentGet, printed),
   operation_lookup: authenticatedCommand(operationReference, operationLookupSchema),
+  pending_operations_load: authenticatedCommand(empty, text.nullable()),
+  pending_operations_save: authenticatedCommand(z.strictObject({ value: text.nullable() }), unitResult),
   app_status: publicCommand('public', empty, appStatusSchema),
   recovery_retry: publicCommand('public', empty, appStatusSchema),
   setup_create: publicCommand('public', setupCreate, readyStatus.extend({ recovery_code: recoveryCodeSchema })),

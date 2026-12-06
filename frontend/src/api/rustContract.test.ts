@@ -18,7 +18,7 @@ function rustCommandNames(source: string): string[] {
 
 test('the Rust command inventory and the client command list name the same commands in the same order', () => {
   const rust = rustCommandNames(rustInventory)
-  expect(rust).toHaveLength(68)
+  expect(rust).toHaveLength(70)
   expect(Object.keys(commandSchemas)).toEqual(rust)
 })
 

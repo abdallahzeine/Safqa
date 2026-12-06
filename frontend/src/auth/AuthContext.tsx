@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState } 
 import type { ReactNode } from 'react'
 import { api, clearSession, onLocked, onSignedOut, setSession } from '../api/client'
 import type { AuthSession, PosUser } from '../api/client'
+import { openPendingFile } from '../api/pendingFile'
 import { createRecorder, type Recorder } from '../api/recorded'
 import { clearSavedPage } from '../utils/pageStorage'
 import type { BootStatus } from './bootScreen'
@@ -142,10 +143,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const dataset = status?.state === 'ready' ? status.dataset_epoch : null
   const userId = user?.id ?? null
   const sessionId = authSession?.session_id ?? null
-  const recorder = useMemo(
-    () => (dataset && userId && sessionId ? createRecorder({ dataset_epoch: dataset, user_id: userId }, () => localStorage) : null),
-    [dataset, userId, sessionId],
-  )
+  // The recorder starts once this person's saved list of unconfirmed requests is read from disk.
+  const recorderKey = dataset && userId && sessionId ? `${dataset}:${userId}:${sessionId}` : null
+  const [opened, setOpened] = useState<{ key: string; recorder: Recorder } | null>(null)
+  useEffect(() => {
+    if (!dataset || !userId || recorderKey === null) return
+    let live = true
+    const owner = { dataset_epoch: dataset, user_id: userId }
+    void openPendingFile(owner).then(storage => {
+      if (live) setOpened({ key: recorderKey, recorder: createRecorder(owner, storage) })
+    })
+    return () => {
+      live = false
+    }
+  }, [dataset, userId, recorderKey])
+  const recorder = opened !== null && opened.key === recorderKey ? opened.recorder : null
 
   const value = useMemo<AuthContextValue>(
     () => ({
