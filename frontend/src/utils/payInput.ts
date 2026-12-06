@@ -6,12 +6,12 @@ export type PayChoice = 'cash' | 'card' | 'later' | 'part'
 export interface PayForm {
   received: string
   amount: string
-  name: string
+  customerId?: number
   partMethod: 'cash' | 'card'
 }
 
 type SaleCreate = CommandInput<'sale_create'>
-export type SalePayment = Pick<SaleCreate, 'amount_paid' | 'customer_name'> & (
+export type SalePayment = Pick<SaleCreate, 'amount_paid' | 'customer_id'> & (
   | { method: 'cash'; cash_received?: SaleCreate['cash_received'] }
   | { method: 'card'; cash_received?: never }
 )
@@ -19,7 +19,7 @@ export type SalePayment = Pick<SaleCreate, 'amount_paid' | 'customer_name'> & (
 type PayResult =
   | { ok: SalePayment }
   | { error: 'cash_short'; shortCents: number }
-  | { error: 'need_amount' | 'need_name' | 'part_not_less' | 'bad_amount' }
+  | { error: 'need_amount' | 'need_customer' | 'part_not_less' | 'bad_amount' }
 
 export function changeOrShort(totalCents: number, receivedText: string): { changeCents: number } | { shortCents: number } | null {
   const receivedCents = parseMoney(receivedText)
@@ -39,21 +39,19 @@ export function payInput(choice: PayChoice, totalCents: number, form: PayForm): 
     case 'card':
       return { ok: { method: 'card', amount_paid: formatWire(totalCents) } }
     case 'later': {
-      const name = form.name.trim()
-      if (!name) return { error: 'need_name' }
-      return { ok: { method: 'cash', amount_paid: '0.00', customer_name: name } }
+      if (form.customerId === undefined) return { error: 'need_customer' }
+      return { ok: { method: 'cash', amount_paid: '0.00', customer_id: form.customerId } }
     }
     case 'part': {
       if (form.amount.trim() === '') return { error: 'need_amount' }
       const amountCents = parseMoney(form.amount)
       if (amountCents === null || amountCents === 0) return { error: 'bad_amount' }
       if (amountCents >= totalCents) return { error: 'part_not_less' }
-      const name = form.name.trim()
-      if (!name) return { error: 'need_name' }
+      if (form.customerId === undefined) return { error: 'need_customer' }
       const amount = formatWire(amountCents)
       return form.partMethod === 'cash'
-        ? { ok: { method: 'cash', amount_paid: amount, cash_received: amount, customer_name: name } }
-        : { ok: { method: 'card', amount_paid: amount, customer_name: name } }
+        ? { ok: { method: 'cash', amount_paid: amount, cash_received: amount, customer_id: form.customerId } }
+        : { ok: { method: 'card', amount_paid: amount, customer_id: form.customerId } }
     }
   }
 }

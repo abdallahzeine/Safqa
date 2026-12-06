@@ -336,6 +336,7 @@ fn collect(
         occurred_at: payment.occurred_at,
         recorded_by: payment.recorded_by,
         cash_attached: payment.cash_attached,
+        reversed_at: payment.reversed_at,
     };
     let sale = collection
         .sale
@@ -349,7 +350,7 @@ fn collect(
     })
 }
 
-fn project_sale(transaction: &Transaction<'_>, id: Id) -> Result<Sale> {
+pub(crate) fn project_sale(transaction: &Transaction<'_>, id: Id) -> Result<Sale> {
     let mut header = transaction.prepare(&format!("{SALE_HEADERS} WHERE s.id=?1"))?;
     let mut rows = header.query([id.value()])?;
     SaleProjector::prepare(transaction)?.project(rows.next()?.ok_or_else(storage_error)?)

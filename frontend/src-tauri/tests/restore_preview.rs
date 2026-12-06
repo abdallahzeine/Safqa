@@ -148,10 +148,14 @@ fn recovery_restore_shows_the_same_date_name_and_counts() {
     assert_eq!(report["summary"]["total_sales"], "300.00");
     assert_eq!(report["net_sales"], "250.00");
     assert_eq!(report["cancelled"], json!({"count": 1, "total": "50.00"}));
+    let accounts = shop
+        .call("customers_list", json!({"search":"محمد"}))
+        .unwrap();
+    let id = accounts[0]["id"].as_i64().expect("restored customer ID");
     assert_eq!(
         shop.call("debts_outstanding", json!({})).unwrap(),
         json!([
-            {"customer_name": "محمد", "total_outstanding": "100.00", "count": 1}
+            {"customer_id": id, "customer_name": "محمد", "customer_phone": null, "total_outstanding": "100.00", "count": 1}
         ])
     );
 }

@@ -6,14 +6,91 @@
         "short_by": "1.35"
       },
       "message": "Cash received is less than the amount paid."
+    },
+    {
+      "code": "credit_limit",
+      "details": {
+        "balance": "0.00",
+        "limit": "5.00"
+      },
+      "message": "This sale would exceed the customer credit limit."
     }
   ],
   "outputs": {
     "app_status": {
       "dataset_epoch": "0b6f1d2e-3c4a-4b5d-8e9f-a1b2c3d4e5f6",
       "reason": null,
-      "schema_version": 4,
+      "schema_version": 5,
       "state": "ready"
+    },
+    "customer_create": {
+      "balance": "0.00",
+      "credit_limit": null,
+      "id": 1,
+      "name": "Ali",
+      "note": null,
+      "phone": "079111"
+    },
+    "customer_ledger": {
+      "customer_id": 4,
+      "customer_name": "Other",
+      "customer_phone": null,
+      "debt_count": 1,
+      "entries": [
+        {
+          "amount": "6.00",
+          "id": 2,
+          "kind": "debt",
+          "notes": "",
+          "occurred_at": "2026-11-29T09:30:00.123456Z",
+          "order_number": null,
+          "remaining_balance": "6.00",
+          "sale_id": null,
+          "status": "open"
+        },
+        {
+          "amount": "2.00",
+          "debt_id": 2,
+          "id": 1,
+          "kind": "payment",
+          "method": "card",
+          "occurred_at": "2026-11-29T09:30:00.123456Z",
+          "recorded_by": 1,
+          "reversed_at": "2026-11-29T09:30:00.123456Z"
+        }
+      ],
+      "payment_count": 1,
+      "total_remaining": "6.00"
+    },
+    "customer_merge": {
+      "duplicate": false,
+      "id": 1
+    },
+    "customer_update": {
+      "balance": "0.00",
+      "credit_limit": "5.00",
+      "id": 1,
+      "name": "Ali",
+      "note": null,
+      "phone": "079111"
+    },
+    "customers_list": [
+      {
+        "balance": "0.00",
+        "credit_limit": "5.00",
+        "id": 1,
+        "name": "Ali",
+        "note": null,
+        "phone": "079111"
+      }
+    ],
+    "debt_payment_move": {
+      "duplicate": false,
+      "id": 1
+    },
+    "debt_payment_reverse": {
+      "duplicate": false,
+      "id": 1
     },
     "document_get": {
       "lines": [

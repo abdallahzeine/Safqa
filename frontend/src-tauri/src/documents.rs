@@ -285,6 +285,9 @@ pub fn statement_doc(
     b.head(shop);
     b.text(t.statement_title, Align::Center, Size::Normal, true);
     b.row(t.customer, ledger.customer_name.as_str(), false);
+    if let Some(phone) = &ledger.customer_phone {
+        b.row(t.phone, phone.as_str(), false);
+    }
     b.rule();
     for entry in &ledger.entries {
         match entry {
@@ -314,13 +317,18 @@ pub fn statement_doc(
             LedgerEntry::Payment {
                 amount,
                 occurred_at,
+                reversed_at,
                 ..
             } => {
                 b.row(
                     format!(
                         "{} {}",
                         time_text(*occurred_at, utc_offset_minutes)?,
-                        t.payment
+                        if reversed_at.is_some() {
+                            t.payment_reversed
+                        } else {
+                            t.payment
+                        }
                     ),
                     money_text(&amount.to_string()),
                     false,
@@ -358,6 +366,7 @@ fn report_period(label: &str, period: &Period, t: &Texts) -> String {
 pub fn return_doc(
     sale: &Sale,
     entry: &SaleReturn,
+    customer: Option<&str>,
     shop: &ShopText,
     language: Language,
     offset: i32,
@@ -371,6 +380,9 @@ pub fn return_doc(
     }
     b.row(t.order, format!("#{}", sale.order_number), false);
     b.row(t.date, time_text(entry.occurred_at, offset)?, false);
+    if let Some(customer) = customer {
+        b.row(t.customer, customer, false);
+    }
     b.centered(&entry.reason, false);
     b.rule();
     for line in &entry.lines {

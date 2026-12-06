@@ -12,6 +12,8 @@ pub mod command_inventory;
 pub mod command_names;
 #[cfg(feature = "desktop")]
 pub mod commands;
+#[cfg(windows)]
+pub mod customers;
 pub mod daily_backup;
 pub mod db;
 pub mod debt_commands;
@@ -40,6 +42,8 @@ pub mod money;
 pub mod operation_commands;
 pub mod operations;
 pub mod password;
+#[cfg(windows)]
+mod payment_corrections;
 #[cfg(windows)]
 pub mod print_commands;
 pub mod printer;

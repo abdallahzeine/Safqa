@@ -69,8 +69,8 @@ pub fn sales_list(
                AND (?5 IS NULL OR s.is_cancelled=?5)
                AND (?6 IS NULL OR instr(CAST(s.order_number AS TEXT), lower(?6)) > 0
                                OR instr(lower(u.username), lower(?6)) > 0
-                               OR EXISTS(SELECT 1 FROM debts d WHERE d.sale_id=s.id
-                                         AND instr(lower(d.customer_name), lower(?6)) > 0))
+                               OR EXISTS(SELECT 1 FROM debts d JOIN customers c ON c.id=d.customer_id WHERE d.sale_id=s.id
+                                         AND (instr(lower(c.name), lower(?6)) > 0 OR instr(c.phone, ?6)>0)))
              ORDER BY {order}, s.id ASC"
         ))?;
         let mut rows = statement.query(params![
@@ -119,7 +119,9 @@ impl<'db> SaleProjector<'db> {
                                   WHERE m.debt_payment_id=p.debt_payment_id
                                     AND m.kind='debt_payment' AND m.method='cash'
                                     AND (m.sale_id IS NULL OR m.sale_id=p.sale_id)))
-                 FROM sale_payments p WHERE p.sale_id=?1 ORDER BY p.occurred_at DESC, p.id ASC",
+                 FROM sale_payments p WHERE p.sale_id=?1
+                   AND NOT EXISTS(SELECT 1 FROM debt_payments dp WHERE dp.id=p.debt_payment_id AND dp.reversed_at IS NOT NULL)
+                 ORDER BY p.occurred_at DESC, p.id ASC",
             )?,
         })
     }

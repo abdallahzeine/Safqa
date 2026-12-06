@@ -266,6 +266,10 @@ export interface Strings {
     restoredTo: string;
   };
   audit: {
+    customerEdited: string;
+    customerMerged: string;
+    paymentMoved: string;
+    paymentReversed: string;
     title: string;
     time: string;
     who: string;
@@ -390,6 +394,25 @@ export interface Strings {
     drawerClosed: string;
     drawerClosedHint: string;
     openDrawer: string;
+  };
+  accounts: {
+    search: string;
+    new: string;
+    edit: string;
+    merge: string;
+    phone: string;
+    note: string;
+    limit: string;
+    pick: string;
+    mergeTarget: string;
+    move: string;
+    reverse: string;
+    reversed: string;
+    destination: string;
+    reason: string;
+    creditRefused: string;
+    confirmReverse: string;
+    confirmMerge: string;
   };
   checkout: {
     title: string;

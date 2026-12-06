@@ -196,6 +196,9 @@ function amountOf(operation: PendingOperation): string | null {
     }
     case 'sale_return':
     case 'sale_cancel':
+    case 'customer_merge':
+    case 'debt_payment_move':
+    case 'debt_payment_reverse':
       return null
     case 'debt_create':
       return normalized(operation.input.original_amount)

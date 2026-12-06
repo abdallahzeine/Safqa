@@ -74,6 +74,14 @@ export function auditSentence(entry: SentenceEntry, t: Strings): string {
     case 'update/sale':
       if (details?.cash_attach_missed === true) return named(audit.saleCashMissed);
       break;
+    case 'customer_update/customer':
+      return named(audit.customerEdited);
+    case 'customer_merge/customer':
+      return fill(audit.customerMerged, { label, source: nonEmptyText(details?.source_name) });
+    case 'debt_payment_move/debt_payment':
+      return audit.paymentMoved;
+    case 'debt_payment_reverse/debt_payment':
+      return audit.paymentReversed;
     case 'create/debt':
       return forCustomer(audit.debtAdded);
     case 'update/debt':

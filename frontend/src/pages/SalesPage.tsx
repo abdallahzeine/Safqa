@@ -2,7 +2,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { FormEvent } from 'react';
 import { ChevronUp, Search, X } from 'lucide-react';
 import { api, activeVariants, apiErrorCode, errorMessage, variantLabel, type Product, type ProductVariant } from '../api/client';
-import type { CommandOutput, DocumentRequest } from '../api/contracts';
+import type { DocumentRequest } from '../api/contracts';
 import { DesktopInvokeError } from '../api/desktopInvoke';
 import type { ResolvedOperation } from '../api/recorded';
 import { useAuth } from '../auth/AuthContext';
@@ -28,7 +28,8 @@ import {
   type CheckoutDraft,
   type CheckoutResult,
 } from '../utils/checkout';
-import { similarCustomers } from '../utils/customerNames';
+import CustomerPicker from '../components/CustomerPicker';
+import type { CustomerAccount } from '../utils/customerNames';
 import { localOffsetMinutes } from '../utils/dates';
 import { drawerNotice } from '../utils/drawerNotice';
 import { formatAmount, formatCents, formatMoney } from '../utils/format';
@@ -168,7 +169,7 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
   const [serverShortCents, setServerShortCents] = useState<number | null>(null);
   // Any other refusal from Rust, said in the Pay panel's message line (the panel is a dialog, so a page banner would sit behind it).
   const [serverError, setServerError] = useState<string | null>(null);
-  const [customers, setCustomers] = useState<CommandOutput<'debts_outstanding'>>([]);
+  const [customers, setCustomers] = useState<CustomerAccount[]>([]);
   const showCustomer = payChoice === 'later' || payChoice === 'part';
   const paymentMessageId = useId();
   // Is a drawer open? `null` until Rust has answered (or if it could not): then no notice shows.
@@ -229,7 +230,7 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
   useEffect(() => {
     if (!draft.checkoutOpen || !showCustomer) return;
     let live = true;
-    api.getOutstanding().then((outstanding) => {
+    api.customers().then((outstanding) => {
       if (live) setCustomers(outstanding);
     }).catch(() => {});
     return () => { live = false; };
@@ -258,7 +259,7 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
   const form: PayForm = {
     received,
     amount: draft.payAmount,
-    name: draft.customerName,
+    customerId: draft.customerId,
     partMethod: draft.method === 'card' ? 'card' : 'cash',
   };
   const payment = payChoice === null ? null : payInput(payChoice, totalCents, form);
@@ -272,8 +273,8 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
     paymentMessage = t.checkout.short.replace('{amount}', formatAmount(formatWire(shortCents), lang));
   } else if (cashPreview && 'changeCents' in cashPreview) {
     paymentMessage = `${t.sales.change} ${formatAmount(formatWire(cashPreview.changeCents), lang)}`;
-  } else if (paymentProblem === 'need_name') {
-    paymentMessage = t.checkout.customerRequired;
+  } else if (showCustomer && draft.customerId === undefined) {
+    paymentMessage = t.accounts.pick;
   } else if (paymentProblem === 'part_not_less') {
     paymentMessage = t.checkout.partNotLess;
   } else if (paymentProblem === 'bad_amount') {
@@ -298,10 +299,6 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
     </div>
   );
 
-  const suggestedNames = showCustomer && form.name.trim()
-    ? new Set(similarCustomers(form.name, customers.map((customer) => customer.customer_name)))
-    : null;
-  const suggestions = suggestedNames ? customers.filter((customer) => suggestedNames.has(customer.customer_name)) : [];
   const choices: { id: PayChoice; label: string }[] = [
     { id: 'cash', label: t.status.cash },
     { id: 'card', label: t.status.card },
@@ -315,7 +312,8 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
   const showUndo = clearedLines !== null && lines.length === 0;
   const hasUnavailable = lines.some((line) => line.unavailable === true);
   const canOpenCheckout = loaded && pendingReady && !busy && !salePending && lines.length > 0;
-  const validPayment = payment && 'ok' in payment && serverShortCents === null ? payment.ok : null;
+  const validPayment = payment && 'ok' in payment && serverShortCents === null
+    ? payment.ok : null;
 
   // The cashier changed something: what Rust said about the last try no longer applies.
   function forgetRefusal() {
@@ -380,7 +378,7 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
 
   function setCustomerName(customerName: string) {
     forgetRefusal();
-    setDraft({ customerName });
+    setDraft({ customerName, customerId: undefined });
   }
 
   // The sale is saved (or was found saved): show it, empty the cart, print if the shop wants that.
@@ -426,6 +424,12 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
     setDraft({ clientReference: '' });
     if (err instanceof DesktopInvokeError && err.failure.kind === 'backend' && err.failure.error.code === 'cash_short') {
       setServerShortCents(wireToCents(err.failure.error.details.short_by));
+      return;
+    }
+    if (err instanceof DesktopInvokeError && err.failure.kind === 'backend' && err.failure.error.code === 'credit_limit') {
+      const { limit, balance } = err.failure.error.details;
+      setServerError(t.accounts.creditRefused.replace('{limit}', formatMoney(limit, lang, currency))
+        .replace('{balance}', formatMoney(balance, lang, currency)));
       return;
     }
     // The Pay panel is still open, so the refusal is said there.
@@ -868,25 +872,12 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
                 </div>
               )}
               {showCustomer && (
-                <Field label={t.checkout.customerName}>
-                  <input
-                    ref={nameRef}
-                    type="text"
-                    className="input input-sm w-full"
-                    aria-label={t.checkout.customerName}
-                    value={form.name}
-                    onChange={(e) => setCustomerName(e.target.value)}
-                  />
-                  <div className="flex h-[44px] flex-wrap content-start gap-1 overflow-y-auto">
-                    {suggestions.map(({ customer_name, total_outstanding }) => (
-                      <Button key={customer_name} className="btn-sm h-auto max-w-full whitespace-normal" onClick={() => setCustomerName(customer_name)}>
-                        <span className="break-words">
-                          <bdi>{customer_name}</bdi> ({t.checkout.owes.replace('{amount}', formatAmount(total_outstanding, lang))})
-                        </span>
-                      </Button>
-                    ))}
-                  </div>
-                </Field>
+                <CustomerPicker accounts={customers} query={draft.customerName} selected={draft.customerId}
+                  disabled={busy} inputRef={nameRef} onSearch={setCustomerName} onSelect={account => {
+                    forgetRefusal();
+                    setDraft({ customerName: account.name, customerId: account.id });
+                    setCustomers(rows => rows.some(row => row.id === account.id) ? rows : [...rows, account]);
+                  }} />
               )}
             </fieldset>
             <p

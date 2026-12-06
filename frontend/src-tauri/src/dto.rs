@@ -303,6 +303,8 @@ pub struct ReturnedLine {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct DebtPayment {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reversed_at: Option<UtcMicros>,
     pub id: Id,
     pub debt: Id,
     pub amount: Money,
@@ -314,6 +316,10 @@ pub struct DebtPayment {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Debt {
     pub id: Id,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub customer_id: Option<Id>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub customer_phone: Option<String>,
     pub customer_name: String,
     pub sale: Option<Id>,
     pub original_amount: Money,
@@ -339,6 +345,8 @@ pub struct DebtPaymentCreated {
 }
 #[derive(Debug, Serialize)]
 pub struct Outstanding {
+    pub customer_id: Id,
+    pub customer_phone: Option<String>,
     pub customer_name: String,
     pub total_outstanding: String,
     pub count: u64,
@@ -363,10 +371,14 @@ pub enum LedgerEntry {
         occurred_at: UtcMicros,
         debt_id: Id,
         recorded_by: Option<Id>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reversed_at: Option<UtcMicros>,
     },
 }
 #[derive(Debug, Serialize)]
 pub struct CustomerLedger {
+    pub customer_id: Option<Id>,
+    pub customer_phone: Option<String>,
     pub customer_name: String,
     pub entries: Vec<LedgerEntry>,
     pub total_remaining: String,
@@ -633,6 +645,7 @@ pub enum OperationResult {
     Payment(DebtPaymentCreated),
     Register(RegisterOpened),
     Cash(CashMovementCreated),
+    CustomerCorrection(crate::customers::CorrectionResult),
 }
 #[derive(Debug, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
@@ -808,6 +821,8 @@ pub struct SaleLine {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SaleCreate {
+    #[serde(default)]
+    pub customer_id: Option<Id>,
     pub client_reference: String,
     #[serde(deserialize_with = "sale_line_objects")]
     pub lines: Vec<SaleLine>,
@@ -831,7 +846,10 @@ fn sale_line_objects<'de, D: Deserializer<'de>>(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DebtCreate {
+    #[serde(default)]
+    pub customer_id: Option<Id>,
     pub client_reference: String,
+    #[serde(default)]
     pub customer_name: String,
     pub original_amount: Money,
     #[serde(default)]
@@ -869,6 +887,9 @@ pub struct DebtPaymentCreate {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Customer {
+    #[serde(default)]
+    pub customer_id: Option<Id>,
+    #[serde(default)]
     pub customer: String,
 }
 #[derive(Deserialize)]
@@ -1004,6 +1025,8 @@ pub enum DocumentKind {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DocumentGet {
+    #[serde(default)]
+    pub customer_id: Option<Id>,
     pub kind: DocumentKind,
     #[serde(default, deserialize_with = "present")]
     pub id: Option<Id>,

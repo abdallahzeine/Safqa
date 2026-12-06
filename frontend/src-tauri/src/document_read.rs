@@ -94,7 +94,8 @@ pub fn document_with<T>(
                 .iter()
                 .find(|entry| entry.id == id)
                 .ok_or_else(missing)?;
-            documents::return_doc(&sale, entry, &shop, language, offset)?
+            let customer = sale_customer(&transaction, sale.id)?;
+            documents::return_doc(&sale, entry, customer.as_deref(), &shop, language, offset)?
         }
         DocumentKind::Closeout => {
             let (session, summary) = session_with_summary(&transaction, required_id(input)?)?
@@ -102,11 +103,11 @@ pub fn document_with<T>(
             documents::closeout_doc(&session, &summary, &shop, language, offset)?
         }
         DocumentKind::Statement => {
-            let customer = input
-                .customer
-                .as_deref()
-                .ok_or_else(|| ApiError::validation("customer", "Enter a customer name."))?;
-            let ledger = project_customer_ledger(&transaction, customer)?;
+            let ledger = project_customer_ledger(
+                &transaction,
+                input.customer_id,
+                input.customer.as_deref().unwrap_or_default(),
+            )?;
             documents::statement_doc(&ledger, &shop, language, offset)?
         }
         DocumentKind::Report => {
@@ -143,7 +144,8 @@ fn required_id(input: &DocumentGet) -> Result<Id> {
 fn checkout_facts(transaction: &Transaction<'_>, sale: &Sale) -> Result<(Money, Option<String>)> {
     let paid: i64 = transaction.query_row(
         "SELECT s.amount_paid_cents - COALESCE((SELECT SUM(p.amount_cents) FROM sale_payments p
-                WHERE p.sale_id=s.id AND p.debt_payment_id IS NOT NULL), 0)
+                JOIN debt_payments dp ON dp.id=p.debt_payment_id
+                WHERE p.sale_id=s.id AND dp.reversed_at IS NULL), 0)
          FROM sales s WHERE s.id=?1",
         [sale.id.value()],
         |row| row.get(0),
@@ -152,14 +154,16 @@ fn checkout_facts(transaction: &Transaction<'_>, sale: &Sale) -> Result<(Money, 
         .ok()
         .filter(|paid| paid.cents() <= sale.total.cents())
         .ok_or_else(storage_error)?;
-    let customer = transaction
-        .query_row(
-            "SELECT customer_name FROM debts WHERE sale_id=?1 ORDER BY id LIMIT 1",
-            [sale.id.value()],
+    Ok((paid, sale_customer(transaction, sale.id)?))
+}
+
+fn sale_customer(transaction: &Transaction<'_>, sale: Id) -> Result<Option<String>> {
+    Ok(transaction.query_row(
+            "SELECT CASE WHEN c.phone IS NULL THEN c.name ELSE c.name || ' · ' || c.phone END
+             FROM debts d JOIN customers c ON c.id=d.customer_id WHERE d.sale_id=?1 ORDER BY d.id LIMIT 1",
+            [sale.value()],
             |row| row.get(0),
-        )
-        .optional()?;
-    Ok((paid, customer))
+        ).optional()?)
 }
 
 fn storage_error() -> ApiError {

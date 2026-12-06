@@ -25,13 +25,15 @@ fn project(transaction: &Transaction<'_>, input: &AuditFilter) -> Result<Vec<Aud
     let mut statement = transaction.prepare(
         r"SELECT a.id, a.user_id, u.username, a.action, a.entity_type, a.entity_id,
                  a.occurred_at, a.details_json,
-                 COALESCE(target_user.username, product.name, '#' || sale.order_number, debt.customer_name)
+                 COALESCE(target_user.username, product.name, '#' || sale.order_number, customer.name, debt_customer.name)
           FROM audit_log a
           LEFT JOIN users u ON u.id = a.user_id
           LEFT JOIN users target_user ON a.entity_type = 'user' AND target_user.id = a.entity_id
           LEFT JOIN products product ON a.entity_type = 'product' AND product.id = a.entity_id
           LEFT JOIN sales sale ON a.entity_type = 'sale' AND sale.id = a.entity_id
           LEFT JOIN debts debt ON a.entity_type = 'debt' AND debt.id = a.entity_id
+          LEFT JOIN customers customer ON a.entity_type='customer' AND customer.id=a.entity_id
+          LEFT JOIN customers debt_customer ON debt_customer.id=debt.customer_id
           WHERE (?1 IS NULL OR a.action = ?1)
             AND (?2 IS NULL OR a.entity_type = ?2)
             AND (?3 IS NULL OR a.user_id = ?3)

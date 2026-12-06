@@ -1,26 +1,27 @@
 import { useState, type FormEvent } from 'react';
-import type { CommandInput, CommandOutput, LedgerEntry } from '../api/contracts';
+import type { CommandInput, LedgerEntry } from '../api/contracts';
 import { useLanguage } from '../i18n/useLanguage';
-import { formatAmount, formatMoney } from '../utils/format';
+import { formatMoney } from '../utils/format';
 import { formatWire, parseMoney, wireToCents } from '../utils/money';
-import { similarCustomers } from '../utils/customerNames';
+import CustomerPicker from './CustomerPicker';
+import type { CustomerAccount } from '../utils/customerNames';
 import { Button, ErrorAlert, Field, Modal } from './ui';
 
 type DebtEntry = Extract<LedgerEntry, { kind: 'debt' }>;
-type CustomerBalance = Pick<CommandOutput<'debts_outstanding'>[number], 'customer_name' | 'total_outstanding'>;
+type DebtChanges = Omit<CommandInput<'debt_update'>, 'id'> & { customer_id?: number };
 
 export type DebtEditAction =
-  | { kind: 'add'; customer: string }
+  | { kind: 'add'; customer: string; customerId?: number }
   | { kind: 'edit' | 'delete'; customer: string; entry: DebtEntry };
 
 type DebtEditorProps = {
   action: DebtEditAction;
-  customers: CustomerBalance[];
+  customers: CustomerAccount[];
   canWrite: boolean;
   busy: boolean;
   checking: boolean;
   error: string | null;
-  onSubmit: (changes: Omit<CommandInput<'debt_update'>, 'id'>) => void;
+  onSubmit: (changes: DebtChanges) => void;
   onClose: () => void;
 };
 
@@ -28,22 +29,20 @@ export default function DebtEditor({ action, customers, canWrite, busy, checking
   const { t, lang, currency } = useLanguage();
   const debt = action.kind === 'edit' ? action.entry : null;
   const [name, setName] = useState(action.customer);
+  const [customerId, setCustomerId] = useState(action.kind === 'add' ? action.customerId : undefined);
+  const [created, setCreated] = useState<CustomerAccount | null>(null);
   const [amount, setAmount] = useState(debt?.amount ?? '');
   const [notes, setNotes] = useState(debt?.notes ?? '');
   const saleLinked = debt !== null && debt.sale_id !== null;
-  const nameOk = name.trim() !== '';
+  const nameOk = action.kind !== 'add' || customerId !== undefined;
   const cents = parseMoney(amount);
   const amountOk = saleLinked || (cents !== null && cents > 0);
-  const suggestions = action.kind === 'add' && nameOk
-    ? new Set(similarCustomers(name, customers.map((customer) => customer.customer_name)))
-    : null;
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!canWrite || !nameOk || !amountOk) return;
-    const customer_name = name === action.customer ? name : name.trim();
-    const changes: Omit<CommandInput<'debt_update'>, 'id'> = {};
-    if (!debt || customer_name !== action.customer) changes.customer_name = customer_name;
+    const changes: DebtChanges = {};
+    if (!debt && customerId !== undefined) changes.customer_id = customerId;
     if (debt && notes !== debt.notes) changes.notes = notes.trim();
     if (!saleLinked && cents !== null && (!debt || cents !== wireToCents(debt.amount))) {
       changes.original_amount = formatWire(cents);
@@ -71,22 +70,14 @@ export default function DebtEditor({ action, customers, canWrite, busy, checking
   return (
     <Modal title={debt ? t.debts.editDebt : t.debts.addDebt} onClose={onClose} className="max-w-sm">
       <form noValidate onSubmit={submit}>
-        <Field label={t.forms.customer}>
-          <input type="text" className="input w-full" aria-label={t.forms.customer} value={name} autoFocus
-            disabled={busy} onChange={(event) => setName(event.target.value)}
-          />
-          {suggestions && suggestions.size > 0 && (
-            <div className="flex h-[44px] flex-wrap content-start gap-1 overflow-y-auto">
-              {customers.filter((row) => suggestions.has(row.customer_name)).map(({ customer_name, total_outstanding }) => (
-                <Button key={customer_name} className="btn-sm h-auto max-w-full whitespace-normal" disabled={busy} onClick={() => setName(customer_name)}>
-                  <span className="break-words">
-                    <bdi>{customer_name}</bdi> ({t.checkout.owes.replace('{amount}', formatAmount(total_outstanding, lang))})
-                  </span>
-                </Button>
-              ))}
-            </div>
-          )}
-        </Field>
+        {action.kind === 'add' && (
+          <CustomerPicker accounts={created ? [...customers, created] : customers} query={name} selected={customerId}
+            disabled={busy} onSearch={value => { setName(value); setCustomerId(undefined); }} onSelect={account => {
+              setName(account.name);
+              setCustomerId(account.id);
+              if (!customers.some(row => row.id === account.id)) setCreated(account);
+            }} />
+        )}
         <Field label={t.forms.amount} hint={saleLinked ? t.debts.saleLinkedAmount
           : amount.trim() !== '' && !amountOk && <span className="text-error">{t.debts.invalidAmount}</span>}
         >

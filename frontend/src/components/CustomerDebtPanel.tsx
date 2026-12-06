@@ -20,6 +20,8 @@ function onWidthChange(listener: () => void) {
 
 type CustomerDebtPanelProps = {
   customer: string;
+  accountActions?: React.ReactNode;
+  onCorrect?: (kind: 'move' | 'reverse', payment: number, debt: number) => void;
   history: CustomerLedger | undefined;
   saleItems: ReadonlyMap<number, Sale['items']> | undefined;
   loading: boolean;
@@ -38,7 +40,7 @@ type CustomerDebtPanelProps = {
 };
 
 export default function CustomerDebtPanel({
-  customer, history, saleItems, loading, error, busy, canWrite, onClose, onReload, onReceive, onStatement, statement, onEdit, editing, notices, payment,
+  customer, accountActions, onCorrect, history, saleItems, loading, error, busy, canWrite, onClose, onReload, onReceive, onStatement, statement, onEdit, editing, notices, payment,
 }: CustomerDebtPanelProps) {
   const { t, lang, currency } = useLanguage();
   const offsetMinutes = localOffsetMinutes();
@@ -65,7 +67,7 @@ export default function CustomerDebtPanel({
                 {t.debts.statement}
               </Button>
               {onEdit && (
-                <Button className="btn-sm" disabled={!canWrite} onClick={() => onEdit({ kind: 'add', customer })}>
+                <Button className="btn-sm" disabled={!canWrite} onClick={() => onEdit({ kind: 'add', customer: history.customer_name, customerId: history.customer_id ?? undefined })}>
                   {t.debts.addDebt}
                 </Button>
               )}
@@ -113,6 +115,7 @@ export default function CustomerDebtPanel({
                 </ul>
               )}
             </section>
+            {accountActions}
             <section className="flex flex-col gap-1">
               <h4 className="font-semibold">{t.debts.paymentHistory}</h4>
               {history.payment_count === 0 ? <EmptyBox message={emptyMessage('customerPayments', false)} /> : (
@@ -122,6 +125,14 @@ export default function CustomerDebtPanel({
                       <Badge code={entry.method} className="badge-xs">{t.status[entry.method]}</Badge>
                       <bdi dir="ltr" className="text-xs opacity-70">{formatDateTime(entry.occurred_at, offsetMinutes)}</bdi>
                       <bdi className="font-bold tabular-nums">{money(entry.amount)}</bdi>
+                      {entry.reversed_at ? <span>{t.accounts.reversed}</span> : onCorrect && (
+                        <div className="list-col-span-full flex flex-wrap gap-1">
+                          <Button className="btn-ghost btn-xs" disabled={!canWrite}
+                            onClick={() => onCorrect('move', entry.id, entry.debt_id)}>{t.accounts.move}</Button>
+                          <Button className="btn-ghost btn-xs" disabled={!canWrite}
+                            onClick={() => onCorrect('reverse', entry.id, entry.debt_id)}>{t.accounts.reverse}</Button>
+                        </div>
+                      )}
                     </li>
                   ))}
                 </ul>

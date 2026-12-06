@@ -437,6 +437,72 @@ pub async fn debt_statement(
 }
 
 #[tauri::command]
+pub async fn customers_list(
+    state: tauri::State<'_, AppState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<Vec<crate::customers::Account>> {
+    let body = json_body(&request)?;
+    state
+        .blocking(move |store| crate::customers::customers_list(store, body))
+        .await
+}
+
+#[tauri::command]
+pub async fn customer_create(
+    state: tauri::State<'_, AppState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<crate::customers::Account> {
+    let body = json_body(&request)?;
+    state
+        .blocking(move |store| crate::customers::customer_create(store, body))
+        .await
+}
+
+#[tauri::command]
+pub async fn customer_update(
+    state: tauri::State<'_, AppState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<crate::customers::Account> {
+    let body = json_body(&request)?;
+    state
+        .blocking(move |store| crate::customers::customer_update(store, body))
+        .await
+}
+
+#[tauri::command]
+pub async fn customer_merge(
+    state: tauri::State<'_, AppState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<crate::customers::CorrectionResult> {
+    let body = json_body(&request)?;
+    state
+        .blocking(move |store| crate::customers::customer_merge(store, body))
+        .await
+}
+
+#[tauri::command]
+pub async fn debt_payment_move(
+    state: tauri::State<'_, AppState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<crate::customers::CorrectionResult> {
+    let body = json_body(&request)?;
+    state
+        .blocking(move |store| crate::customers::debt_payment_move(store, body))
+        .await
+}
+
+#[tauri::command]
+pub async fn debt_payment_reverse(
+    state: tauri::State<'_, AppState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<crate::customers::CorrectionResult> {
+    let body = json_body(&request)?;
+    state
+        .blocking(move |store| crate::customers::debt_payment_reverse(store, body))
+        .await
+}
+
+#[tauri::command]
 pub async fn register_current(
     state: tauri::State<'_, AppState>,
     request: tauri::ipc::Request<'_>,

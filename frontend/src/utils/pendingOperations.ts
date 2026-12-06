@@ -16,6 +16,9 @@ const ownerSchema = z.strictObject({
 const operationSchema = z.discriminatedUnion('command', [
   z.strictObject({ command: z.literal('sale_create'), input: commandSchemas.sale_create.input }),
   z.strictObject({ command: z.literal('sale_return'), input: commandSchemas.sale_return.input }),
+  z.strictObject({ command: z.literal('customer_merge'), input: commandSchemas.customer_merge.input }),
+  z.strictObject({ command: z.literal('debt_payment_move'), input: commandSchemas.debt_payment_move.input }),
+  z.strictObject({ command: z.literal('debt_payment_reverse'), input: commandSchemas.debt_payment_reverse.input }),
   z.strictObject({ command: z.literal('sale_cancel'), input: commandSchemas.sale_cancel.input }),
   z.strictObject({ command: z.literal('debt_create'), input: commandSchemas.debt_create.input }),
   z.strictObject({ command: z.literal('debt_payment_create'), input: commandSchemas.debt_payment_create.input }),

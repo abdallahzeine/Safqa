@@ -69,14 +69,14 @@ test('buildSaleInput sorts lines by variant and includes the validated cash paym
   expect(input.method).toBe('cash')
 })
 
-test('buildSaleInput includes the validated customer name for an unpaid sale', () => {
+test('buildSaleInput includes the selected customer ID for an unpaid sale', () => {
   const input = buildSaleInput(
     [line(3, '1.50', 1)],
-    { method: 'cash', amount_paid: '0.00', customer_name: 'Ali' },
+    { method: 'cash', amount_paid: '0.00', customer_id: 8 },
     REFERENCE,
   )
 
-  expect(input.customer_name).toBe('Ali')
+  expect(input.customer_id).toBe(8)
 })
 
 test('checkoutResult asks for a print only when auto print is on and the sale is new', () => {

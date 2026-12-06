@@ -544,6 +544,12 @@ fn columns(
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?
         .into_iter()
+        .filter(|(name, _, _, _)| {
+            !matches!(
+                (to, name.as_str()),
+                ("debts", "customer_id") | ("debt_payments", "reversed_at")
+            )
+        })
         .map(|(name, kind, required, pk)| {
             let mapped = match name.as_str() {
                 "password_hash" => "password",
@@ -1179,6 +1185,11 @@ fn run(
             .get_mut("sale_payments")
             .expect("mapped sale payments"),
         report,
+    )?;
+    transaction.execute(
+        "UPDATE customers AS c SET name=(SELECT trim(MIN(d.customer_name)) FROM debts d WHERE d.customer_id=c.id)
+         WHERE legacy_key IS NOT NULL",
+        [],
     )?;
     history(&transaction, report)?;
     compare(&transaction, &copied, report)?;

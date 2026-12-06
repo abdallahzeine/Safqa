@@ -175,12 +175,22 @@ fn assert_the_old_shop_is_all_there(shop: &mut Shop) {
     let owing = shop.call("debts_outstanding", json!({})).unwrap();
     let owing = owing.as_array().unwrap();
     assert_eq!(owing.len(), 2);
-    for expected in [
-        json!({"customer_name": "أحمد", "total_outstanding": "4.00", "count": 1}),
-        json!({"customer_name": "محمود", "total_outstanding": "20.25", "count": 1}),
-    ] {
-        assert!(owing.contains(&expected), "{expected} not in {owing:?}");
+    for (name, balance) in [("أحمد", "4.00"), ("محمود", "20.25")] {
+        let row = owing
+            .iter()
+            .find(|row| row["customer_name"] == name)
+            .unwrap();
+        assert_eq!(row["total_outstanding"], balance);
+        assert_eq!(row["count"], 1);
+        assert_eq!(row["customer_phone"], Value::Null);
+        let id = row["customer_id"].as_i64().expect("imported customer ID");
+        let ledger = shop
+            .call("customer_ledger", json!({"customer_id": id}))
+            .unwrap();
+        assert_eq!(ledger["customer_name"], name);
+        assert_eq!(ledger["total_remaining"], balance);
     }
+    assert_ne!(owing[0]["customer_id"], owing[1]["customer_id"]);
     let settings = shop.call("settings_get", json!({})).unwrap();
     let setting = |key: &str| {
         settings
@@ -363,4 +373,27 @@ fn ambiguous_imported_sale_collections_stay_unlinked_and_warn() {
         )
         .unwrap();
     assert_eq!(collection["collections"]["sale_payments"], "0.00");
+    let debt = shop.call("debts_list", json!({})).unwrap();
+    let source = debt
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| {
+            row["payments"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|payment| payment["id"] == 1)
+        })
+        .unwrap();
+    let request =
+        json!({"id":1,"reason":"Wrong entry","client_reference":uuid::Uuid::new_v4().to_string()});
+    assert_eq!(
+        shop.call_err("debt_payment_reverse", request).0,
+        "inconsistent_balance"
+    );
+    assert_eq!(
+        shop.call("debt_get", json!({"id":source["id"]})).unwrap(),
+        *source
+    );
 }

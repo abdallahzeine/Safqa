@@ -127,3 +127,57 @@ Reports and printouts use the day the return or cancellation happened, with refu
 Added four Rust return workflows and one Vitest refund calculation. Updated the existing History, Selling, Reports, Report Split, Documents, Drawer, Drawer Reasons, Cancelled Sale Debts and Restore Preview tests for the cancellation input or new totals. Updated the Cash Tender, First Open and Upgrade Backup fixtures to recreate the original operation schema. Updated the recorded client, checkout, report-line and Rust wire contract tests for the new replies.
 
 Rust passed 192 tests, with 2 manual printer tests ignored and 0 failures. Vitest passed 156. TypeScript passed. ESLint passed with its existing warning and Clippy passed with its 19 existing warnings.
+
+Committed as ed724d1.
+
+## Phase 3: Customer accounts
+
+Required behavior:
+
+1. **Customers are records.**
+   - A customer has an ID, a name, an optional phone and an optional note.
+   - Two customers may share a name. The phone tells them apart in lists and pickers.
+2. **Picking a customer.** At pay-later or part-payment, the cashier types a name or phone. The app lists matching customers with phone and current balance. The cashier picks one, or creates a new customer.
+3. **Every debt belongs to a customer ID.** This covers sale debts and hand-added debts.
+   - Debt lists, a customer's history, statements and balances all go by customer ID, not by name.
+   - A migration turns existing debts into customers: one customer per current normalized name.
+   - Legacy import must create customers the same way.
+4. **Fix and merge.**
+   - The owner can edit a customer's name, phone or note. All their debts follow, because they point at the ID.
+   - The owner can merge two customers created by mistake into one. Merging moves all debts and payments and needs a reason.
+   - Both edits and merges are audited.
+5. **Undo a wrong payment.** Only the owner can do this, and a reason is always needed. Both actions are audited.
+   - **Move a payment:** a debt payment recorded on the wrong customer or debt can be moved to the right debt. The drawer is unaffected.
+   - **Reverse a payment:** a payment entered by mistake can be reversed, which puts the balance back up.
+     - For cash, the drawer's expected cash goes down. If the payment's drawer is still open, it comes off that drawer. Otherwise it comes off the current open drawer, under the Phase 1 rules.
+     - Card is only recorded.
+6. **Optional credit limit per customer.**
+   - Leaving it empty means no limit.
+   - A pay-later or part-payment that would push the customer's total owed above the limit is refused with a clear message showing the limit and the current balance.
+   - Only the owner sets limits.
+7. Receipts and statements show the customer's name, plus phone if set.
+8. Update the spec: sections "Take payment" (pay-later) and "See who owes money and record their payments".
+
+### Function contracts
+
+| Function / command | Input | Exact output or error |
+|---|---|---|
+| `customers_list` | Staff, optional `search` | Customer rows with `id, name, phone, note, credit_limit, balance`, ordered by name and ID. Search matches name or phone. Missing optional values are null. |
+| `customer_create` | Staff, name, optional phone and note | New customer row with zero balance and no limit. Duplicate names are allowed. Invalid fields return `validation`. |
+| `customer_update` | Owner, ID, name, phone, note, nullable credit limit | Updated customer row and an audit entry. Unknown ID returns `not_found`. Empty optional fields clear their values. |
+| `customer_merge` | Owner, source ID, target ID, reason, reference | `{id, duplicate}` identifying the retained target. All source debts and their payments follow it. Target details and limit are kept. Same ID returns `validation`, unknown IDs return `not_found`. |
+| `debt_payment_move`, `debt_payment_reverse` | Owner, payment ID, reason, reference, and a destination debt ID for a move | `{id, duplicate}` identifying the payment. Move restores the source balance and applies the original payment to the destination without posting cash again. Reverse restores the balance and records a correction. Cash reversal needs an open drawer with enough cash. Corrections appear in the audit log. Errors include `not_found`, `validation`, `cancelled`, `overpayment`, `register_required`, `insufficient_drawer_cash` and `inconsistent_balance` for an unmatched sale payment. A correction that would uncover an earlier refund returns `validation`. |
+| `operation_lookup` | Original command, actor, reference and input | Merge, move and reverse are saved once. Matching retries return the same result with `duplicate: true`. Conflicting references return `reference_conflict`. Lookup returns `committed`, `mismatch` or `absent`. |
+| `sale_create`, `debt_create` | Existing input with a selected `customer_id` for a new debt | Debt is linked to the selected record. Unknown ID returns `not_found`. Checkout that would exceed the limit returns `credit_limit` with decimal `limit` and `balance` details. Older name-only requests can still be replayed. Name-only clients can resolve a unique match or create a legacy account. |
+| `debts_list`, `debt_get`, `debts_outstanding`, `customer_ledger`, statements and sale receipts | Existing reads, with `customer_id` selecting the account for a ledger or statement | Debt views show the current account name and phone. Balances and ledger entries follow IDs. Reversed payments remain visible with a reversal timestamp and do not count toward paid totals. Receipts and statements include the phone when set. |
+| Migration and legacy import | Existing SQLite debts | Each SQLite `lower(trim(customer_name))` group gets one customer. Debt and payment IDs, amounts and balances are preserved. |
+
+### Done
+
+Checkout and manual debts now select a customer account by name or phone. The picker and Debts page show balances per account. Migration 5 and legacy import group older debts by their existing normalized names and keep debt IDs, payment IDs and balances. Owners can edit accounts, set optional credit limits, merge duplicates and correct payments. Merge, move and reverse require a reason and save each reference once.
+
+Moving a payment changes which debt received it without changing drawer cash. Reversing a payment restores what is owed. The reversal stays in the ledger and corrects the original collection in reports. Cash reversals post a cash-out to the open drawer, which must have enough cash. A merge keeps the target account's details and limit. An ambiguous imported sale payment cannot be moved off its sale or reversed until its sale payment can be identified. Corrections also respect money already refunded on a sale. Receipts and statements show the current account name and phone when available.
+
+Added four Rust workflows and two Vitest cases. Updated the Debts, Legacy Import and Restore Preview expectations for customer IDs. Updated the Cash Tender, First Open and Upgrade Backup fixtures through their shared schema rollback helper, the Printing fixture for statement input, and the checkout and Rust wire contract tests. Regenerated the wire samples and updated the local product spec.
+
+Rust passed 196 tests, with 2 manual printer tests ignored and 0 failures. Vitest passed 158. TypeScript, ESLint and Clippy passed. ESLint and Clippy reported existing warnings only. The desktop screens were not exercised interactively.

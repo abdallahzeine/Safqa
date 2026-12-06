@@ -36,6 +36,8 @@ struct CheckoutRequest<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     cash_received: Option<Money>,
     customer_name: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    customer_id: Option<Id>,
     notes: &'a str,
 }
 
@@ -99,6 +101,7 @@ impl<'a> CheckoutRequest<'a> {
             amount_paid: input.amount_paid,
             cash_received: input.cash_received,
             customer_name,
+            customer_id: input.customer_id,
             notes,
         })
     }
@@ -294,11 +297,21 @@ fn prepare_sale(
         ));
     }
     let remaining = Money::from_cents(total.cents() - request.amount_paid.cents())?;
-    if remaining != Money::ZERO && request.customer_name.is_empty() {
+    if remaining != Money::ZERO && request.customer_id.is_none() && request.customer_name.is_empty()
+    {
         return Err(ApiError::validation(
             "customer_name",
             "Enter a customer name for the balance.",
         ));
+    }
+    if remaining != Money::ZERO {
+        let id = match request.customer_id {
+            Some(id) => Some(id),
+            None => crate::customers::legacy_customer(transaction, request.customer_name)?,
+        };
+        if let Some(id) = id {
+            crate::customers::check_credit(transaction, id, remaining)?;
+        }
     }
     let last: i64 = transaction.query_row(
         "SELECT COALESCE(MAX(order_number), 0) FROM sales",
@@ -389,11 +402,14 @@ fn write_sale(
         None
     };
     let debt_id: Option<i64> = if remaining > 0 {
+        let customer_id =
+            crate::customers::resolve(transaction, request.customer_id, request.customer_name)?;
+        let (customer_name, _) = crate::customers::identity(transaction, customer_id)?;
         Some(transaction.query_row(
-            "INSERT INTO debts(customer_name, sale_id, original_amount_cents, remaining_balance_cents,
+            "INSERT INTO debts(customer_name, customer_id, sale_id, original_amount_cents, remaining_balance_cents,
                  status, notes, created_by, created_at, updated_at)
-             VALUES(?1, ?2, ?3, ?3, 'open', ?4, ?5, ?6, ?6) RETURNING id",
-            params![request.customer_name, sale_id, remaining, request.notes, actor, time],
+             VALUES(?1, ?2, ?3, ?4, ?4, 'open', ?5, ?6, ?7, ?7) RETURNING id",
+            params![customer_name, customer_id.value(), sale_id, remaining, request.notes, actor, time],
             |row| row.get(0),
         )?)
     } else {
@@ -448,7 +464,7 @@ fn write_sale(
             "debt",
             id,
             json!({
-                "customer_name": request.customer_name,
+                "customer_id": request.customer_id,
                 "amount": prepared.remaining,
                 "sale_id": sale_id,
             }),

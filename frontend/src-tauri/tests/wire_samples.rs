@@ -69,6 +69,68 @@ fn samples() -> Value {
         "kind": "return_receipt", "id": sale_return["return_entry"]["id"], "utc_offset_minutes": 180
     })).unwrap();
 
+    let customer = shop
+        .call("customer_create", json!({"name":"Ali", "phone":"079111"}))
+        .unwrap();
+    let customer_update = shop
+        .call(
+            "customer_update",
+            json!({"id":customer["id"],"name":"Ali","phone":"079111","credit_limit":"5.00"}),
+        )
+        .unwrap();
+    let other = shop
+        .call("customer_create", json!({"name":"Ali", "phone":"079222"}))
+        .unwrap();
+    let mut on_credit = sale_input(
+        "14c2e0d0-bfec-4212-b93d-93beedab768c",
+        &[(tea, 3, "2.35")],
+        "0.00",
+        "card",
+        None,
+    );
+    on_credit["customer_id"] = customer["id"].clone();
+    let credit_limit = shop.run("sale_create", on_credit).unwrap_err();
+    assert_eq!(credit_limit.code, "credit_limit");
+    let debt = shop.debt("Sara", "5.00");
+    let target = shop.debt("Other", "6.00");
+    let payment = shop.receive(debt["debt"]["id"].as_i64().unwrap(), "2.00", "card");
+    let debt_payment_move = shop
+        .call(
+            "debt_payment_move",
+            json!({
+                "id":payment["payment"]["id"],"debt":target["debt"]["id"],"reason":"Wrong account",
+                "client_reference":"8d74eadf-1303-442d-b1c2-4888c134786a"
+            }),
+        )
+        .unwrap();
+    let debt_payment_reverse = shop
+        .call(
+            "debt_payment_reverse",
+            json!({
+                "id":payment["payment"]["id"],"reason":"Wrong amount",
+                "client_reference":"62507cd7-3560-4bad-982f-719db7577288"
+            }),
+        )
+        .unwrap();
+    let customer_merge = shop
+        .call(
+            "customer_merge",
+            json!({
+                "source":other["id"],"target":customer["id"],"reason":"Duplicate",
+                "client_reference":"ce55e6eb-a700-424a-b6f8-7da822615e85"
+            }),
+        )
+        .unwrap();
+    let ledger = shop
+        .call(
+            "customer_ledger",
+            json!({"customer_id":target["debt"]["customer_id"]}),
+        )
+        .unwrap();
+    let customers_list = shop
+        .call("customers_list", json!({"search":"079"}))
+        .unwrap();
+
     json!({
         "outputs": {
             "app_status": app_status,
@@ -80,8 +142,15 @@ fn samples() -> Value {
             "register_current": register_current,
             "payments_history": payments_history,
             "operation_lookup": operation_lookup,
+            "customers_list": customers_list,
+            "customer_create": customer,
+            "customer_update": customer_update,
+            "customer_merge": customer_merge,
+            "debt_payment_move": debt_payment_move,
+            "debt_payment_reverse": debt_payment_reverse,
+            "customer_ledger": ledger,
         },
-        "errors": [cash_short],
+        "errors": [cash_short, credit_limit],
     })
 }
 

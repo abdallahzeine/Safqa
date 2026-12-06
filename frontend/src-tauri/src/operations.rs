@@ -146,7 +146,7 @@ fn canonical_request(input: &Reference, actor: Id) -> Option<String> {
         DEBT_PAYMENT_CREATE => debt_payments::canonical_request(&decode(request)?, actor),
         REGISTER_OPEN => register::canonical_open(&decode(request)?, actor),
         CASH_MOVEMENT_CREATE => register::canonical_cash_movement(&decode(request)?, actor),
-        _ => return None,
+        command => return crate::customers::canonical(command, request, actor),
     }
     .ok()
 }
@@ -191,6 +191,7 @@ fn decode_result(command: &str, response: &str) -> Result<OperationResult> {
         OperationResult::Payment(result) => &mut result.duplicate,
         OperationResult::Register(result) => &mut result.duplicate,
         OperationResult::Cash(result) => &mut result.duplicate,
+        OperationResult::CustomerCorrection(result) => &mut result.duplicate,
     };
     *duplicate = true;
     Ok(result)
@@ -206,6 +207,9 @@ pub(crate) fn decode_saved_result(command: &str, response: &str) -> Result<Opera
         DEBT_PAYMENT_CREATE => serde_json::from_str(response).map(OperationResult::Payment),
         REGISTER_OPEN => serde_json::from_str(response).map(OperationResult::Register),
         CASH_MOVEMENT_CREATE => serde_json::from_str(response).map(OperationResult::Cash),
+        crate::customers::MERGE | crate::customers::MOVE | crate::customers::REVERSE => {
+            serde_json::from_str(response).map(OperationResult::CustomerCorrection)
+        }
         _ => return Err(storage_error()),
     }
     .map_err(|_| storage_error())?;

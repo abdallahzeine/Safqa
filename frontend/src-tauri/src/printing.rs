@@ -24,6 +24,9 @@ pub(crate) fn compose_debt_statement(
     receipt_centered(&mut text, "كشف حساب زبون");
     text.push_str(&separator);
     statement_row(&mut text, "Customer:", &ledger.customer_name);
+    if let Some(phone) = &ledger.customer_phone {
+        statement_row(&mut text, "Phone:", phone);
+    }
     statement_row(&mut text, "Generated UTC:", &receipt_minute(generated_at)?);
     text.push_str(&subsection);
 
@@ -72,6 +75,7 @@ pub(crate) fn compose_debt_statement(
                 amount,
                 method,
                 occurred_at,
+                reversed_at,
                 ..
             } = entry
             else {
@@ -88,6 +92,9 @@ pub(crate) fn compose_debt_statement(
                 Method::Other => "Other",
             };
             statement_row(&mut text, "Method:", method);
+            if let Some(time) = reversed_at {
+                statement_row(&mut text, "Reversed:", &receipt_minute(*time)?);
+            }
         }
         text.push_str(&subsection);
     }
@@ -100,7 +107,11 @@ pub(crate) fn compose_debt_statement(
     }))
     .map_err(|_| storage_error())?;
     let paid = checked_sum(ledger.entries.iter().filter_map(|entry| match entry {
-        LedgerEntry::Payment { amount, .. } => Some(amount.cents()),
+        LedgerEntry::Payment {
+            amount,
+            reversed_at: None,
+            ..
+        } => Some(amount.cents()),
         _ => None,
     }))
     .map_err(|_| storage_error())?;

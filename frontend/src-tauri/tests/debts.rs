@@ -106,7 +106,8 @@ fn correcting_a_manual_debt_preserves_the_payment_and_statement_after_restart() 
 fn the_debt_screen_looks_up_corrects_and_removes_a_debt_and_each_step_is_saved() {
     let mut shop = Shop::new();
     let debt = new_debt(&mut shop, "أحمد", "50.00");
-    new_debt(&mut shop, "محمود", "9.00");
+    let other = new_debt(&mut shop, "محمود", "9.00");
+    let other_customer = debt_now(&mut shop, other)["customer_id"].clone();
     let listed = shop
         .call("debts_list", json!({"search": "أحمد", "status": "open"}))
         .unwrap();
@@ -133,8 +134,8 @@ fn the_debt_screen_looks_up_corrects_and_removes_a_debt_and_each_step_is_saved()
     let owing = outstanding(&mut shop);
     assert_eq!(owing.len(), 2);
     for line in [
-        json!({"customer_name": "أحمد", "total_outstanding": "45.25", "count": 1}),
-        json!({"customer_name": "محمود", "total_outstanding": "9.00", "count": 1}),
+        json!({"customer_id": changed["customer_id"], "customer_name": "أحمد", "customer_phone": null, "total_outstanding": "45.25", "count": 1}),
+        json!({"customer_id": other_customer, "customer_name": "محمود", "customer_phone": null, "total_outstanding": "9.00", "count": 1}),
     ] {
         assert!(owing.contains(&line), "{line} missing from {owing:?}");
     }
@@ -159,7 +160,9 @@ fn the_debt_screen_looks_up_corrects_and_removes_a_debt_and_each_step_is_saved()
     );
     assert_eq!(
         outstanding(&mut shop),
-        vec![json!({"customer_name": "محمود", "total_outstanding": "9.00", "count": 1})]
+        vec![
+            json!({"customer_id": other_customer, "customer_name": "محمود", "customer_phone": null, "total_outstanding": "9.00", "count": 1})
+        ]
     );
 }
 
@@ -178,11 +181,12 @@ fn removing_an_unpaid_manual_debt_keeps_other_customer_balances() {
         shop.call_err("debt_get", json!({"id": wrong})).0,
         "not_found"
     );
-    assert_eq!(debt_now(&mut shop, right)["remaining_balance"], "8.50");
+    let saved = debt_now(&mut shop, right);
+    assert_eq!(saved["remaining_balance"], "8.50");
     assert_eq!(
         outstanding(&mut shop),
         vec![json!({
-            "customer_name": "Lina", "total_outstanding": "8.50", "count": 1
+            "customer_id": saved["customer_id"], "customer_name": "Lina", "customer_phone": null, "total_outstanding": "8.50", "count": 1
         })]
     );
     let audit = shop

@@ -20,13 +20,13 @@ use crate::{
 // A debt on a cancelled sale (the old shop could leave one open) reads as cancelled.
 // The saved row is not changed.
 const DEBT_HEADERS: &str = "SELECT id, customer_name, sale_id, original_amount_cents,
-    remaining_balance_cents, status, notes, created_by, created_at, updated_at
-    FROM (SELECT d.id, d.customer_name, d.sale_id, d.original_amount_cents,
+    remaining_balance_cents, status, notes, created_by, created_at, updated_at, customer_id, phone
+    FROM (SELECT d.id, c.name AS customer_name, d.sale_id, d.original_amount_cents,
         d.remaining_balance_cents,
         CASE WHEN EXISTS(SELECT 1 FROM sales s WHERE s.id=d.sale_id AND s.is_cancelled=1)
              THEN 'cancelled' ELSE d.status END AS status,
-        d.notes, d.created_by, d.created_at, d.updated_at
-        FROM debts d)";
+        d.notes, d.created_by, d.created_at, d.updated_at, d.customer_id, c.phone
+        FROM debts d JOIN customers c ON c.id=d.customer_id)";
 
 pub fn debts_list(store: &Store, session_id: &str, input: &DebtFilter) -> Result<Vec<Debt>> {
     let order = match input.ordering.as_deref().unwrap_or("-created_at") {
@@ -52,7 +52,7 @@ pub fn debts_list(store: &Store, session_id: &str, input: &DebtFilter) -> Result
     let debts = {
         let mut headers = transaction.prepare(&format!(
             "{DEBT_HEADERS}
-             WHERE (?1 IS NULL OR instr(lower(customer_name), lower(?1)) > 0)
+             WHERE (?1 IS NULL OR instr(lower(customer_name), lower(?1)) > 0 OR instr(phone, ?1)>0)
                AND (?2 IS NULL OR status=?2)
              ORDER BY {order}, id ASC"
         ))?;
@@ -86,22 +86,20 @@ pub fn debts_outstanding(
     let mut groups = HashMap::new();
     {
         let mut statement = transaction.prepare(
-            "SELECT lower(trim(customer_name)), customer_name, remaining_balance_cents
-             FROM debts d WHERE status='open' AND remaining_balance_cents > 0
+            "SELECT c.id, c.name, remaining_balance_cents, c.phone
+             FROM debts d JOIN customers c ON c.id=d.customer_id WHERE status='open' AND remaining_balance_cents > 0
                AND NOT EXISTS(SELECT 1 FROM sales s WHERE s.id=d.sale_id AND s.is_cancelled=1)",
         )?;
         let mut rows = statement.query([])?;
         while let Some(row) = rows.next()? {
-            let normalized: String = row.get(0)?;
+            let id = stored(Id::new(row.get(0)?))?;
             let customer_name: String = row.get(1)?;
             let balance = stored(Money::from_cents(row.get(2)?).and_then(Money::positive))?;
-            let (display_name, total, count) = groups
-                .entry(normalized)
-                .or_insert_with(|| (customer_name.clone(), 0i128, 0u64));
-            // String order matches SQLite BINARY for the stored UTF-8 names.
-            if customer_name < *display_name {
-                *display_name = customer_name;
-            }
+            let phone: Option<String> = row.get(3)?;
+            let (_, total, count, _) =
+                groups
+                    .entry(id.value())
+                    .or_insert((customer_name, 0i128, 0u64, phone));
             *total = total
                 .checked_add(i128::from(balance.cents()))
                 .ok_or_else(storage_error)?;
@@ -111,17 +109,30 @@ pub fn debts_outstanding(
     transaction.commit()?;
 
     let mut groups: Vec<_> = groups.into_iter().collect();
-    groups.sort_unstable_by(|(name_a, (_, total_a, _)), (name_b, (_, total_b, _))| {
-        total_b.cmp(total_a).then_with(|| name_a.cmp(name_b))
-    });
-    Ok(groups
+    groups.sort_unstable_by(
+        |(id_a, (name_a, total_a, _, _)), (id_b, (name_b, total_b, _, _))| {
+            total_b
+                .cmp(total_a)
+                .then_with(|| {
+                    name_a
+                        .to_ascii_lowercase()
+                        .cmp(&name_b.to_ascii_lowercase())
+                })
+                .then_with(|| id_a.cmp(id_b))
+        },
+    );
+    groups
         .into_iter()
-        .map(|(_, (customer_name, total, count))| Outstanding {
-            customer_name,
-            total_outstanding: format_cents(total),
-            count,
+        .map(|(id, (customer_name, total, count, customer_phone))| {
+            Ok(Outstanding {
+                customer_id: Id::new(id)?,
+                customer_phone,
+                customer_name,
+                total_outstanding: format_cents(total),
+                count,
+            })
         })
-        .collect())
+        .collect()
 }
 
 pub fn customer_ledger(
@@ -131,18 +142,30 @@ pub fn customer_ledger(
 ) -> Result<CustomerLedger> {
     let (transaction, _) =
         store.authorized_transaction(session_id, TransactionBehavior::Deferred, Gate::Staff)?;
-    let ledger = project_customer_ledger(&transaction, &input.customer)?;
+    let ledger = project_customer_ledger(&transaction, input.customer_id, &input.customer)?;
     transaction.commit()?;
     Ok(ledger)
 }
 
 pub(crate) fn project_customer_ledger(
     transaction: &Transaction<'_>,
+    customer_id: Option<Id>,
     customer: &str,
 ) -> Result<CustomerLedger> {
-    if customer.trim().is_empty() {
-        return Err(ApiError::validation("customer", "Enter a customer name."));
-    }
+    let (customer_id, customer_name, customer_phone) = if let Some(id) = customer_id {
+        let (name, phone) = crate::customers::identity(transaction, id)?;
+        (Some(id), name, phone)
+    } else {
+        if customer.trim().is_empty() {
+            return Err(ApiError::validation("customer", "Enter a customer name."));
+        }
+        let id = crate::customers::legacy_customer(transaction, customer)?;
+        let phone = id
+            .map(|id| crate::customers::identity(transaction, id))
+            .transpose()?
+            .and_then(|(_, phone)| phone);
+        (id, customer.trim_matches(' ').to_owned(), phone)
+    };
     let mut entries = Vec::new();
     let mut debt_count = 0u64;
     let mut payment_count = 0u64;
@@ -155,9 +178,9 @@ pub(crate) fn project_customer_ledger(
                     CASE WHEN s.is_cancelled=1 THEN 'cancelled' ELSE d.status END,
                     d.created_at, d.sale_id, s.order_number, d.notes
              FROM debts d LEFT JOIN sales s ON s.id = d.sale_id
-             WHERE lower(trim(d.customer_name)) = lower(trim(?1))",
+             WHERE d.customer_id=?1",
         )?;
-        let mut rows = statement.query([customer])?;
+        let mut rows = statement.query([customer_id.map(Id::value)])?;
         while let Some(row) = rows.next()? {
             let status = debt_status(row, 3)?;
             let remaining_balance = stored(Money::from_cents(row.get(2)?))?;
@@ -189,11 +212,11 @@ pub(crate) fn project_customer_ledger(
     }
     {
         let mut statement = transaction.prepare(
-            "SELECT p.id, p.amount_cents, p.method, p.occurred_at, p.debt_id, p.recorded_by
+            "SELECT p.id, p.amount_cents, p.method, p.occurred_at, p.debt_id, p.recorded_by, p.reversed_at
              FROM debts d JOIN debt_payments p ON p.debt_id = d.id
-             WHERE lower(trim(d.customer_name)) = lower(trim(?1))",
+             WHERE d.customer_id=?1",
         )?;
-        let mut rows = statement.query([customer])?;
+        let mut rows = statement.query([customer_id.map(Id::value)])?;
         while let Some(row) = rows.next()? {
             entries.push(LedgerEntry::Payment {
                 id: stored(Id::new(row.get(0)?))?,
@@ -202,6 +225,7 @@ pub(crate) fn project_customer_ledger(
                 occurred_at: stored(UtcMicros::new(row.get(3)?))?,
                 debt_id: stored(Id::new(row.get(4)?))?,
                 recorded_by: optional_id(row, 5)?,
+                reversed_at: reversal_time(row, 6)?,
             });
             payment_count = payment_count.checked_add(1).ok_or_else(storage_error)?;
         }
@@ -215,8 +239,9 @@ pub(crate) fn project_customer_ledger(
         } => (*occurred_at, 1, id.value()),
     });
     Ok(CustomerLedger {
-        // Echo SQLite's space-only trim so tabs and NBSP remain part of the key.
-        customer_name: customer.trim_matches(' ').to_owned(),
+        customer_id,
+        customer_name,
+        customer_phone,
         entries,
         total_remaining: format_cents(total_remaining),
         debt_count,
@@ -245,7 +270,7 @@ impl<'db> DebtProjector<'db> {
                     p.method='cash' AND EXISTS(
                         SELECT 1 FROM register_movements m
                         WHERE m.debt_payment_id=p.id AND m.kind='debt_payment' AND m.method='cash'
-                          AND (m.sale_id IS NULL OR m.sale_id=?2))
+                          AND (m.sale_id IS NULL OR m.sale_id=?2)), p.reversed_at
                  FROM debt_payments p WHERE p.debt_id=?1 ORDER BY p.occurred_at DESC, p.id ASC",
             )?,
         })
@@ -255,6 +280,8 @@ impl<'db> DebtProjector<'db> {
         let mut debt = Debt {
             id: stored(Id::new(row.get(0)?))?,
             customer_name: row.get(1)?,
+            customer_id: optional_id(row, 10)?,
+            customer_phone: row.get(11)?,
             sale: optional_id(row, 2)?,
             original_amount: stored(Money::from_cents(row.get(3)?))?,
             remaining_balance: stored(Money::from_cents(row.get(4)?))?,
@@ -286,10 +313,19 @@ impl<'db> DebtProjector<'db> {
                 occurred_at: stored(UtcMicros::new(row.get(4)?))?,
                 recorded_by: optional_id(row, 5)?,
                 cash_attached,
+                reversed_at: reversal_time(row, 8)?,
             });
         }
         Ok(debt)
     }
+}
+
+fn reversal_time(row: &Row<'_>, column: usize) -> Result<Option<UtcMicros>> {
+    stored(
+        row.get::<_, Option<i64>>(column)?
+            .map(UtcMicros::new)
+            .transpose(),
+    )
 }
 
 fn debt_status(row: &Row<'_>, column: usize) -> Result<DebtStatus> {

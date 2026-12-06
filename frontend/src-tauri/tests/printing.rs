@@ -356,6 +356,7 @@ fn manual_print_all_documents_to_pdf() {
     let document =
         |kind: DocumentKind, id: Option<i64>, customer: Option<&str>, preset: Option<Preset>| {
             let input = DocumentGet {
+                customer_id: None,
                 kind,
                 id: id.map(|id| Id::new(id).expect("a valid id")),
                 customer: customer.map(str::to_owned),

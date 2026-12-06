@@ -38,7 +38,13 @@ pub fn remove_return_schema(connection: &rusqlite::Connection) {
     let table = migration[start..].split_once("STRICT;").unwrap().0;
     connection
         .execute_batch(&format!(
-            "DROP TABLE sale_return_lines;
+            "DROP TRIGGER assign_legacy_debt_customer;
+         DROP TRIGGER require_debt_customer;
+         DROP INDEX debts_customer_id;
+         ALTER TABLE debts DROP COLUMN customer_id;
+         ALTER TABLE debt_payments DROP COLUMN reversed_at;
+         DROP TABLE customers;
+         DROP TABLE sale_return_lines;
          DROP TABLE sale_returns;
          ALTER TABLE operation_receipts RENAME TO adjusted_operation_receipts;
          {table}STRICT;
@@ -265,6 +271,12 @@ impl Shop {
             "debts_outstanding" => reply(debt_commands::debts_outstanding(store, body)),
             "customer_ledger" => reply(debt_commands::customer_ledger(store, body)),
             "debt_statement" => reply(debt_commands::debt_statement(store, body)),
+            "customers_list" => reply(safqa::customers::customers_list(store, body)),
+            "customer_create" => reply(safqa::customers::customer_create(store, body)),
+            "customer_update" => reply(safqa::customers::customer_update(store, body)),
+            "customer_merge" => reply(safqa::customers::customer_merge(store, body)),
+            "debt_payment_move" => reply(safqa::customers::debt_payment_move(store, body)),
+            "debt_payment_reverse" => reply(safqa::customers::debt_payment_reverse(store, body)),
             "register_current" => reply(register_commands::register_current(store, body)),
             "register_sessions" => reply(register_commands::register_sessions(store, body)),
             "register_movements" => reply(register_commands::register_movements(store, body)),

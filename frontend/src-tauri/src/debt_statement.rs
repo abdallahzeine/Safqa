@@ -16,7 +16,7 @@ use crate::{
 pub fn debt_statement(store: &Store, session_id: &str, input: &Customer) -> Result<Receipt> {
     let (transaction, _) =
         store.authorized_transaction(session_id, TransactionBehavior::Deferred, Gate::Staff)?;
-    let ledger = project_customer_ledger(&transaction, &input.customer)?;
+    let ledger = project_customer_ledger(&transaction, input.customer_id, &input.customer)?;
     let settings = receipt_settings(&transaction, &store.paths)?;
     transaction.commit()?;
 

@@ -46,12 +46,14 @@ pub fn payments_history(
              FROM (
                  SELECT 'sale' AS kind, p.id AS payment_id, p.amount_cents, p.method,
                         p.occurred_at, s.id AS parent_id, '' AS customer_name,
-                        s.order_number, p.recorded_by, s.is_cancelled AS cancelled
+                        s.order_number, p.recorded_by, s.is_cancelled OR dp.reversed_at IS NOT NULL AS cancelled
                  FROM sale_payments p JOIN sales s ON s.id=p.sale_id
+                 LEFT JOIN debt_payments dp ON dp.id=p.debt_payment_id
                  UNION ALL
                  SELECT 'debt', p.id, p.amount_cents, p.method, p.occurred_at, d.id,
-                        d.customer_name, NULL, p.recorded_by, d.status='cancelled'
+                        c.name, NULL, p.recorded_by, d.status='cancelled' OR p.reversed_at IS NOT NULL
                  FROM debt_payments p JOIN debts d ON d.id=p.debt_id
+                 JOIN customers c ON c.id=d.customer_id
                  WHERE d.sale_id IS NULL
              )
              WHERE (?1 IS NULL OR occurred_at >= ?1) AND (?2 IS NULL OR occurred_at < ?2)
@@ -140,7 +142,7 @@ pub(crate) fn project_sales_report(
         "SELECT p.amount_cents
          FROM sale_payments p JOIN sales s ON s.id=p.sale_id
          WHERE (s.is_cancelled=0 OR EXISTS(SELECT 1 FROM sale_returns r WHERE r.sale_id=s.id AND r.is_cancel=1))
-           AND p.debt_payment_id IS NOT NULL
+           AND EXISTS(SELECT 1 FROM debt_payments dp WHERE dp.id=p.debt_payment_id AND dp.reversed_at IS NULL)
            AND (?1 IS NULL OR p.occurred_at >= ?1) AND (?2 IS NULL OR p.occurred_at < ?2)",
     )?;
     let debt_payments = collection_cents(
@@ -148,7 +150,7 @@ pub(crate) fn project_sales_report(
         &bounds,
         "SELECT p.amount_cents
          FROM debt_payments p JOIN debts d ON d.id=p.debt_id
-         WHERE d.sale_id IS NULL
+         WHERE d.sale_id IS NULL AND p.reversed_at IS NULL
            AND (?1 IS NULL OR p.occurred_at >= ?1) AND (?2 IS NULL OR p.occurred_at < ?2)",
     )?;
     let collections_total = sale_payments
@@ -289,7 +291,8 @@ fn sale_totals(transaction: &Transaction<'_>, bounds: &DateBounds) -> Result<Sal
         "SELECT is_cancelled AND NOT EXISTS(SELECT 1 FROM sale_returns r WHERE r.sale_id=sales.id AND r.is_cancel=1),
                 total_cents, amount_paid_cents, remaining_cents, method, status,
                 (SELECT COALESCE(SUM(p.amount_cents), 0) FROM sale_payments p
-                 WHERE p.sale_id=sales.id AND p.debt_payment_id IS NOT NULL)
+                 JOIN debt_payments dp ON dp.id=p.debt_payment_id
+                 WHERE p.sale_id=sales.id AND dp.reversed_at IS NULL)
          FROM sales
          WHERE (?1 IS NULL OR occurred_at >= ?1) AND (?2 IS NULL OR occurred_at < ?2)",
     )?;

@@ -234,7 +234,11 @@ export const api = {
     authed('debt_update', { id, ...data }),
   deleteDebt: (id: number) => authed('debt_delete', { id }),
   getOutstanding: () => authed('debts_outstanding', {}),
-  getCustomerHistory: (customer: string) => authed('customer_ledger', { customer }),
+  getCustomerHistory: (customer: number | string) =>
+    authed('customer_ledger', typeof customer === 'number' ? { customer_id: customer } : { customer }),
+  customers: () => authed('customers_list', {}),
+  createCustomer: (input: CommandInput<'customer_create'>) => authed('customer_create', input),
+  updateCustomer: (input: CommandInput<'customer_update'>) => authed('customer_update', input),
 
   // Cash drawer (opening it and cash in/out go through the recorder)
   getCurrentRegister: (input: CommandInput<'register_current'> = {}) => authed('register_current', input),

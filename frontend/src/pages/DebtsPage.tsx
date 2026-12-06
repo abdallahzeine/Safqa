@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, apiErrorCode, errorMessage } from '../api/client';
-import { wireMoneySchema, type CommandInput, type CommandOutput, type CustomerLedger, type DocumentRequest } from '../api/contracts';
+import { idSchema, type CommandInput, type CommandOutput, type CustomerLedger, type DocumentRequest } from '../api/contracts';
 import { runWithRecovery } from '../api/runWithRecovery';
 import { useAuth } from '../auth/AuthContext';
+import AccountEditor, { type AccountAction } from '../components/AccountEditor';
+import { accountLabel, matchingAccounts } from '../utils/customerNames';
 import { Banner } from '../components/Banner';
 import CustomerDebtPanel from '../components/CustomerDebtPanel';
 import DebtEditor, { type DebtEditAction } from '../components/DebtEditor';
@@ -19,29 +21,9 @@ import { localOffsetMinutes } from '../utils/dates';
 import { formatCents, formatMoney } from '../utils/format';
 import { formatWire, sumCents, wireToCents } from '../utils/money';
 
-type CustomerBalance = Pick<CommandOutput<'debts_outstanding'>[number], 'customer_name' | 'total_outstanding'>;
 type PendingWrite =
   | { command: 'debt_create'; input: CommandInput<'debt_create'> }
   | { command: 'debt_payment_create'; input: CommandInput<'debt_payment_create'> };
-const zeroBalance = wireMoneySchema.parse('0.00');
-
-function customerKey(name: string): string {
-  // Match SQLite's space trim and ASCII lowercasing. Name suggestions use a looser comparison.
-  return name.replace(/^ +| +$/g, '').replace(/[A-Z]/g, (letter) => letter.toLowerCase());
-}
-
-async function loadCustomers(): Promise<CustomerBalance[]> {
-  const [outstanding, debts] = await Promise.all([api.getOutstanding(), api.allDebts()]);
-  // Keep settled customers available for statements and future debts.
-  const customers = new Map<string, CustomerBalance>();
-  for (const row of outstanding) customers.set(customerKey(row.customer_name), row);
-  for (const { customer_name } of debts) {
-    const key = customerKey(customer_name);
-    if (!customers.has(key)) customers.set(key, { customer_name, total_outstanding: zeroBalance });
-  }
-  return [...customers.values()];
-}
-
 export default function DebtsPage({ openPrinterSettings }: PrinterSettingsLink) {
   const { t, lang, currency } = useLanguage();
   const { isAdmin, recorder } = useAuth();
@@ -49,11 +31,13 @@ export default function DebtsPage({ openPrinterSettings }: PrinterSettingsLink) 
   const printing = useDocumentPrint();
   const offsetMinutes = localOffsetMinutes();
   const emptyMessage = useEmptyText();
-  const list = useLoad(loadCustomers, []);
+  const list = useLoad(api.customers, []);
   const [search, setSearch] = useState('');
-  const [customer, setCustomer] = useState<string | null>(null);
+  const [customer, setCustomer] = useState<CommandOutput<'customers_list'>[number]['id'] | null>(null);
   const [panelOpen, setPanelOpen] = useState(false);
   const [paying, setPaying] = useState(false);
+  const [accountAction, setAccountAction] = useState<AccountAction | null>(null);
+  const [destinationDebts, setDestinationDebts] = useState<CommandOutput<'debts_list'>>([]);
   const [editor, setEditor] = useState<DebtEditAction | null>(null);
   const [busy, setBusy] = useState(false);
   const [checking, setChecking] = useState(false);
@@ -70,7 +54,7 @@ export default function DebtsPage({ openPrinterSettings }: PrinterSettingsLink) 
     if (customer === null) return null;
     const [history, sales] = await Promise.all([
       api.getCustomerHistory(customer),
-      api.allSales({ search: customer }),
+      api.allSales(),
     ]);
     return { customer, history, saleItems: new Map(sales.map((sale) => [sale.id, sale.items])) };
   }, [customer]);
@@ -79,21 +63,23 @@ export default function DebtsPage({ openPrinterSettings }: PrinterSettingsLink) 
   const customerData = ledger.data?.customer === customer ? ledger.data : null;
   const statement = useMemo((): DocumentRequest | null => (
     showStatement && customerData
-      ? { kind: 'statement', customer: customerData.customer, utc_offset_minutes: offsetMinutes }
+      ? { kind: 'statement', customer_id: customerData.customer, utc_offset_minutes: offsetMinutes }
       : null
   ), [showStatement, customerData, offsetMinutes]);
   const query = search.trim().toLowerCase();
-  const customers = list.data.filter((row) => row.customer_name.toLowerCase().includes(query));
-  const totalOwed = useMemo(() => sumCents(list.data.map((row) => wireToCents(row.total_outstanding))), [list.data]);
+  const customers = matchingAccounts(query, list.data);
+  const account = list.data.find(row => row.id === customer);
+  const totalOwed = useMemo(() => sumCents(list.data.map((row) => wireToCents(row.balance))), [list.data]);
   const pendingDebt = waiting.some(({ operation }) =>
-    operation.command === 'debt_create' || operation.command === 'debt_payment_create',
+    operation.command === 'debt_create' || operation.command === 'debt_payment_create'
+      || operation.command === 'customer_merge' || operation.command === 'debt_payment_move' || operation.command === 'debt_payment_reverse',
   );
   const canWrite = recorder !== null && ready && !pendingDebt && pendingWrite === null && !busy;
 
-  const openCustomer = useCallback((name: string) => {
+  const openCustomer = useCallback((id: number) => {
     setPaying(false);
     setShowStatement(false);
-    setCustomer(name);
+    setCustomer(idSchema.parse(id));
     setPanelOpen(true);
   }, []);
 
@@ -103,11 +89,11 @@ export default function DebtsPage({ openPrinterSettings }: PrinterSettingsLink) 
     setShowStatement(false);
   }
 
-  const refresh = useCallback(async (openName?: string) => {
-    if (openName !== undefined) openCustomer(openName);
+  const refresh = useCallback(async (openId?: number) => {
+    if (openId !== undefined) openCustomer(openId);
     await Promise.all([
       reloadList(),
-      openName === undefined || openName === customer ? reloadLedger() : undefined,
+      openId === undefined || openId === customer ? reloadLedger() : undefined,
     ]);
   }, [customer, openCustomer, reloadLedger, reloadList]);
 
@@ -128,7 +114,7 @@ export default function DebtsPage({ openPrinterSettings }: PrinterSettingsLink) 
           setCashMissed(true);
         }
         if (reply.command === 'debt_create') setSearch('');
-        void refresh(reply.result.debt.customer_name);
+        void refresh(reply.result.debt.customer_id);
       } else {
         void refresh();
       }
@@ -215,7 +201,7 @@ export default function DebtsPage({ openPrinterSettings }: PrinterSettingsLink) 
     return fieldError;
   }
 
-  function saveDebt(changes: Omit<CommandInput<'debt_update'>, 'id'>) {
+  function saveDebt({ customer_id, ...changes }: Omit<CommandInput<'debt_update'>, 'id'> & { customer_id?: number }) {
     if (!isAdmin || !canWrite || !editor || !recorder) return;
     const action = editor;
     void run(async () => {
@@ -224,11 +210,11 @@ export default function DebtsPage({ openPrinterSettings }: PrinterSettingsLink) 
       } else if (action.kind === 'delete') {
         await api.deleteDebt(action.entry.id);
       } else {
-        const { customer_name, original_amount } = changes;
-        if (customer_name === undefined || original_amount === undefined) return;
+        const { original_amount } = changes;
+        if (customer_id === undefined || original_amount === undefined) return;
         const input = {
           client_reference: crypto.randomUUID(),
-          customer_name,
+          customer_id,
           original_amount,
         };
         const outcome = await runWithRecovery(recorder, 'debt_create', input, () => setChecking(true));
@@ -238,7 +224,7 @@ export default function DebtsPage({ openPrinterSettings }: PrinterSettingsLink) 
         }
         setEditor(null);
         setSearch('');
-        await refresh(outcome.state === 'saved' ? outcome.result.debt.customer_name : customer_name);
+        await refresh(customer_id);
         return;
       }
       setEditor(null);
@@ -252,6 +238,46 @@ export default function DebtsPage({ openPrinterSettings }: PrinterSettingsLink) 
     setActionError(null);
     setPaying(false);
     setEditor(action);
+  }
+
+  function openAccountAction(action: AccountAction) {
+    setActionError(null);
+    setPaying(false);
+    if (action.kind !== 'move') {
+      setAccountAction(action);
+      return;
+    }
+    void run(async () => {
+      setDestinationDebts(await api.allDebts({ status: 'open' }));
+      setAccountAction(action);
+    }, err => setActionError(errorMessage(err, t)));
+  }
+
+  function saveAccount(input: CommandInput<'customer_update'>) {
+    void run(async () => {
+      await api.updateCustomer(input);
+      setAccountAction(null);
+      await refresh();
+    }, err => setActionError(errorMessage(err, t)));
+  }
+
+  function correctAccount({ target, reason }: { target: number; reason: string }) {
+    if (!recorder || !accountAction || accountAction.kind === 'edit') return;
+    const action = accountAction;
+    const input = { reason, client_reference: crypto.randomUUID() };
+    void run(async () => {
+      const outcome = action.kind === 'merge'
+        ? await runWithRecovery(recorder, 'customer_merge', { ...input, target, source: action.account.id })
+        : action.kind === 'move'
+          ? await runWithRecovery(recorder, 'debt_payment_move', { ...input, id: action.payment, debt: target })
+          : action.kind === 'reverse'
+            ? await runWithRecovery(recorder, 'debt_payment_reverse', { ...input, id: action.payment })
+            : null;
+      if (!outcome) return;
+      setAccountAction(null);
+      if (outcome.state === 'pending' || outcome.state === 'conflict') await check();
+      await refresh(action.kind === 'merge' && outcome.state !== 'conflict' && outcome.state !== 'pending' ? target : undefined);
+    }, err => setActionError(errorMessage(err, t)));
   }
 
   const notices = (
@@ -287,7 +313,7 @@ export default function DebtsPage({ openPrinterSettings }: PrinterSettingsLink) 
         <Panel className="min-w-0">
           <Field label={t.common.search}>
             <input type="search" className="input w-full" aria-label={t.common.search}
-              placeholder={t.debts.searchPlaceholder} value={search} onChange={(e) => setSearch(e.target.value)}
+              placeholder={t.accounts.search} value={search} onChange={(e) => setSearch(e.target.value)}
             />
           </Field>
           <Async loading={list.loading && list.data.length === 0} error={list.error} onRetry={() => void reloadList()}
@@ -295,15 +321,15 @@ export default function DebtsPage({ openPrinterSettings }: PrinterSettingsLink) 
           >
             <ul className="list gap-1">
               {customers.map((row) => {
-                const selected = panelOpen && customer !== null && customerKey(customer) === customerKey(row.customer_name);
+                const selected = panelOpen && customer === row.id;
                 return (
-                  <li key={customerKey(row.customer_name)}>
+                  <li key={row.id}>
                     <button type="button" aria-pressed={selected} disabled={busy}
-                      onClick={() => openCustomer(row.customer_name)}
+                      onClick={() => openCustomer(row.id)}
                       className={`btn h-auto min-h-11 w-full justify-between gap-3 py-2 text-start ${selected ? 'btn-primary' : 'btn-ghost'}`}
                     >
-                      <bdi className="min-w-0 break-words">{row.customer_name}</bdi>
-                      <bdi className="shrink-0 tabular-nums">{formatMoney(row.total_outstanding, lang, currency)}</bdi>
+                      <bdi className="min-w-0 break-words">{accountLabel(row)}</bdi>
+                      <bdi className="shrink-0 tabular-nums">{formatMoney(row.balance, lang, currency)}</bdi>
                     </button>
                   </li>
                 );
@@ -314,7 +340,14 @@ export default function DebtsPage({ openPrinterSettings }: PrinterSettingsLink) 
         {panelOpen && customer !== null && (
           <CustomerDebtPanel
             key={customer}
-            customer={customer}
+            customer={account ? accountLabel(account) : customerData?.history.customer_name ?? ''}
+            accountActions={isAdmin && account && (
+              <div className="flex flex-wrap gap-2">
+                <Button className="btn-sm" disabled={!canWrite} onClick={() => openAccountAction({ kind: 'edit', account })}>{t.accounts.edit}</Button>
+                <Button className="btn-sm" disabled={!canWrite || list.data.length < 2} onClick={() => openAccountAction({ kind: 'merge', account })}>{t.accounts.merge}</Button>
+              </div>
+            )}
+            onCorrect={isAdmin ? (kind, payment, debt) => openAccountAction({ kind, payment, debt }) : undefined}
             history={customerData?.history}
             saleItems={customerData?.saleItems}
             loading={ledger.loading || (!customerData && !ledger.error)}
@@ -335,7 +368,7 @@ export default function DebtsPage({ openPrinterSettings }: PrinterSettingsLink) 
               </div>
             )}
             onEdit={isAdmin ? openEditor : undefined}
-            editing={editor !== null}
+            editing={editor !== null || accountAction !== null}
             notices={notices}
             payment={paying && customerData && (
               <DebtPaymentForm
@@ -350,6 +383,11 @@ export default function DebtsPage({ openPrinterSettings }: PrinterSettingsLink) 
           />
         )}
       </div>
+      {isAdmin && accountAction && (
+        <AccountEditor action={accountAction} accounts={list.data} debts={destinationDebts}
+          busy={busy} error={actionError} onUpdate={saveAccount} onCorrect={correctAccount}
+          onClose={() => { setAccountAction(null); setActionError(null); }} />
+      )}
       {isAdmin && editor && (
         <DebtEditor action={editor} customers={list.data} canWrite={canWrite} busy={busy} checking={checking} error={actionError}
           onSubmit={saveDebt} onClose={() => { setEditor(null); setActionError(null); }}

@@ -417,6 +417,7 @@ fn validate_bootstrap(
         "product_variants",
         "sales",
         "sale_items",
+        "customers",
         "debts",
         "debt_payments",
         "sale_payments",

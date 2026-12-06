@@ -23,6 +23,8 @@ use crate::{
 struct ManualDebtRequest<'a> {
     actor_id: Id,
     customer_name: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    customer_id: Option<Id>,
     original_amount: Money,
     notes: &'a str,
 }
@@ -30,12 +32,17 @@ struct ManualDebtRequest<'a> {
 impl<'a> ManualDebtRequest<'a> {
     fn normalize(input: &'a DebtCreate, actor_id: Id) -> Result<Self> {
         validate_reference(&input.client_reference)?;
-        let customer_name = validate_customer_name(&input.customer_name)?;
+        let customer_name = if input.customer_id.is_some() {
+            ""
+        } else {
+            validate_customer_name(&input.customer_name)?
+        };
         let notes = validate_notes(&input.notes)?;
         let original_amount = validate_original_amount(input.original_amount)?;
         Ok(Self {
             actor_id,
             customer_name,
+            customer_id: input.customer_id,
             original_amount,
             notes,
         })
@@ -67,6 +74,7 @@ pub fn debt_create(
     let mut request = ManualDebtRequest::normalize(input, actor.id)?;
     let ManualDebtRequest {
         customer_name,
+        customer_id,
         original_amount,
         notes,
         ..
@@ -90,17 +98,20 @@ pub fn debt_create(
         return Ok(replay);
     }
 
+    let customer_id = crate::customers::resolve(&transaction, customer_id, customer_name)?;
+    let (customer_name, _) = crate::customers::identity(&transaction, customer_id)?;
     let now = UtcMicros::now();
     let id: i64 = transaction.query_row(
-        "INSERT INTO debts (customer_name, sale_id, original_amount_cents,
+        "INSERT INTO debts (customer_name, customer_id, sale_id, original_amount_cents,
             remaining_balance_cents, status, notes, created_by, created_at, updated_at)
-         VALUES (?1, NULL, ?2, ?2, 'open', ?3, ?4, ?5, ?5) RETURNING id",
+         VALUES (?1, ?6, NULL, ?2, ?2, 'open', ?3, ?4, ?5, ?5) RETURNING id",
         params![
             customer_name,
             original_amount.cents(),
             notes,
             actor.id.value(),
-            now.value()
+            now.value(),
+            customer_id.value()
         ],
         |row| row.get(0),
     )?;
@@ -292,8 +303,10 @@ impl<'a> DebtEdit<'a> {
 
     fn apply(&self, transaction: &Transaction<'_>, current: &Debt, actor_id: Id) -> Result<()> {
         let mut details = Map::new();
-        let mut assignments = vec!["updated_at = ?6"];
+        let mut assignments = vec!["updated_at = ?6", "customer_id=COALESCE(?8,customer_id)"];
+        let mut customer_id = None;
         if let Some(name) = self.customer_name {
+            customer_id = Some(crate::customers::resolve(transaction, None, name)?.value());
             assignments.push("customer_name = ?1");
             details.insert(
                 "customer_name".into(),
@@ -338,7 +351,8 @@ impl<'a> DebtEdit<'a> {
                 remaining,
                 status,
                 now.value(),
-                current.id.value()
+                current.id.value(),
+                customer_id
             ],
         )? != 1
         {
@@ -428,7 +442,15 @@ fn check_retry(
         Some(OperationResult::Debt(mut saved))
             if !saved.duplicate
                 && saved.debt.created_by == Some(actor.id)
-                && saved.debt.customer_name == request.customer_name
+                && request.customer_id.map_or_else(
+                    || {
+                        saved
+                            .debt
+                            .customer_name
+                            .eq_ignore_ascii_case(request.customer_name)
+                    },
+                    |id| saved.debt.customer_id == Some(id),
+                )
                 && saved.debt.notes == request.notes
                 && saved.debt.original_amount == request.original_amount
                 && saved.debt.remaining_balance == request.original_amount

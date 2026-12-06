@@ -1,3 +1,5 @@
+import type { CommandOutput } from '../api/contracts'
+
 const ARABIC_MARKS = /[\u0610-\u061a\u064b-\u065f\u0670\u06d6-\u06dc\u06df-\u06e4\u06e7-\u06e8\u06ea-\u06edـ]/gu
 
 export function foldName(name: string): string {
@@ -13,4 +15,18 @@ export function foldName(name: string): string {
 export function similarCustomers(input: string, names: readonly string[]): string[] {
   const folded = foldName(input)
   return names.filter(name => name !== input && foldName(name) === folded)
+}
+
+export function matchingAccounts<T extends { name: string; phone: string | null }>(query: string, accounts: readonly T[]): T[] {
+  const name = foldName(query)
+  const phone = query.trim().replace(/[+ ()-]/gu, '')
+  return accounts.filter(account =>
+    foldName(account.name).includes(name) || (phone !== '' && account.phone?.replace(/[+ ()-]/gu, '').includes(phone)),
+  )
+}
+
+export type CustomerAccount = CommandOutput<'customers_list'>[number];
+
+export function accountLabel(account: Pick<CustomerAccount, 'name' | 'phone'>) {
+  return [account.name, account.phone].filter(Boolean).join(' · ');
 }
