@@ -1,168 +1,147 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
-import type { ReactNode } from 'react';
-import {
-  UNAUTHORIZED_EVENT,
-  api,
-  clearAuthToken,
-  getAuthToken,
-  setAuthToken,
-  type AuthResponse,
-} from '../api/client';
-
-export interface AuthUser {
-  username: string;
-  role: string;
-  mustChangePassword: boolean;
-}
+import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react'
+import type { ReactNode } from 'react'
+import { api, clearSession, onSignedOut, setSession } from '../api/client'
+import type { AuthSession, PosUser } from '../api/client'
+import { createRecorder, type Recorder } from '../api/recorded'
+import { clearSavedPage } from '../utils/pageStorage'
+import type { BootStatus } from './bootScreen'
 
 interface AuthContextValue {
-  user: AuthUser | null;
-  loading: boolean;
-  isAdmin: boolean;
-  login: (username: string, password: string) => Promise<AuthResponse>;
-  logout: () => Promise<void>;
-  refreshMustChange: (value: boolean) => void;
+  /** The shop's state. `null` only while the first `app_status` call is running. */
+  status: BootStatus | null
+  user: PosUser | null
+  isAdmin: boolean
+  /** Saves sales, debts and drawer entries once. Exists while a user is signed in. */
+  recorder: Recorder | null
+  /** Asks Rust again (after setup, recovery, import or restore). Returns the new status. */
+  refreshStatus: () => Promise<BootStatus>
+  login: (username: string, password: string) => Promise<PosUser>
+  logout: () => Promise<void>
+  /** Changes the password. Rust returns a new session; it replaces the old one. */
+  changePassword: (current: string, newPassword: string) => Promise<void>
 }
 
-const AuthContext = createContext<AuthContextValue | null>(null);
+const AuthContext = createContext<AuthContextValue | null>(null)
 
-const USER_KEY = 'safqa_user';
+// What the old Django-era screens left in localStorage. Nothing reads these now.
+const OLD_KEYS = ['safqa_user', 'safqa_token']
 
-function loadCachedUser(): AuthUser | null {
+function forgetOldKeys(): void {
+  for (const key of OLD_KEYS) {
+    try {
+      localStorage.removeItem(key)
+    } catch {
+      /* storage not available: nothing to remove */
+    }
+  }
+}
+
+// The shop's state, and, if Rust still has a session (the window was reloaded), that session.
+async function loadBoot(): Promise<{ status: BootStatus; session: AuthSession | null }> {
+  let status: BootStatus
   try {
-    const raw = localStorage.getItem(USER_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as AuthUser;
-    if (typeof parsed.username !== 'string') return null;
-    return parsed;
+    status = await api.appStatus()
   } catch {
-    return null;
+    return { status: { state: 'unavailable', reason: 'storage_error' }, session: null }
+  }
+  if (status.state !== 'ready') return { status, session: null }
+  try {
+    return { status, session: await api.me() }
+  } catch {
+    return { status, session: null }
   }
 }
 
 export function AuthProvider({ children }: { children: ReactNode }) {
-  const [user, setUser] = useState<AuthUser | null>(() =>
-    getAuthToken() ? loadCachedUser() : null,
-  );
-  const [loading, setLoading] = useState(() => !!getAuthToken());
+  const [status, setStatus] = useState<BootStatus | null>(null)
+  const [authSession, setAuthSession] = useState<AuthSession | null>(null)
+  const user = authSession?.user ?? null
 
-  // Re-validate must-change flag from backend on refresh (source of truth).
-  // Fail-closed: keep cached flag if backend unreachable.
+  const applyBoot = useCallback((boot: { status: BootStatus; session: AuthSession | null }) => {
+    if (boot.session) setSession(boot.session.session_id, boot.session.user.id)
+    else {
+      clearSession()
+      clearSavedPage()
+    }
+    setAuthSession(boot.session)
+    setStatus(boot.status)
+  }, [])
+
   useEffect(() => {
-    // `loading` already starts false when there is no token.
-    if (!getAuthToken()) return;
-    let live = true;
-    api
-      .me()
-      .then((me) => {
-        if (!live) return;
-        const next: AuthUser = {
-          username: me.username,
-          role: me.role,
-          mustChangePassword: me.must_change_password,
-        };
-        setUser(next);
-        try {
-          localStorage.setItem(USER_KEY, JSON.stringify(next));
-        } catch {
-          /* ignore */
-        }
-      })
-      .catch(() => {
-        if (!live) return;
-        if (!getAuthToken()) {
-          setUser(null);
-          try {
-            localStorage.removeItem(USER_KEY);
-          } catch {
-            /* ignore */
-          }
-        }
-      })
-      .finally(() => {
-        if (live) setLoading(false);
-      });
+    forgetOldKeys()
+    let live = true
+    void loadBoot().then(boot => {
+      if (live) applyBoot(boot)
+    })
     return () => {
-      live = false;
-    };
-  }, []);
+      live = false
+    }
+  }, [applyBoot])
+
+  // Rust says the session is gone (another sign-in, a restore): back to the login screen.
+  useEffect(() => onSignedOut(() => {
+    clearSavedPage()
+    setAuthSession(null)
+  }), [])
+
+  const refreshStatus = useCallback(async () => {
+    const boot = await loadBoot()
+    applyBoot(boot)
+    return boot.status
+  }, [applyBoot])
+
+  const login = useCallback(async (username: string, password: string) => {
+    const session = await api.login(username.trim(), password)
+    clearSavedPage()
+    setSession(session.session_id, session.user.id)
+    setAuthSession(session)
+    return session.user
+  }, [])
 
   const logout = useCallback(async () => {
     try {
-      if (getAuthToken()) await api.logout();
+      await api.logout()
     } catch {
-      /* token may already be invalid — still clear locally */
+      /* the session may already be gone; sign out here either way */
     }
-    clearAuthToken();
-    try {
-      localStorage.removeItem(USER_KEY);
-    } catch {
-      /* ignore */
-    }
-    setUser(null);
-  }, []);
+    clearSession()
+    clearSavedPage()
+    setAuthSession(null)
+  }, [])
 
-  useEffect(() => {
-    const onUnauthorized = () => {
-      clearAuthToken();
-      try {
-        localStorage.removeItem(USER_KEY);
-      } catch {
-        /* ignore */
-      }
-      setUser(null);
-    };
-    window.addEventListener(UNAUTHORIZED_EVENT, onUnauthorized);
-    return () => window.removeEventListener(UNAUTHORIZED_EVENT, onUnauthorized);
-  }, []);
+  const changePassword = useCallback(async (current: string, newPassword: string) => {
+    const session = await api.changePassword(current, newPassword)
+    setSession(session.session_id, session.user.id)
+    setAuthSession(session)
+  }, [])
 
-  const login = useCallback(async (username: string, password: string) => {
-    const res = await api.login(username.trim(), password);
-    setAuthToken(res.token);
-    const next: AuthUser = {
-      username: res.username,
-      role: res.role,
-      mustChangePassword: res.must_change_password,
-    };
-    setUser(next);
-    try {
-      localStorage.setItem(USER_KEY, JSON.stringify(next));
-    } catch {
-      /* session-only */
-    }
-    return res;
-  }, []);
-
-  const refreshMustChange = useCallback((value: boolean) => {
-    setUser((prev) => {
-      if (!prev) return prev;
-      const next = { ...prev, mustChangePassword: value };
-      try {
-        localStorage.setItem(USER_KEY, JSON.stringify(next));
-      } catch {
-        /* ignore */
-      }
-      return next;
-    });
-  }, []);
+  const dataset = status?.state === 'ready' ? status.dataset_epoch : null
+  const userId = user?.id ?? null
+  const sessionId = authSession?.session_id ?? null
+  const recorder = useMemo(
+    () => (dataset && userId && sessionId ? createRecorder({ dataset_epoch: dataset, user_id: userId }, () => localStorage) : null),
+    [dataset, userId, sessionId],
+  )
 
   const value = useMemo<AuthContextValue>(
     () => ({
+      status,
       user,
-      loading,
-      isAdmin: user?.role === 'admin',
+      isAdmin: user?.is_admin === true,
+      recorder,
+      refreshStatus,
       login,
       logout,
-      refreshMustChange,
+      changePassword,
     }),
-    [user, loading, login, logout, refreshMustChange],
-  );
+    [status, user, recorder, refreshStatus, login, logout, changePassword],
+  )
 
-  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
+  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>
 }
 
 export function useAuth(): AuthContextValue {
-  const ctx = useContext(AuthContext);
-  if (!ctx) throw new Error('useAuth must be used within AuthProvider');
-  return ctx;
+  const ctx = useContext(AuthContext)
+  if (!ctx) throw new Error('useAuth must be used within AuthProvider')
+  return ctx
 }

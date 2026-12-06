@@ -1,70 +1,161 @@
 import { useCallback, useMemo, useState } from 'react';
-import { api, apiErrorMessage, variantLabel, type Sale, type SaleListParams } from '../api/client';
+import { api, apiErrorCode, errorMessage, variantLabel, type Sale } from '../api/client';
+import type { CommandInput, DocumentRequest } from '../api/contracts';
 import { useAuth } from '../auth/AuthContext';
-import ReceiptPreview from '../components/ReceiptPreview';
-import { useToast } from '../components/Toast';
-import { Async, Badge, Button, Field, Modal, PageHeader, Panel, PeriodFilter, Row, Stat, Stats, TableBox } from '../components/ui';
-import { useDebounced, useLoad, useShopSettings } from '../hooks';
+import { Banner } from '../components/Banner';
+import { DocumentPreview } from '../components/DocView';
+import { PeriodFilter } from '../components/PeriodFilter';
+import PrintWarning from '../components/PrintWarning';
+import { useBanner } from '../components/useBanner';
+import { useDocumentPrint, type PrinterSettingsLink } from '../components/useDocumentPrint';
+import { useEmptyText } from '../components/useEmptyText';
+import { Async, Badge, Button, Field, Modal, PageHeader, Panel, Row, Stat, Stats, TableBox } from '../components/ui';
+import { useDebounced, useLoad } from '../hooks';
 import { useLanguage } from '../i18n/useLanguage';
-import { formatDateTime, formatMoney } from '../utils/format';
+import { cancelConsequence, type CancelConsequence } from '../utils/cancelConsequence';
+import { formatDateTime, localOffsetMinutes } from '../utils/dates';
+import { formatAmount, formatCents, formatMoney } from '../utils/format';
+import { formatWire, sumCents, wireToCents } from '../utils/money';
 import { DEFAULT_PERIOD, periodParams } from '../utils/period';
-import { sumAmounts } from '../utils/saleMath';
+import { saleKind } from '../utils/saleKind';
 
-export default function HistoryPage() {
+type SaleParams = CommandInput<'sales_list'>;
+type SaleFilter = 'all' | 'cash' | 'card' | 'later' | 'part' | 'cancelled';
+
+// Unicode isolates (FSI, PDI): keep a name in its own direction inside a sentence of the other language.
+const NAME_START = String.fromCharCode(0x2068);
+const NAME_END = String.fromCharCode(0x2069);
+
+// What each choice of the one filter means to Rust's own filters. Only "Cancelled" shows cancelled sales.
+const FILTER_PARAMS: Record<Exclude<SaleFilter, 'all'>, Pick<SaleParams, 'status' | 'method' | 'is_cancelled'>> = {
+  cash: { status: 'paid', method: 'cash', is_cancelled: false },
+  card: { status: 'paid', method: 'card', is_cancelled: false },
+  later: { status: 'debt', is_cancelled: false },
+  part: { status: 'partial', is_cancelled: false },
+  cancelled: { is_cancelled: true },
+};
+
+export default function HistoryPage({ openPrinterSettings }: PrinterSettingsLink) {
   const { t, lang, currency } = useLanguage();
+  const offsetMinutes = localOffsetMinutes();
   const { isAdmin } = useAuth();
-  const { pushError } = useToast();
-  const settings = useShopSettings();
-  const money = (v: string | number) => formatMoney(v, lang, currency);
-  const label = (code: string) => t.status[code as keyof typeof t.status] || code;
+  const { showError, showWarning, clearError } = useBanner();
+  const emptyMessage = useEmptyText();
+  const printing = useDocumentPrint();
+  const money = (v: string) => formatMoney(v, lang, currency);
+  const kindLabel = (sale: Sale) => t.historyPage.kind[saleKind(sale)];
 
   const [period, setPeriod] = useState(DEFAULT_PERIOD);
-  const [statusFilter, setStatusFilter] = useState('all');
-  const [methodFilter, setMethodFilter] = useState('all');
+  const [saleFilter, setSaleFilter] = useState<SaleFilter>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const debouncedSearch = useDebounced(searchQuery.trim());
 
   const [selectedSale, setSelectedSale] = useState<Sale | null>(null);
-  const [reprintSale, setReprintSale] = useState<Sale | null>(null);
-  const [cancelTarget, setCancelTarget] = useState<Sale | null>(null);
-  const [cancelling, setCancelling] = useState(false);
+  const [receipt, setReceipt] = useState<{ orderNumber: number; input: DocumentRequest } | null>(null);
 
+  function openReceipt(sale: Sale) {
+    setReceipt({
+      orderNumber: sale.order_number,
+      input: { kind: 'receipt', id: sale.id, utc_offset_minutes: offsetMinutes },
+    });
+  }
+
+  const printWarning = <PrintWarning printing={printing} openPrinterSettings={openPrinterSettings} />;
+  // The sale to cancel, and the customer whose debt it holds (the sale reply has no customer name).
+  const [cancelTarget, setCancelTarget] = useState<{ sale: Sale; customer: string | null } | null>(null);
+  const [lookingUp, setLookingUp] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
+  // Why Rust refused the cancel, said inside the question (a banner on the page would sit behind the dialog).
+  const [cancelError, setCancelError] = useState<string | null>(null);
+
+  const dateParams = useMemo(() => periodParams(period), [period]);
+  // "Today" is where the page starts, not something the person chose. Anything "Clear filters" would undo counts as a filter.
+  const filterOn = debouncedSearch !== '' || saleFilter !== 'all' || period.preset !== DEFAULT_PERIOD.preset;
   const fetchSales = useCallback(() => {
-    const params: SaleListParams = { ...periodParams(period) };
-    if (statusFilter === 'cancelled') params.is_cancelled = true;
-    else if (statusFilter !== 'all') {
-      params.status = statusFilter;
-      params.is_cancelled = false;
-    }
+    if (dateParams === null) return Promise.resolve([]);
+    const params: SaleParams = { ...dateParams, ...(saleFilter === 'all' ? {} : FILTER_PARAMS[saleFilter]) };
     if (debouncedSearch) params.search = debouncedSearch;
-    if (methodFilter !== 'all') params.method = methodFilter;
-    // hist-01: aggregate summary over full queryset, not first 50 rows.
     return api.allSales(params);
-  }, [period, statusFilter, methodFilter, debouncedSearch]);
+  }, [dateParams, saleFilter, debouncedSearch]);
   const { data: sales, loading, error, reload } = useLoad<Sale[]>(fetchSales, []);
 
   const activeSales = useMemo(() => sales.filter((s) => !s.is_cancelled), [sales]);
-  const totalRevenue = useMemo(() => sumAmounts(activeSales.map((s) => Number.parseFloat(s.total))), [activeSales]);
+  const totalRevenue = useMemo(() => sumCents(activeSales.map((s) => wireToCents(s.total))), [activeSales]);
 
   const cashierOf = (sale: Sale) => sale.created_by_username || (sale.created_by != null ? `#${sale.created_by}` : '—');
 
   function clearFilters() {
     setPeriod(DEFAULT_PERIOD);
-    setStatusFilter('all');
-    setMethodFilter('all');
+    setSaleFilter('all');
     setSearchQuery('');
   }
 
-  async function handleConfirmCancel() {
-    if (!cancelTarget || cancelTarget.is_cancelled) return;
-    setCancelling(true);
+  // Cancelling clears the debt of this sale, so find whose debt it is before asking.
+  async function startCancel(sale: Sale) {
+    clearError();
+    setCancelError(null);
+    if (wireToCents(sale.remaining) === 0) {
+      setCancelTarget({ sale, customer: null });
+      return;
+    }
+    setLookingUp(true);
     try {
-      await api.cancelSale(cancelTarget.id);
-      setSelectedSale((s) => (s?.id === cancelTarget.id ? { ...s, is_cancelled: true } : s));
+      const openDebts = await api.allDebts({ status: 'open' });
+      const debt = openDebts.find((d) => d.sale === sale.id);
+      setCancelTarget({ sale, customer: debt?.customer_name ?? null });
+    } catch (err) {
+      // The details dialog (if the cancel button was in it) closes, so the banner on the page is seen.
+      setSelectedSale(null);
+      showError(errorMessage(err, t));
+    } finally {
+      setLookingUp(false);
+    }
+  }
+
+  const amountText = (cents: number) => formatAmount(formatWire(cents), lang);
+
+  // The sentences of the cancel prompt. A name is isolated so an Arabic or English name reads in order.
+  function cancelLines(c: CancelConsequence): string[] {
+    const lines: string[] = [];
+    const refunds: [number, string][] = [
+      [c.drawerCents, t.historyPage.cancelGiveBackCash],
+      [c.cashCents, t.historyPage.cancelGiveBackCashOutside],
+      [c.cardCents, t.historyPage.cancelGiveBackCard],
+      [c.otherCents, t.historyPage.cancelGiveBack],
+    ];
+    for (const [cents, template] of refunds) {
+      if (cents > 0) lines.push(template.replace('{amount}', () => amountText(cents)));
+    }
+    if (c.clearsDebtOf !== null) {
+      const name = c.clearsDebtOf;
+      lines.push(
+        t.historyPage.cancelClearsDebt
+          .replace('{name}', () => `${NAME_START}${name}${NAME_END}`)
+          .replace('{amount}', () => amountText(c.debtCents)),
+      );
+    }
+    return lines;
+  }
+
+  async function handleConfirmCancel() {
+    if (!cancelTarget || cancelTarget.sale.is_cancelled) return;
+    setCancelling(true);
+    setCancelError(null);
+    try {
+      const { sale, duplicate } = await api.cancelSale(cancelTarget.sale.id);
+      if (duplicate) {
+        // Someone cancelled it already. The details dialog closes so the warning on the page is seen.
+        setSelectedSale(null);
+        showWarning(t.historyPage.alreadyCancelled);
+      } else {
+        // The sale showing as cancelled is the confirmation.
+        setSelectedSale((s) => (s?.id === sale.id ? sale : s));
+      }
       setCancelTarget(null);
       await reload();
     } catch (err) {
-      pushError(apiErrorMessage(err, t.messages.saveFailed));
+      // A cash refund comes out of the open drawer, so Rust asks for one first.
+      setCancelError(apiErrorCode(err) === 'register_required' ? t.historyPage.cancelNeedsDrawer : errorMessage(err, t));
     } finally {
       setCancelling(false);
     }
@@ -73,7 +164,7 @@ export default function HistoryPage() {
   const cancelButton = (sale: Sale, size: string) =>
     !sale.is_cancelled &&
     isAdmin && (
-      <button type="button" className={`btn btn-error btn-outline ${size}`} onClick={() => setCancelTarget(sale)}>
+      <button type="button" className={`btn btn-error btn-outline ${size}`} disabled={lookingUp} onClick={() => void startCancel(sale)}>
         {t.actions.cancelSale}
       </button>
     );
@@ -81,25 +172,19 @@ export default function HistoryPage() {
   return (
     <div className="flex flex-col gap-6">
       <PageHeader title={t.historyPage.title} desc={t.pageDescription.history} />
+      {!receipt && printWarning}
 
       <Panel>
         <PeriodFilter value={period} onChange={setPeriod} />
-        <div className="grid grid-cols-1 items-end gap-4 border-t border-base-300 pt-2 sm:grid-cols-2 md:grid-cols-4">
-          <Field label={t.tables.status}>
-            <select className="select select-sm w-full" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
-              <option value="all">{t.historyPage.allStatuses}</option>
-              <option value="paid">{t.status.paid}</option>
-              <option value="partial">{t.status.partial}</option>
-              <option value="debt">{t.status.debt}</option>
-              <option value="cancelled">{t.status.cancelled}</option>
-            </select>
-          </Field>
+        <div className="grid grid-cols-1 items-end gap-4 border-t border-base-300 pt-2 sm:grid-cols-2 md:grid-cols-3">
           <Field label={t.forms.method}>
-            <select className="select select-sm w-full" value={methodFilter} onChange={(e) => setMethodFilter(e.target.value)}>
-              <option value="all">{t.payments.allMethods}</option>
-              <option value="cash">{t.status.cash}</option>
-              <option value="card">{t.status.card}</option>
-              <option value="other">{t.status.other}</option>
+            <select className="select select-sm w-full" value={saleFilter} onChange={(e) => setSaleFilter(e.target.value as SaleFilter)}>
+              <option value="all">{t.historyPage.allKinds}</option>
+              <option value="cash">{t.historyPage.kind.cash}</option>
+              <option value="card">{t.historyPage.kind.card}</option>
+              <option value="later">{t.historyPage.kind.later}</option>
+              <option value="part">{t.historyPage.kind.part}</option>
+              <option value="cancelled">{t.status.cancelled}</option>
             </select>
           </Field>
           <Field label={t.common.search}>
@@ -117,12 +202,14 @@ export default function HistoryPage() {
         </div>
       </Panel>
 
-      <Stats>
-        <Stat title={t.dashboard.totalOrders} value={activeSales.length} />
-        <Stat title={t.dashboard.totalRevenue} value={money(totalRevenue)} tone="text-primary" />
-      </Stats>
+      {dateParams && (
+        <Stats>
+          <Stat title={t.dashboard.totalOrders} value={activeSales.length} />
+          <Stat title={t.dashboard.totalRevenue} value={formatCents(totalRevenue, lang, currency)} tone="text-primary" />
+        </Stats>
+      )}
 
-      <Async loading={loading} error={error} onRetry={() => void reload()} empty={sales.length === 0} emptyText={t.historyPage.noSales} rows={6}>
+      {dateParams && <Async loading={loading} error={error} onRetry={() => void reload()} empty={sales.length === 0} emptyText={emptyMessage('history', filterOn)} rows={6}>
         <TableBox>
           <table className="table table-zebra">
             <thead>
@@ -143,18 +230,18 @@ export default function HistoryPage() {
                   <td className="font-mono font-bold">
                     <span className={sale.is_cancelled ? 'text-error line-through' : ''}>#{sale.order_number}</span>
                   </td>
-                  <td className="text-xs">{formatDateTime(sale.occurred_at, lang)}</td>
+                  <td className="text-xs"><bdi dir="ltr">{formatDateTime(sale.occurred_at, offsetMinutes)}</bdi></td>
                   <td>{sale.items.length}</td>
                   <td className="font-bold">{money(sale.total)}</td>
                   <td>
                     {sale.is_cancelled ? (
                       <Badge code="cancelled">{t.status.cancelled}</Badge>
                     ) : (
-                      <Badge code={sale.status}>{label(sale.status)}</Badge>
+                      <Badge code={sale.status}>{t.status[sale.status]}</Badge>
                     )}
                   </td>
                   <td>
-                    <Badge code={sale.method}>{label(sale.method)}</Badge>
+                    <Badge code={saleKind(sale)}>{kindLabel(sale)}</Badge>
                   </td>
                   <td className="text-xs">{cashierOf(sale)}</td>
                   <td>
@@ -162,8 +249,8 @@ export default function HistoryPage() {
                       <button type="button" className="btn btn-xs" onClick={() => setSelectedSale(sale)}>
                         {t.common.view}
                       </button>
-                      <button type="button" className="btn btn-primary btn-xs" onClick={() => setReprintSale(sale)}>
-                        {t.common.print}
+                      <button type="button" className="btn btn-primary btn-xs" onClick={() => openReceipt(sale)}>
+                        {t.receipt.title}
                       </button>
                       {cancelButton(sale, 'btn-xs')}
                     </div>
@@ -173,7 +260,7 @@ export default function HistoryPage() {
             </tbody>
           </table>
         </TableBox>
-      </Async>
+      </Async>}
 
       {selectedSale && (
         <Modal
@@ -182,8 +269,8 @@ export default function HistoryPage() {
               <span>
                 {t.historyPage.detailsTitle} #{selectedSale.order_number}
               </span>
-              <Badge code={selectedSale.is_cancelled ? 'cancelled' : selectedSale.status} className="">
-                {selectedSale.is_cancelled ? t.status.cancelled : label(selectedSale.status)}
+              <Badge code={selectedSale.is_cancelled ? 'cancelled' : saleKind(selectedSale)} className="">
+                {selectedSale.is_cancelled ? t.status.cancelled : kindLabel(selectedSale)}
               </Badge>
             </>
           }
@@ -196,11 +283,11 @@ export default function HistoryPage() {
                 type="button"
                 className="btn btn-primary btn-sm"
                 onClick={() => {
-                  setReprintSale(selectedSale);
+                  openReceipt(selectedSale);
                   setSelectedSale(null);
                 }}
               >
-                {t.historyPage.reprintReceipt}
+                {t.receipt.title}
               </button>
               <button type="button" className="btn btn-sm" onClick={() => setSelectedSale(null)}>
                 {t.common.close}
@@ -214,7 +301,7 @@ export default function HistoryPage() {
             </div>
           )}
           <p className="mt-2 text-xs opacity-70">
-            {formatDateTime(selectedSale.occurred_at, lang)} · {t.historyPage.cashier}: {cashierOf(selectedSale)}
+            <bdi dir="ltr">{formatDateTime(selectedSale.occurred_at, offsetMinutes)}</bdi> · {t.historyPage.cashier}: {cashierOf(selectedSale)}
           </p>
 
           <div className="divider" />
@@ -247,8 +334,10 @@ export default function HistoryPage() {
             <Row label={t.sales.total} className="text-base">
               {money(selectedSale.total)}
             </Row>
-            <Row label={`${t.tables.paid} (${label(selectedSale.method)})`}>{money(selectedSale.amount_paid)}</Row>
-            {Number.parseFloat(selectedSale.remaining) > 0 && (
+            <Row label={wireToCents(selectedSale.amount_paid) > 0 ? `${t.tables.paid} (${t.status[selectedSale.method]})` : t.tables.paid}>
+              {money(selectedSale.amount_paid)}
+            </Row>
+            {wireToCents(selectedSale.remaining) > 0 && (
               <Row label={t.tables.remaining} className="text-warning">
                 {money(selectedSale.remaining)}
               </Row>
@@ -262,7 +351,7 @@ export default function HistoryPage() {
 
       {cancelTarget && (
         <Modal
-          title={`${t.actions.cancelSale} #${cancelTarget.order_number}`}
+          title={t.actions.cancelSale}
           onClose={() => setCancelTarget(null)}
           className="max-w-sm"
           actions={
@@ -276,33 +365,40 @@ export default function HistoryPage() {
             </>
           }
         >
-          <p className="py-3 text-sm opacity-70">{t.messages.cancelSaleConfirm}</p>
+          <div className="flex flex-col gap-2 py-3 text-sm">
+            <p className="font-semibold">{t.historyPage.cancelAsk.replace('{order}', String(cancelTarget.sale.order_number))}</p>
+            {cancelLines(cancelConsequence({ ...cancelTarget.sale, customer_name: cancelTarget.customer })).map((line) => (
+              <p key={line}>{line}</p>
+            ))}
+            <p className="text-xs opacity-70">{t.historyPage.cancelStays}</p>
+            {cancelError !== null && (
+              <Banner kind="error" onClose={() => setCancelError(null)}>
+                {cancelError}
+              </Banner>
+            )}
+          </div>
         </Modal>
       )}
 
-      {reprintSale && (
+      {receipt && (
         <Modal
-          title={`${t.receipt.title} #${reprintSale.order_number}`}
-          onClose={() => setReprintSale(null)}
+          title={`${t.receipt.title} #${receipt.orderNumber}`}
+          onClose={() => setReceipt(null)}
           className="max-w-sm"
           actions={
             <>
-              <button type="button" className="btn btn-primary btn-sm" onClick={() => window.print()}>
-                {t.common.print}
-              </button>
-              <button type="button" className="btn btn-sm" onClick={() => setReprintSale(null)}>
+              <Button className="btn-primary btn-sm" loading={printing.isPrinting(receipt.input)} onClick={() => void printing.print(receipt.input)}>
+                {t.historyPage.reprintReceipt}
+              </Button>
+              <button type="button" className="btn btn-sm" onClick={() => setReceipt(null)}>
                 {t.common.close}
               </button>
             </>
           }
         >
-          <div className="mt-3">
-            <ReceiptPreview
-              sale={reprintSale}
-              shopName={settings.shop_name || t.appName}
-              header={settings.receipt_header ?? ''}
-              footer={settings.receipt_footer ?? ''}
-            />
+          <div className="mt-3 flex flex-col gap-3">
+            {printing.failure?.input.id === receipt.input.id && printWarning}
+            <DocumentPreview input={receipt.input} />
           </div>
         </Modal>
       )}

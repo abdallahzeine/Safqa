@@ -1,0 +1,158 @@
+{
+  "errors": [
+    {
+      "code": "cash_short",
+      "details": {
+        "short_by": "1.35"
+      },
+      "message": "Cash received is less than the amount paid."
+    }
+  ],
+  "outputs": {
+    "app_status": {
+      "dataset_epoch": "0b6f1d2e-3c4a-4b5d-8e9f-a1b2c3d4e5f6",
+      "reason": null,
+      "schema_version": 2,
+      "state": "ready"
+    },
+    "operation_lookup": {
+      "command": "sale_create",
+      "result": {
+        "cash_attached": true,
+        "duplicate": true,
+        "sale": {
+          "amount_paid": "7.05",
+          "cash_received": "10.00",
+          "change": "2.95",
+          "client_reference": "5f0c2a8e-1b7d-4c3e-9a6f-2d8b7e4c1a90",
+          "created_by": 1,
+          "created_by_username": "owner",
+          "id": 1,
+          "is_cancelled": false,
+          "items": [
+            {
+              "id": 1,
+              "line_total": "7.05",
+              "product": 1,
+              "product_name": "Tea",
+              "quantity": 3,
+              "sale": 1,
+              "unit_price": "2.35",
+              "variant": 1,
+              "variant_name": "Standard"
+            }
+          ],
+          "method": "cash",
+          "notes": "",
+          "occurred_at": "2026-11-29T09:30:00.123456Z",
+          "order_number": 1,
+          "payments": [
+            {
+              "amount": "7.05",
+              "cash_attached": true,
+              "id": 1,
+              "method": "cash",
+              "occurred_at": "2026-11-29T09:30:00.123456Z",
+              "recorded_by": 1,
+              "sale": 1
+            }
+          ],
+          "remaining": "0.00",
+          "status": "paid",
+          "total": "7.05"
+        }
+      },
+      "state": "committed"
+    },
+    "payments_history": [
+      {
+        "amount": "7.05",
+        "cancelled": false,
+        "customer_name": "",
+        "debt_id": null,
+        "id": "sale-1",
+        "kind": "sale",
+        "method": "cash",
+        "occurred_at": "2026-11-29T09:30:00.123456Z",
+        "order_number": 1,
+        "recorded_by": 1,
+        "sale_id": 1
+      }
+    ],
+    "register_current": {
+      "session": {
+        "closed_at": null,
+        "closed_by": null,
+        "closed_by_username": null,
+        "closing_count": null,
+        "closing_note": "",
+        "difference": null,
+        "expected_total": null,
+        "id": 1,
+        "opened_at": "2026-11-29T09:30:00.123456Z",
+        "opened_by": 1,
+        "opened_by_username": "owner",
+        "opening_float": "100.00",
+        "opening_note": "",
+        "status": "open"
+      },
+      "summary": {
+        "cash_in_total": "0.00",
+        "cash_out_total": "0.00",
+        "counted": null,
+        "debt_cash_count": 0,
+        "debt_cash_total": "0.00",
+        "difference": null,
+        "expected": "107.05",
+        "opening": "100.00",
+        "sales_cash_count": 1,
+        "sales_cash_total": "7.05"
+      }
+    },
+    "sale_create": {
+      "cash_attached": true,
+      "duplicate": false,
+      "sale": {
+        "amount_paid": "7.05",
+        "cash_received": "10.00",
+        "change": "2.95",
+        "client_reference": "5f0c2a8e-1b7d-4c3e-9a6f-2d8b7e4c1a90",
+        "created_by": 1,
+        "created_by_username": "owner",
+        "id": 1,
+        "is_cancelled": false,
+        "items": [
+          {
+            "id": 1,
+            "line_total": "7.05",
+            "product": 1,
+            "product_name": "Tea",
+            "quantity": 3,
+            "sale": 1,
+            "unit_price": "2.35",
+            "variant": 1,
+            "variant_name": "Standard"
+          }
+        ],
+        "method": "cash",
+        "notes": "",
+        "occurred_at": "2026-11-29T09:30:00.123456Z",
+        "order_number": 1,
+        "payments": [
+          {
+            "amount": "7.05",
+            "cash_attached": true,
+            "id": 1,
+            "method": "cash",
+            "occurred_at": "2026-11-29T09:30:00.123456Z",
+            "recorded_by": 1,
+            "sale": 1
+          }
+        ],
+        "remaining": "0.00",
+        "status": "paid",
+        "total": "7.05"
+      }
+    }
+  }
+}

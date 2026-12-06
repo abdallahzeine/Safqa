@@ -26,13 +26,14 @@ desktop = ["dep:tauri", "dep:tauri-build", "dep:tauri-plugin-single-instance", "
 maintenance-cli = ["windows-sys/Win32_System_Console"]
 
 [build-dependencies]
-tauri-build = { version = "2", optional = true }
+tauri-build = { version = "2", optional = true , features = [] }
 
 [dependencies]
 argon2 = { version = "=0.6.0", default-features = false, features = ["alloc", "getrandom", "password-hash"] }
 base64 = { version = "=0.23.1", default-features = false }
 chrono = { version = "0.4", features = ["serde"] }
 chrono-tz = "0.10"
+cosmic-text = { version = "=0.19.0", default-features = false, features = ["std", "swash"] }
 pbkdf2 = { version = "=0.12.2", default-features = false, features = ["hmac"] }
 rusqlite = { version = "0.43", default-features = false, features = ["bundled", "backup"] }
 rust_decimal = { version = "1.43", default-features = false, features = ["std"] }
@@ -41,9 +42,16 @@ serde_json = { version = "1", features = ["raw_value"] }
 sha2 = "0.10"
 subtle = { version = "=2.6.1", default-features = false }
 uuid = { version = "1", features = ["v4", "serde"] }
-tauri = { version = "2", optional = true }
+tauri = { version = "2", optional = true , features = [] }
 tauri-plugin-single-instance = { version = "2", optional = true }
 tauri-plugin-dialog = { version = "2", optional = true }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Graphics_Printing", "Win32_Storage_FileSystem", "Win32_Storage_Xps"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+# Argon2 password hashing is far too slow unoptimised, so optimise dependencies in tests.
+[profile.test.package."*"]
+opt-level = 2

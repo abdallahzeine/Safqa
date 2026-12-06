@@ -6,7 +6,6 @@ import { useEffect, useId, useRef } from 'react';
 import type { ButtonHTMLAttributes, ReactNode } from 'react';
 import { Minus, Plus } from 'lucide-react';
 import { useLanguage } from '../i18n/useLanguage';
-import type { Period, Preset } from '../utils/period';
 import { badgeClass } from '../utils/status';
 
 export function LoadingBlock({ rows = 5 }: { rows?: number }) {
@@ -130,44 +129,6 @@ export function Choice<T extends string>({
   );
 }
 
-/** Period presets + custom date range, shared by History, Payments and Reports. */
-export function PeriodFilter({
-  value,
-  onChange,
-  notice,
-}: {
-  value: Period;
-  onChange: (next: Period) => void;
-  notice?: string;
-}) {
-  const { t } = useLanguage();
-  const presets: { id: Preset; label: string }[] = [
-    { id: 'today', label: t.presets.today },
-    { id: 'this_week', label: t.presets.thisWeek },
-    { id: 'this_month', label: t.presets.thisMonth },
-    { id: 'allTime', label: t.presets.allTime },
-    { id: 'custom', label: t.presets.custom },
-  ];
-  return (
-    <div className="flex flex-wrap items-end gap-4">
-      <Field label={t.reports.period}>
-        <Choice value={value.preset} options={presets} onChange={(preset) => onChange({ ...value, preset })} className="flex-wrap" />
-      </Field>
-      {value.preset === 'custom' && (
-        <>
-          <Field label={t.forms.fromDate}>
-            <input type="date" className="input input-sm" value={value.from} onChange={(e) => onChange({ ...value, from: e.target.value })} />
-          </Field>
-          <Field label={t.forms.toDate}>
-            <input type="date" className="input input-sm" value={value.to} onChange={(e) => onChange({ ...value, to: e.target.value })} />
-          </Field>
-          {notice && !value.from && !value.to && <p className="w-full text-xs opacity-60">{notice}</p>}
-        </>
-      )}
-    </div>
-  );
-}
-
 /** Mounted = open. Render it conditionally; Esc, backdrop click and close() all call onClose. */
 export function Modal({
   title,
@@ -195,7 +156,7 @@ export function Modal({
         {children}
         {actions && <div className="modal-action">{actions}</div>}
       </div>
-      <form method="dialog" className="modal-backdrop">
+      <form method="dialog" noValidate className="modal-backdrop">
         <button>{t.common.close}</button>
       </form>
     </dialog>
@@ -297,38 +258,35 @@ export function QtyStepper({
   label,
   value,
   onStep,
-  small = false,
   children,
 }: {
   label: string;
   value: number;
   onStep: (delta: 1 | -1) => void;
-  small?: boolean;
   children?: ReactNode;
 }) {
   const { t } = useLanguage();
-  const btn = `btn btn-square join-item ${small ? 'btn-xs' : 'btn-sm'}`;
-  const icon = small ? 'size-3' : 'size-4';
+  const btn = 'btn btn-square size-[44px] shrink-0';
   const step = (delta: 1 | -1) => (e: React.MouseEvent) => {
     e.stopPropagation();
     onStep(delta);
   };
   return (
-    <div className="join">
+    <div className="flex flex-wrap items-center gap-1.5">
       <button type="button" className={btn} aria-label={`${t.common.delete} ${label}`} disabled={value === 0} onClick={step(-1)}>
-        <Minus aria-hidden="true" className={icon} />
+        <Minus aria-hidden="true" className="size-4" />
       </button>
       {children ?? (
         <span
           aria-live="polite"
           aria-label={`${t.forms.quantity} ${label}`}
-          className={`input join-item w-10 justify-center px-0 font-bold select-none ${small ? 'input-xs' : 'input-sm'}`}
+          className="input h-[44px] w-auto min-w-8 justify-center px-1 font-bold select-none"
         >
           {value}
         </span>
       )}
       <button type="button" className={btn} aria-label={`${t.common.add} ${label}`} onClick={step(1)}>
-        <Plus aria-hidden="true" className={icon} />
+        <Plus aria-hidden="true" className="size-4" />
       </button>
     </div>
   );

@@ -6,12 +6,20 @@ pub struct Migration {
 }
 
 // Applied migrations are immutable. Append a new file and entry for future changes.
-pub const MIGRATIONS: &[Migration] = &[Migration {
-    version: 1,
-    name: "0001_initial.sql",
-    sha256: "50dde074014b45c00c224d69e15dd6c89aa14ff6901aa3c5967a13db419c71f1",
-    sql: include_str!("../migrations/0001_initial.sql"),
-}];
+pub const MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 1,
+        name: "0001_initial.sql",
+        sha256: "50dde074014b45c00c224d69e15dd6c89aa14ff6901aa3c5967a13db419c71f1",
+        sql: include_str!("../migrations/0001_initial.sql"),
+    },
+    Migration {
+        version: 2,
+        name: "0002_cash_received.sql",
+        sha256: "a92ddedb4fc6f4c107622baf07746dcabd644ae56247ca05153fab413ee0f45c",
+        sql: include_str!("../migrations/0002_cash_received.sql"),
+    },
+];
 
-pub const SCHEMA_VERSION: u32 = 1;
+pub const SCHEMA_VERSION: u32 = 2;
 pub const APPLICATION_ID: i64 = 0x53465141;

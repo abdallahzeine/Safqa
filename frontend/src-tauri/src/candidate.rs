@@ -11,6 +11,7 @@ use crate::{
 };
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use std::{
+    collections::BTreeMap,
     fs::{self, File, OpenOptions},
     io::{self, Read},
     path::{Component, Path, PathBuf},
@@ -42,6 +43,7 @@ pub struct PreparedCandidate {
 pub struct LegacyImportSelection {
     binding: Uuid,
     root: PathBuf,
+    pub(crate) language: crate::dto::Language,
 }
 
 /// Rust-owned restore dialog attempt, consumed under Store after the picker.
@@ -51,6 +53,7 @@ pub struct RestoreSelection {
     binding: Uuid,
     root: PathBuf,
     scope: Scope,
+    pub(crate) language: crate::dto::Language,
 }
 
 enum Payload {
@@ -119,7 +122,7 @@ fn scope(store: &Store, session_id: Option<&str>) -> Result<Scope> {
                 first_run(store)?;
                 Ok(Scope::FirstRun)
             } else if store.database.is_none()
-                && store.session.is_none()
+                && store.session.get().is_none()
                 && store.dataset_epoch.is_none()
             {
                 Ok(Scope::Recovery)
@@ -209,7 +212,7 @@ fn first_run(store: &Store) -> Result<()> {
             "Shop setup has already completed.",
         ));
     }
-    if store.session.is_some()
+    if store.session.get().is_some()
         || store.dataset_epoch.is_some()
         || db::replacement_pending(&store.paths)?
     {
@@ -409,11 +412,15 @@ pub fn prepare_legacy_import(store: &mut Store, frozen_snapshot: &Path) -> Resul
 /// No directory creation, retirement, storage writes or password work.
 /// Caller holds Store for this call, then releases it for the native picker.
 #[cfg(windows)]
-pub fn begin_legacy_import_selection(store: &Store) -> Result<LegacyImportSelection> {
+pub fn begin_legacy_import_selection(
+    store: &Store,
+    screen_language: Option<crate::dto::Language>,
+) -> Result<LegacyImportSelection> {
     first_run(store)?;
     Ok(LegacyImportSelection {
         binding: store.candidate_binding,
         root: store.paths.root.clone(),
+        language: crate::settings::dialog_language(store, screen_language),
     })
 }
 
@@ -519,6 +526,7 @@ fn build_legacy_import(
         source_filename,
         schema_version: candidate.identity.schema_version,
         backup_created_at: None,
+        shop_name: None,
         counts: imported
             .counts
             .into_iter()
@@ -566,13 +574,44 @@ fn restore_paths(paths: &db::Paths) -> Result<()> {
 pub fn begin_restore_selection(
     store: &Store,
     session_id: Option<&str>,
+    screen_language: Option<crate::dto::Language>,
 ) -> Result<RestoreSelection> {
     let scope = scope(store, session_id)?;
     Ok(RestoreSelection {
         binding: store.candidate_binding,
         root: store.paths.root.clone(),
         scope,
+        language: crate::settings::dialog_language(store, screen_language),
     })
+}
+
+#[cfg(windows)]
+pub(crate) fn list_daily_copies(
+    store: &Store,
+    session_id: Option<&str>,
+) -> Result<Vec<crate::dto::DailyCopy>> {
+    scope(store, session_id)?;
+    let mut names = std::collections::HashSet::new();
+    Ok(crate::restore::daily_copy_sources(&store.paths, None)?
+        .into_iter()
+        .map(|source| source.copy)
+        .filter(|copy| names.insert(copy.name.clone()))
+        .take(14)
+        .collect())
+}
+
+#[cfg(windows)]
+pub(crate) fn prepare_daily_restore(
+    store: &mut Store,
+    session_id: Option<&str>,
+    name: &str,
+) -> Result<Candidate> {
+    scope(store, session_id)?;
+    let source = crate::restore::daily_copy_sources(&store.paths, Some(name))?
+        .into_iter()
+        .next()
+        .ok_or_else(|| ApiError::new("not_found", "The daily copy is unavailable."))?;
+    prepare_restore_candidate(store, &source.path, session_id)
 }
 
 /// Reacquire Store and revalidate even cancellation before touching candidate state.
@@ -600,6 +639,48 @@ pub fn complete_restore_selection(
     // The accepted service checks exact Paths before retirement and preserves
     // selected candidate evidence. Keep its single preparation algorithm.
     prepare_restore_candidate(store, &selected, session_id.as_deref()).map(Some)
+}
+
+/// What the owner checks before replacing the shop: the backup's shop name and four
+/// counts, read from the closed, read-only backup image.
+/// - products: every product.
+/// - sales: sales that are not cancelled.
+/// - open_debts: debts still owing money and not cancelled (same rule as the Debts page).
+/// - users: every user.
+#[cfg(windows)]
+fn restore_preview(connection: &Connection) -> Result<(Option<String>, BTreeMap<String, u64>)> {
+    let shop_name = connection
+        .query_row("SELECT value FROM settings WHERE key='shop_name'", [], |r| {
+            r.get::<_, String>(0)
+        })
+        .optional()?;
+    let counts = connection.query_row(
+        "SELECT (SELECT count(*) FROM products),
+                (SELECT count(*) FROM sales WHERE is_cancelled=0),
+                (SELECT count(*) FROM debts d WHERE status='open' AND remaining_balance_cents>0
+                   AND NOT EXISTS(SELECT 1 FROM sales s WHERE s.id=d.sale_id AND s.is_cancelled=1)),
+                (SELECT count(*) FROM users)",
+        [],
+        |r| {
+            Ok([
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, i64>(3)?,
+            ])
+        },
+    )?;
+    let mut named = BTreeMap::new();
+    for (key, count) in ["products", "sales", "open_debts", "users"]
+        .into_iter()
+        .zip(counts)
+    {
+        named.insert(
+            key.to_owned(),
+            u64::try_from(count).map_err(|_| ApiError::internal())?,
+        );
+    }
+    Ok((shop_name, named))
 }
 
 /// Rust-held selection only. Eligibility precedes all filesystem creation/cleanup.
@@ -637,12 +718,16 @@ pub fn prepare_restore_candidate(
         sha256: prepared.sha256().to_owned(),
     };
     // PreparedRestore returned no guards: obtain fresh pins and validate final bytes.
+    // The same read-only connection also reads the preview shown before the owner confirms.
     let (_guard, connection) = readonly(&candidate).map_err(|_| expired())?;
+    let (shop_name, counts) = restore_preview(&connection)?;
     connection.close().map_err(|_| expired())?;
     image_unchanged(&candidate).map_err(|_| expired())?;
     if scope(store, session_id)? != expected {
         return Err(expired());
     }
+    // Only the owner-login gate depends on where the restore is prepared; the date,
+    // shop name and counts are shown in all three places.
     let public = !matches!(expected, Scope::Ready { .. });
     let response = Candidate {
         candidate_id: id.to_string(),
@@ -654,12 +739,9 @@ pub fn prepare_restore_candidate(
             .unwrap_or("backup.sqlite3")
             .to_owned(),
         schema_version: candidate.identity.schema_version,
-        backup_created_at: if public {
-            None
-        } else {
-            prepared.backup_created_at().copied()
-        },
-        counts: Default::default(),
+        backup_created_at: prepared.backup_created_at().copied(),
+        shop_name,
+        counts,
         anomalies: Vec::new(),
         report_path: String::new(),
         requires_owner_login: public,
@@ -766,7 +848,7 @@ fn healthy_connection(database: &db::Database, paths: &db::Paths) -> Result<()> 
 #[cfg(windows)]
 fn restore_recovery(store: &mut Store, error: &ApiError) {
     store.database = None;
-    store.session = None;
+    store.session.set(None);
     store.dataset_epoch = None;
     store.mode = Mode::Recovery(db::OpenFailure {
         reason: match error.code {
@@ -829,7 +911,7 @@ pub fn apply_restore(
     let original = store.database.take();
     store.discarded_candidate = None;
     store.candidate_binding = Uuid::new_v4();
-    store.session = None;
+    store.session.set(None);
     store.dataset_epoch = None;
     store.mode = Mode::Maintenance;
     let image = PreparedImage {
@@ -867,7 +949,7 @@ pub fn apply_restore(
                     if let Some(database) = failure.database {
                         if database.identity == old_identity
                             && healthy_connection(&database, &store.paths).is_ok()
-                            && matches!(db::replacement_pending(&store.paths), Ok(false))
+                            && matches!(maintenance::unfinished_operation(&store.paths), Ok(false))
                         {
                             store.install_fresh(database);
                         } else {
@@ -1149,7 +1231,7 @@ pub fn apply_legacy_import(
             // Publication may have happened. Preserve all files and let startup
             // reconciliation decide; never restore a replayable handle or retry here.
             store.database = None;
-            store.session = None;
+            store.session.set(None);
             store.dataset_epoch = None;
             store.mode = Mode::Recovery(db::OpenFailure {
                 reason: match error.code {

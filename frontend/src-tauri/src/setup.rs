@@ -326,8 +326,15 @@ fn settings<'a>(input: &'a Input<'_>) -> [(&'static str, &'a str); 7] {
         ("currency", &input.currency),
         ("shop_name", input.shop_name),
         ("receipt_header", input.shop_name),
-        ("receipt_footer", "شكراً لكم"),
-        ("paper_width", "32"),
+        (
+            "receipt_footer",
+            if input.language == "en" {
+                "Thank you"
+            } else {
+                "شكراً لكم"
+            },
+        ),
+        ("paper_width", "80"),
         ("auto_print", "0"),
     ]
 }
@@ -517,7 +524,7 @@ fn build_validated(storage: &mut Storage, clean: &Input<'_>, hash: &str) -> Resu
 }
 
 fn empty_store(store: &Store) -> Result<()> {
-    if store.database.is_some() || store.session.is_some() || store.dataset_epoch.is_some() {
+    if store.database.is_some() || store.session.get().is_some() || store.dataset_epoch.is_some() {
         return Err(unsafe_storage());
     }
     if store.candidate.is_some() {
@@ -554,7 +561,7 @@ fn activation_boundary(store: &Store, binding: Uuid, storage: &Storage) -> Resul
 
 fn failed_setup(store: &mut Store, error: &ApiError) {
     store.database = None;
-    store.session = None;
+    store.session.set(None);
     store.dataset_epoch = None;
     store.candidate = None;
     store.discarded_candidate = None;

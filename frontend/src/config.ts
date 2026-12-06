@@ -102,6 +102,21 @@ export function loadUiPreferences(): UiPreferences {
   }
 }
 
+/** The language this PC's user picked, or null if they never picked one. (The default does not count.) */
+export function loadLocalLanguage(): UiLanguage | null {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    const parsed: unknown = raw ? JSON.parse(raw) : null;
+    if (typeof parsed === 'object' && parsed !== null) {
+      const { language } = parsed as Record<string, unknown>;
+      if (isLanguage(language)) return language;
+    }
+  } catch {
+    /* storage unavailable or unreadable: no saved choice */
+  }
+  return readLegacyLanguage();
+}
+
 export function saveUiPreferences(prefs: UiPreferences): void {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(prefs));

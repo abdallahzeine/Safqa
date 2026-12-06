@@ -6,6 +6,17 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct UtcMicros(i64);
 
+thread_local! {
+    static TEST_NOW: std::cell::Cell<Option<i64>> = const { std::cell::Cell::new(None) };
+}
+
+/// The clock seam for tests: `UtcMicros::now()` on this thread returns `at` until it is
+/// set again; `None` gives the real clock back. The app never calls this.
+#[doc(hidden)]
+pub fn set_test_now(at: Option<UtcMicros>) {
+    TEST_NOW.set(at.map(UtcMicros::value));
+}
+
 impl UtcMicros {
     pub fn new(value: i64) -> Result<Self> {
         let date = DateTime::<Utc>::from_timestamp_micros(value).ok_or_else(invalid)?;
@@ -16,7 +27,11 @@ impl UtcMicros {
         Ok(Self(value))
     }
     pub fn now() -> Self {
-        Self(Utc::now().timestamp_micros())
+        Self(
+            TEST_NOW
+                .get()
+                .unwrap_or_else(|| Utc::now().timestamp_micros()),
+        )
     }
     pub fn value(self) -> i64 {
         self.0

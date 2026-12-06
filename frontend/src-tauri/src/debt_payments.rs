@@ -14,7 +14,10 @@ use crate::{
     error::{ApiError, Result},
     money::Money,
     operations::{self, DEBT_PAYMENT_CREATE},
-    register::{RegisterBackupWarning, daily_backup_warning, validate_reference},
+    register::{
+        ReasonKind, RegisterBackupWarning, daily_backup_warning, ensure_drawer_capacity,
+        shop_language, system_reason, validate_reference,
+    },
     sales::{SALE_HEADERS, SaleProjector},
     state::{Gate, Store},
     time::UtcMicros,
@@ -77,18 +80,23 @@ pub fn debt_payment_create(
     Ok(result)
 }
 
+/// The request text `operations` compares when a reference is seen again.
+pub(crate) fn canonical_request(input: &DebtPaymentCreate, actor: Id) -> Result<String> {
+    serde_json::to_string(&PaymentRequest {
+        actor_id: actor,
+        debt: input.debt,
+        amount: input.amount,
+        method: input.method,
+    })
+    .map_err(|_| ApiError::internal())
+}
+
 fn check_retry(
     transaction: &Transaction<'_>,
     actor: &PosUser,
     input: &DebtPaymentCreate,
 ) -> Result<(String, Option<DebtPaymentCreated>)> {
-    let canonical = serde_json::to_string(&PaymentRequest {
-        actor_id: actor.id,
-        debt: input.debt,
-        amount: input.amount,
-        method: input.method,
-    })
-    .map_err(|_| ApiError::internal())?;
+    let canonical = canonical_request(input, actor.id)?;
     let replay = operations::retry(
         transaction,
         actor,
@@ -218,6 +226,9 @@ fn collect(
         Method::Card => "card",
         Method::Other => "other",
     };
+    if let Some(session) = collection.session {
+        ensure_drawer_capacity(transaction, session.value(), amount, "amount")?;
+    }
     let payment_id: i64 = transaction.query_row(
         "INSERT INTO debt_payments(debt_id, amount_cents, method, occurred_at, recorded_by, client_reference)
          VALUES(?1, ?2, ?3, ?4, ?5, ?6) RETURNING id",
@@ -265,7 +276,12 @@ fn collect(
         }
     }
     if let Some(session) = collection.session {
-        let reason = format!("Debt payment {}", collection.customer_name);
+        let language = shop_language(transaction)?;
+        let reason = system_reason(
+            ReasonKind::DebtCollection,
+            &language,
+            &collection.customer_name,
+        );
         if transaction.execute(
             "INSERT INTO register_movements(session_id, kind, amount_cents, reason, debt_payment_id,
                  method, created_by, occurred_at)

@@ -21,6 +21,12 @@ const OUTPUT_BYTES: usize = 32;
 const MIN_CHARACTERS: usize = 8;
 const MAX_NEW_PASSWORD_BYTES: usize = 1024;
 const MIN_CURRENT_SALT_BYTES: usize = 16;
+// Most work a stored hash may ask for. Anything above is treated as unusable.
+const MAX_MEMORY_KIB: u32 = 262_144;
+const MAX_TIME_COST: u32 = 10;
+const MAX_PARALLELISM: u32 = 8;
+// The legacy shop data uses 1_500_000.
+const MAX_PBKDF2_ITERATIONS: u32 = 2_000_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HashKind {
@@ -82,7 +88,8 @@ fn encode_password(password: &str) -> Result<String> {
 
 /// Verify borrowed credentials without enforcing new-password length policy.
 ///
-/// Encoded Argon2 parameters and legacy PBKDF2 iterations/salt are honored.
+/// Encoded Argon2 parameters and legacy PBKDF2 iterations/salt are honored up to
+/// the ceilings above; a costlier hash fails without running either KDF.
 /// All verification failures are non-authentication, with no raw crate errors.
 pub fn verify_password(password: &str, encoded: &str) -> Verification {
     let Some(parsed) = parse_hash(encoded) else {
@@ -172,6 +179,12 @@ fn parse_hash(encoded: &str) -> Option<ParsedHash<'_>> {
         let salt = hash.salt.as_ref()?;
         let output = hash.hash.as_ref()?;
         let params = Params::try_from(&hash).ok()?;
+        if params.m_cost() > MAX_MEMORY_KIB
+            || params.t_cost() > MAX_TIME_COST
+            || params.p_cost() > MAX_PARALLELISM
+        {
+            return None;
+        }
         let needs_rehash = algorithm != Algorithm::Argon2id
             || version != Version::V0x13
             || params.m_cost() != MEMORY_KIB
@@ -193,7 +206,7 @@ fn parse_hash(encoded: &str) -> Option<ParsedHash<'_>> {
         return None;
     }
     let iterations: u32 = iterations.parse().ok()?;
-    if iterations == 0 {
+    if iterations == 0 || iterations > MAX_PBKDF2_ITERATIONS {
         return None;
     }
     let salt = fields.next()?;

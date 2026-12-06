@@ -10,7 +10,7 @@ use crate::{
         RegisterOpened, RegisterSession,
     },
     error::Result,
-    register::{self, RegisterBackupWarning, RegisterReceiptNotice},
+    register::{self, RegisterBackupWarning},
     state::Store,
 };
 
@@ -59,10 +59,7 @@ pub fn cash_movement_create(
     register::cash_movement_create(store, &request.session_id, &request.input, backup_warning)
 }
 
-pub fn register_receipt(
-    store: &Store,
-    body: Value,
-) -> Result<(Receipt, Option<RegisterReceiptNotice>)> {
+pub fn register_receipt(store: &Store, body: Value) -> Result<Receipt> {
     let request = dto::decode::<AuthEnvelope<ById>>(body)?.request;
     register::receipt(store, &request.session_id, request.input.id)
 }

@@ -1,7 +1,7 @@
 import tailwindcss from '@tailwindcss/vite'
 import react, { reactCompilerPreset } from '@vitejs/plugin-react'
 import babel from '@rolldown/plugin-babel'
-import { defineConfig } from 'vite'
+import { defineConfig } from 'vitest/config'
 
 // https://vite.dev/config/
 export default defineConfig({
@@ -15,8 +15,8 @@ export default defineConfig({
   server: {
     port: 5173,
     strictPort: true,
-    proxy: {
-      '/api': 'http://127.0.0.1:8000',
-    },
+    // Rust's build folder changes all the time; watching it crashes the dev server.
+    watch: { ignored: ['**/src-tauri/**'] },
   },
+  test: {},
 })

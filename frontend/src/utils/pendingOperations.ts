@@ -52,6 +52,8 @@ function freezeOperation(operation: ParsedOperation): PendingOperation {
 export function pendingOperationLookupInput(operation: PendingOperation) {
   return Object.freeze({
     client_reference: operation.input.client_reference,
+    command: operation.command,
+    request: operation.input,
   } satisfies CommandInput<'operation_lookup'>)
 }
 

@@ -27,6 +27,30 @@ struct ManualDebtRequest<'a> {
     notes: &'a str,
 }
 
+impl<'a> ManualDebtRequest<'a> {
+    fn normalize(input: &'a DebtCreate, actor_id: Id) -> Result<Self> {
+        validate_reference(&input.client_reference)?;
+        let customer_name = validate_customer_name(&input.customer_name)?;
+        let notes = validate_notes(&input.notes)?;
+        let original_amount = validate_original_amount(input.original_amount)?;
+        Ok(Self {
+            actor_id,
+            customer_name,
+            original_amount,
+            notes,
+        })
+    }
+
+    fn canonical_json(&self) -> Result<String> {
+        serde_json::to_string(self).map_err(|_| ApiError::internal())
+    }
+}
+
+/// The request text `operations` compares when a reference is seen again.
+pub(crate) fn canonical_request(input: &DebtCreate, actor: Id) -> Result<String> {
+    ManualDebtRequest::normalize(input, actor)?.canonical_json()
+}
+
 pub fn debt_create(
     store: &Store,
     session_id: &str,
@@ -37,19 +61,16 @@ pub fn debt_create(
     let (preflight, actor) = store.authorized_transaction_with_actor(
         session_id,
         TransactionBehavior::Deferred,
-        Gate::Staff,
+        Gate::Admin,
     )?;
     let reference = input.client_reference.as_str();
-    validate_reference(reference)?;
-    let customer_name = validate_customer_name(&input.customer_name)?;
-    let notes = validate_notes(&input.notes)?;
-    let original_amount = validate_original_amount(input.original_amount)?;
-    let mut request = ManualDebtRequest {
-        actor_id: actor.id,
+    let mut request = ManualDebtRequest::normalize(input, actor.id)?;
+    let ManualDebtRequest {
         customer_name,
         original_amount,
         notes,
-    };
+        ..
+    } = request;
     let (_, replay) = check_retry(&preflight, &actor, reference, &request)?;
     preflight.commit()?;
     if let Some(replay) = replay {
@@ -60,7 +81,7 @@ pub fn debt_create(
     let (transaction, actor) = store.authorized_transaction_with_actor(
         session_id,
         TransactionBehavior::Immediate,
-        Gate::Staff,
+        Gate::Admin,
     )?;
     request.actor_id = actor.id;
     let (canonical, replay) = check_retry(&transaction, &actor, reference, &request)?;
@@ -401,7 +422,7 @@ fn check_retry(
     reference: &str,
     request: &ManualDebtRequest<'_>,
 ) -> Result<(String, Option<DebtCreated>)> {
-    let canonical = serde_json::to_string(request).map_err(|_| ApiError::internal())?;
+    let canonical = request.canonical_json()?;
     let replay = match operations::retry(transaction, actor, DEBT_CREATE, reference, &canonical)? {
         None => None,
         Some(OperationResult::Debt(mut saved))

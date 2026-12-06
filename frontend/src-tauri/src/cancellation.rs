@@ -5,10 +5,12 @@ use rusqlite::{Transaction, TransactionBehavior, params};
 use serde_json::{Value, json};
 
 use crate::{
-    dto::{ById, Id, Method, Sale, SaleCancelled},
+    dto::{ById, Id, Sale, SaleCancelled},
     error::{ApiError, Result},
     money::Money,
-    register::{RegisterBackupWarning, daily_backup_warning},
+    register::{
+        ReasonKind, RegisterBackupWarning, daily_backup_warning, shop_language, system_reason,
+    },
     sales::{SALE_HEADERS, SaleProjector},
     state::{Gate, Store},
     time::UtcMicros,
@@ -70,10 +72,12 @@ fn prepare(transaction: &Transaction<'_>, id: Id) -> Result<Cancellation> {
         });
     }
 
+    // Only cash that went into a drawer comes out of one. Cash taken with no drawer open is
+    // given back with no movement.
     let cash = sale
         .payments
         .iter()
-        .filter(|payment| payment.method == Method::Cash)
+        .filter(|payment| payment.cash_attached == Some(true))
         .try_fold(Money::ZERO, |sum, payment| sum.checked_add(payment.amount))
         .map_err(|_| storage_error())?;
     let refund = if cash == Money::ZERO {
@@ -148,22 +152,24 @@ fn write_cancellation(
         )?;
     }
 
-    if let Some((session, cash)) = cancellation.refund
-        && transaction.execute(
+    if let Some((session, cash)) = cancellation.refund {
+        let language = shop_language(transaction)?;
+        if transaction.execute(
             "INSERT INTO register_movements(session_id, kind, amount_cents, reason, sale_id,
                                             method, created_by, occurred_at)
              VALUES(?1, 'cash_out', ?2, ?3, ?4, 'cash', ?5, ?6)",
             params![
                 session.value(),
                 cash.cents(),
-                format!("Cancel sale #{order_number}"),
+                system_reason(ReasonKind::CancelRefund, &language, order_number),
                 sale_id,
                 actor,
                 now
             ],
         )? != 1
-    {
-        return Err(storage_error());
+        {
+            return Err(storage_error());
+        }
     }
     Ok(())
 }

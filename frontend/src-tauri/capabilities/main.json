@@ -1,9 +1,9 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main",
-  "description": "Only local main-window POS commands; native dialogs are Rust-owned.",
+  "description": "Local main-window POS commands and event listeners. Native dialogs are Rust-owned.",
   "local": true,
   "windows": ["main"],
   "platforms": ["windows"],
-  "permissions": ["pos-commands"]
+  "permissions": ["pos-commands", "core:event:allow-listen", "core:event:allow-unlisten"]
 }

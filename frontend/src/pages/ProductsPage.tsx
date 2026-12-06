@@ -1,76 +1,108 @@
 import { useCallback, useMemo, useState } from 'react';
 import { X } from 'lucide-react';
-import { api, apiErrorMessage, type Product } from '../api/client';
+import { api, apiErrorCode, errorMessage, type Product } from '../api/client';
+import { DesktopInvokeError } from '../api/desktopInvoke';
 import { useAuth } from '../auth/AuthContext';
-import { useToast } from '../components/Toast';
+import { Banner } from '../components/Banner';
+import { useBanner } from '../components/useBanner';
+import { useEmptyText } from '../components/useEmptyText';
 import { Async, Badge, Button, Field, Modal, TableBox } from '../components/ui';
 import { useDebounced, useLoad } from '../hooks';
 import { useLanguage } from '../i18n/useLanguage';
 import type { Language } from '../i18n/types';
-import { formatDate, formatMoney } from '../utils/format';
-import { isPositiveAmount } from '../utils/saleMath';
+import { formatDay, localOffsetMinutes } from '../utils/dates';
+import { formatCents, formatMoney } from '../utils/format';
+import { wireToCents } from '../utils/money';
+import {
+  buildProductSave,
+  formFromProduct,
+  mergeProtected,
+  type ProductForm,
+  type ProductFormErrorKey,
+  type ProductFormErrors,
+  type VariantForm,
+} from '../utils/productForm';
 
 type OrderingKey = 'name' | 'price' | 'created_at';
-type StatusFilter = 'active' | 'all' | 'inactive';
+type Ordering = OrderingKey | `-${OrderingKey}`;
 
-interface VariantRow {
-  id?: number;
-  name: string;
-  price: string;
-  is_active: boolean;
+// Unicode isolates (FSI, PDI): keep a name in its own direction inside a sentence of the other language.
+const NAME_START = String.fromCharCode(0x2068);
+const NAME_END = String.fromCharCode(0x2069);
+// The longest product name Rust accepts.
+const MAX_NAME_LENGTH = 80;
+
+const NO_ERRORS: ProductFormErrors = {};
+
+const newRow = (): VariantForm => ({ id: null, name: '', price: '', is_active: true });
+const emptyForm = (): ProductForm => ({ id: null, name: '', category: '', is_active: true, variants: [newRow()] });
+
+/** The sold sizes Rust refused to drop, from a `protected_history` reply. Empty for any other error. */
+function protectedVariantIds(err: unknown): number[] {
+  if (!(err instanceof DesktopInvokeError)) return [];
+  const { failure } = err;
+  if (failure.kind !== 'backend' || failure.error.code !== 'protected_history') return [];
+  return failure.error.details?.variant_ids ?? [];
 }
 
-interface FormState {
-  name: string;
-  category: string;
-  is_active: boolean;
-  variants: VariantRow[];
+/** The message for a name Rust refused (`duplicate_name`, `name_too_long`). Null for any other error. */
+function nameRefusal(err: unknown, texts: { duplicate_name: string; name_too_long: string }): string | null {
+  if (!(err instanceof DesktopInvokeError)) return null;
+  const { failure } = err;
+  if (failure.kind !== 'backend') return null;
+  const { error } = failure;
+  if (error.code === 'duplicate_name') {
+    return texts.duplicate_name.replace('{name}', () => `${NAME_START}${error.details.name}${NAME_END}`);
+  }
+  if (error.code === 'name_too_long') return texts.name_too_long;
+  return null;
 }
-
-const EMPTY_ROW: VariantRow = { name: '', price: '', is_active: true };
-const EMPTY_FORM: FormState = { name: '', category: '', is_active: true, variants: [EMPTY_ROW] };
 
 function variantPriceText(product: Product, lang: Language, currency: string): string {
-  const list = (product.variants ?? [])
+  const prices = product.variants
     .filter((v) => v.is_active)
-    .sort((a, b) => Number.parseFloat(a.price) - Number.parseFloat(b.price));
-  if (list.length === 0) return formatMoney(product.price, lang, currency);
-  const low = list[0].price;
-  const high = list[list.length - 1].price;
-  if (Number.parseFloat(low) === Number.parseFloat(high)) return formatMoney(low, lang, currency);
-  return `${formatMoney(low, lang, currency)} – ${formatMoney(high, lang, currency)}`;
+    .map((v) => wireToCents(v.price))
+    .sort((a, b) => a - b);
+  if (prices.length === 0) return formatMoney(product.price, lang, currency);
+  const low = prices[0];
+  const high = prices[prices.length - 1];
+  if (low === high) return formatCents(low, lang, currency);
+  return `${formatCents(low, lang, currency)} – ${formatCents(high, lang, currency)}`;
 }
 
 function variantNamesText(product: Product): string {
-  return (product.variants ?? [])
+  return product.variants
     .filter((v) => v.is_active)
     .map((v) => v.name)
     .join(' · ');
 }
 
-function toForm(product: Product): FormState {
-  const variants = (product.variants ?? []).length
-    ? [...(product.variants ?? [])]
-        .sort((a, b) => a.sort_order - b.sort_order || a.id - b.id)
-        .map((v) => ({ id: v.id, name: v.name, price: v.price, is_active: v.is_active }))
-    : [{ name: 'Standard', price: product.price, is_active: true }];
-  return { name: product.name, category: product.category ?? '', is_active: product.is_active, variants };
-}
-
 export default function ProductsPage() {
   const { t, lang, currency } = useLanguage();
+  const offsetMinutes = localOffsetMinutes();
   const { isAdmin } = useAuth();
-  const { pushError, pushSuccess, pushWarning } = useToast();
+  const { showError, showWarning, clearError } = useBanner();
+  const emptyMessage = useEmptyText();
   const [search, setSearch] = useState('');
   const debouncedSearch = useDebounced(search.trim());
-  const [ordering, setOrdering] = useState('name');
-  const [statusFilter, setStatusFilter] = useState<StatusFilter>('active');
+  const [ordering, setOrdering] = useState<Ordering>('name');
   const [categoryFilter, setCategoryFilter] = useState('');
   // editing === undefined → form closed, null → new product.
   const [editing, setEditing] = useState<Product | null | undefined>(undefined);
-  const [form, setForm] = useState<FormState>(EMPTY_FORM);
+  const [form, setForm] = useState<ProductForm>(emptyForm);
+  // Errors appear after the first Save press, then follow the form as it is fixed.
+  const [showErrors, setShowErrors] = useState(false);
+  // What Rust said about the name (already used, too long). Shown at the name box until the name changes.
+  const [rustNameError, setRustNameError] = useState<string | null>(null);
+  // Any other message about the open product form, said inside it (a banner on the page would sit behind the dialog).
+  const [formMessage, setFormMessage] = useState<{ kind: 'error' | 'warning'; text: string } | null>(null);
+  // Sold sizes the owner has to agree to hide (null → no question open).
+  const [protectedIds, setProtectedIds] = useState<number[] | null>(null);
   const [deleting, setDeleting] = useState<Product | null>(null);
+  // A product that was sold before: the owner has to agree to hide it instead of deleting it.
   const [blocked, setBlocked] = useState<Product | null>(null);
+  // Why Rust refused to hide it, said inside that question.
+  const [blockedError, setBlockedError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   const fetchProducts = useCallback(
@@ -79,12 +111,11 @@ export default function ProductsPage() {
         search: debouncedSearch || undefined,
         ordering,
         category: categoryFilter || undefined,
-        is_active: statusFilter === 'all' ? undefined : statusFilter === 'active',
       }),
-    [debouncedSearch, ordering, categoryFilter, statusFilter],
+    [debouncedSearch, ordering, categoryFilter],
   );
   const { data: products, loading, error, reload } = useLoad<Product[]>(fetchProducts, []);
-  // Category options for the filter — one small fetch on mount (offline shop scale).
+  // Category options for the filter: one small fetch of every product (offline shop scale).
   const allProducts = useLoad<Product[]>(useCallback(() => api.allProducts({ ordering: 'name' }), []), []);
 
   const categoryOptions = useMemo(() => {
@@ -92,11 +123,26 @@ export default function ProductsPage() {
     return [...new Set(names)].sort();
   }, [allProducts.data, products]);
 
-  const hasFilter = debouncedSearch !== '' || categoryFilter !== '' || statusFilter !== 'active';
+  const hasFilter = debouncedSearch !== '' || categoryFilter !== '';
+
+  // One list: products that are on first, turned-off ones greyed at the bottom. Each group keeps the chosen order.
+  const listed = useMemo(
+    () => [...products.filter((p) => p.is_active), ...products.filter((p) => !p.is_active)],
+    [products],
+  );
+
+  const saveCheck = useMemo(() => buildProductSave(form), [form]);
+  const errors = showErrors && !saveCheck.ok ? saveCheck.errors : NO_ERRORS;
+  const errorText = (key: ProductFormErrorKey | undefined): string | null => (key === undefined ? null : t.productForm[key]);
+  const nameMessage = errors.name ? errorText(errors.name) : rustNameError;
 
   function openForm(product: Product | null) {
     setEditing(product);
-    setForm(product ? toForm(product) : EMPTY_FORM);
+    setForm(product ? formFromProduct(product) : emptyForm());
+    setShowErrors(false);
+    setRustNameError(null);
+    setFormMessage(null);
+    setProtectedIds(null);
   }
 
   function toggleOrdering(key: OrderingKey) {
@@ -115,105 +161,115 @@ export default function ProductsPage() {
     );
   }
 
-  function setVariantRow(index: number, patch: Partial<VariantRow>) {
+  function setVariantRow(index: number, patch: Partial<VariantForm>) {
     setForm((f) => ({ ...f, variants: f.variants.map((row, i) => (i === index ? { ...row, ...patch } : row)) }));
   }
 
-  /** Run a mutation, toast success, reload the list. Returns true on success. */
-  async function run(action: () => Promise<unknown>, success: string) {
+  const reloadAll = () => Promise.all([reload(), allProducts.reload()]);
+
+  /**
+   * Run a change, then reload the lists: the changed list is the confirmation. Returns true on success.
+   * A refusal goes to `onError`: the red banner on the page, unless a dialog is open and says it itself.
+   */
+  async function run(action: () => Promise<unknown>, onError: (message: string) => void = showError) {
     setBusy(true);
+    clearError();
     try {
       await action();
-      pushSuccess(success);
-      await reload();
+      await reloadAll();
       return true;
     } catch (err) {
-      pushError(apiErrorMessage(err, t.messages.saveFailed));
+      onError(errorMessage(err, t));
       return false;
     } finally {
       setBusy(false);
     }
   }
 
-  function validate(): string | null {
-    const rows = form.variants;
-    if (!form.name.trim() || rows.length === 0 || rows.some((r) => !r.name.trim())) return t.messages.fieldRequired;
-    if (rows.some((r) => !isPositiveAmount(r.price.trim()))) return t.messages.invalidPrice;
-    if (!rows.some((r) => r.is_active)) return t.messages.fieldRequired;
-    const names = rows.map((r) => r.name.trim().toLowerCase());
-    if (new Set(names).size !== names.length) return t.messages.fieldRequired;
-    return null;
-  }
-
   async function handleSubmit(event: React.FormEvent) {
     event.preventDefault();
-    const problem = validate();
-    if (problem) {
-      pushError(problem);
-      return;
+    setShowErrors(true);
+    if (!saveCheck.ok) return;
+    const { input } = saveCheck;
+
+    setBusy(true);
+    setFormMessage(null);
+    clearError();
+    try {
+      await api.productSave(input);
+      setEditing(undefined);
+      await reloadAll();
+    } catch (err) {
+      // A size that was sold before cannot be dropped. Ask; send nothing until the owner agrees.
+      const ids = protectedVariantIds(err);
+      const refusedName = nameRefusal(err, t.productForm);
+      if (ids.length > 0) setProtectedIds(ids);
+      else if (refusedName !== null) setRustNameError(refusedName);
+      else setFormMessage({ kind: 'error', text: errorMessage(err, t) });
+    } finally {
+      setBusy(false);
     }
-    const name = form.name.trim();
-    const category = form.category.trim();
-    const rows = form.variants.map((row) => ({ ...row, name: row.name.trim(), price: row.price.trim() }));
-    const price = rows.find((row) => row.is_active)?.price ?? rows[0].price;
+  }
 
-    const saveRows = async (productId: number) => {
-      for (let i = 0; i < rows.length; i += 1) {
-        const { id, ...fields } = rows[i];
-        if (id !== undefined) {
-          await api.updateVariant(id, { ...fields, sort_order: i });
-        } else {
-          const created = await api.createVariant({ product: productId, ...fields, sort_order: i });
-          rows[i].id = created.id;
-          setVariantRow(i, { id: created.id });
-        }
-      }
-    };
-
-    const ok = await run(async () => {
-      if (editing) {
-        await api.updateProduct(editing.id, { name, category, price, is_active: form.is_active });
-        await saveRows(editing.id);
-        const kept = new Set(rows.map((r) => r.id));
-        for (const v of editing.variants ?? []) if (!kept.has(v.id)) await api.deleteVariant(v.id);
-      } else {
-        const product = await api.createProduct({ name, category, price, is_active: form.is_active });
-        // Backend auto-creates a "Standard" variant — replace it with the edited rows.
-        const auto = await api.allVariants({ product: product.id });
-        // From here a failed Save retries as an edit of this product, not a second create.
-        setEditing({ ...product, variants: auto });
-        await saveRows(product.id);
-        for (const v of auto) await api.deleteVariant(v.id);
-      }
-    }, t.messages.productSaved);
-    if (ok) setEditing(undefined);
+  /** The owner agreed: hide each sold size, then show the form again with those sizes switched off. */
+  async function handleHideSizes() {
+    const ids = protectedIds;
+    const productId = form.id;
+    if (ids === null || productId === null) return;
+    setBusy(true);
+    setFormMessage(null);
+    try {
+      for (const id of ids) await api.variantDelete(id, true);
+      const reloaded = (await api.allProducts()).find((p) => p.id === productId);
+      if (reloaded === undefined) throw new DesktopInvokeError({ kind: 'backend', error: { code: 'not_found', message: 'Product was not found.' } });
+      setForm((current) => mergeProtected(current, reloaded, ids));
+      setFormMessage({ kind: 'warning', text: t.productForm.protectedDone });
+    } catch (err) {
+      setFormMessage({ kind: 'error', text: errorMessage(err, t) });
+    } finally {
+      setProtectedIds(null);
+      setBusy(false);
+      void reloadAll();
+    }
   }
 
   async function handleDelete() {
     if (!deleting) return;
     const target = deleting;
     setBusy(true);
+    clearError();
     try {
-      await api.deleteProduct(target.id);
-      pushSuccess(t.messages.changesSaved);
-      await reload();
+      const result = await api.deleteProduct(target.id);
+      // Gone from the list is the confirmation. Kept but hidden is not what was asked for, so that is said.
+      if (!result.deleted) showWarning(t.productForm.productHidden);
+      await reloadAll();
     } catch (err) {
-      const message = apiErrorMessage(err, t.messages.deleteBlocked);
-      if (/past sales|deactivate/i.test(message)) {
+      if (apiErrorCode(err) === 'protected_history') {
+        setBlockedError(null);
         setBlocked(target);
-        pushWarning(t.messages.deleteBlocked);
-      } else {
-        pushError(message);
-      }
+      } else showError(errorMessage(err, t));
     } finally {
       setDeleting(null);
       setBusy(false);
     }
   }
 
-  async function blockedAction(action: () => Promise<unknown>, success: string) {
-    if (await run(action, success)) setBlocked(null);
+  async function handleHideProduct() {
+    if (!blocked) return;
+    const target = blocked;
+    setBlockedError(null);
+    // The owner chose to hide it, and the greyed row is the confirmation.
+    const hidden = await run(() => api.deleteProduct(target.id, true), setBlockedError);
+    if (hidden) setBlocked(null);
   }
+
+  const protectedNames =
+    protectedIds === null || !editing
+      ? ''
+      : editing.variants
+          .filter((v) => protectedIds.includes(v.id))
+          .map((v) => v.name)
+          .join(' · ');
 
   return (
     <div className="flex flex-col gap-6">
@@ -234,16 +290,6 @@ export default function ProductsPage() {
             </option>
           ))}
         </select>
-        <select
-          className="select select-sm w-auto"
-          value={statusFilter}
-          onChange={(e) => setStatusFilter(e.target.value as StatusFilter)}
-          aria-label={t.tables.status}
-        >
-          <option value="active">{t.products.showActiveOnly}</option>
-          <option value="all">{t.products.showInactive}</option>
-          <option value="inactive">{t.products.inactiveOnly}</option>
-        </select>
         {isAdmin && (
           <button type="button" className="btn btn-primary ms-auto" onClick={() => openForm(null)}>
             {t.actions.addProduct}
@@ -255,8 +301,8 @@ export default function ProductsPage() {
         loading={loading}
         error={error}
         onRetry={() => void reload()}
-        empty={products.length === 0}
-        emptyText={hasFilter ? t.common.noResults : t.products.empty}
+        empty={listed.length === 0}
+        emptyText={emptyMessage('products', hasFilter)}
         rows={6}
       >
         <TableBox>
@@ -272,8 +318,9 @@ export default function ProductsPage() {
               </tr>
             </thead>
             <tbody>
-              {products.map((product) => (
-                <tr key={product.id}>
+              {listed.map((product) => (
+                // A turned-off product is greyed (its text only, so the Turn on button stays clear).
+                <tr key={product.id} className={product.is_active ? '' : 'text-base-content/50'}>
                   <td className="font-medium">
                     {product.name}
                     <span className="block text-xs opacity-60">{variantNamesText(product)}</span>
@@ -285,7 +332,7 @@ export default function ProductsPage() {
                       {product.is_active ? t.status.active : t.status.inactive}
                     </Badge>
                   </td>
-                  <td className="whitespace-nowrap text-xs opacity-70">{formatDate(product.created_at, lang)}</td>
+                  <td className="whitespace-nowrap text-xs opacity-70"><bdi dir="ltr">{formatDay(product.created_at, offsetMinutes)}</bdi></td>
                   {isAdmin && (
                     <td>
                       <div className="flex justify-end gap-2">
@@ -296,12 +343,7 @@ export default function ProductsPage() {
                           type="button"
                           className={`btn btn-ghost btn-sm ${product.is_active ? 'text-warning' : 'text-success'}`}
                           disabled={busy}
-                          onClick={() =>
-                            void run(
-                              () => api.updateProduct(product.id, { is_active: !product.is_active }),
-                              product.is_active ? t.messages.productDeactivated : t.messages.productActivated,
-                            )
-                          }
+                          onClick={() => void run(() => api.productSetActive(product.id, !product.is_active))}
                         >
                           {product.is_active ? t.actions.deactivateProduct : t.actions.activateProduct}
                         </button>
@@ -320,9 +362,24 @@ export default function ProductsPage() {
 
       {editing !== undefined && (
         <Modal title={editing ? t.actions.editProduct : t.actions.addProduct} onClose={() => setEditing(undefined)}>
-          <form onSubmit={handleSubmit} className="mt-2 flex flex-col gap-2">
-            <Field label={t.forms.name}>
-              <input type="text" className="input w-full" value={form.name} onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))} maxLength={255} required />
+          <form onSubmit={handleSubmit} className="mt-2 flex flex-col gap-2" noValidate>
+            {formMessage !== null && (
+              <Banner kind={formMessage.kind} onClose={() => setFormMessage(null)}>
+                {formMessage.text}
+              </Banner>
+            )}
+            <Field label={t.forms.name} hint={nameMessage && <span className="text-error">{nameMessage}</span>}>
+              <input
+                type="text"
+                className={`input w-full ${nameMessage ? 'input-error' : ''}`}
+                value={form.name}
+                onChange={(e) => {
+                  setRustNameError(null);
+                  setForm((f) => ({ ...f, name: e.target.value }));
+                }}
+                maxLength={MAX_NAME_LENGTH}
+                aria-invalid={nameMessage !== null}
+              />
             </Field>
             <Field label={t.forms.category}>
               <input type="text" className="input w-full" value={form.category} onChange={(e) => setForm((f) => ({ ...f, category: e.target.value }))} maxLength={100} />
@@ -331,55 +388,62 @@ export default function ProductsPage() {
               label={
                 <span className="flex w-full items-center justify-between">
                   {t.products.variants}
-                  <button type="button" className="btn btn-ghost btn-xs" onClick={() => setForm((f) => ({ ...f, variants: [...f.variants, EMPTY_ROW] }))}>
+                  <button type="button" className="btn btn-ghost btn-xs" onClick={() => setForm((f) => ({ ...f, variants: [...f.variants, newRow()] }))}>
                     + {t.products.addVariant}
                   </button>
                 </span>
               }
+              hint={errors.variants && <span className="text-error">{errorText(errors.variants)}</span>}
             >
               <ul className="list rounded-box border border-base-300 bg-base-100">
-                {form.variants.map((row, index) => (
-                  <li key={row.id ?? `new-${index}`} className="list-row items-center">
-                    <input
-                      type="text"
-                      className="input input-sm"
-                      value={row.name}
-                      onChange={(e) => setVariantRow(index, { name: e.target.value })}
-                      placeholder={t.forms.variant}
-                      maxLength={100}
-                      required
-                      aria-label={t.forms.variant}
-                    />
-                    <input
-                      type="text"
-                      inputMode="decimal"
-                      className="input input-sm w-24"
-                      value={row.price}
-                      onChange={(e) => setVariantRow(index, { price: e.target.value })}
-                      placeholder={t.forms.price}
-                      required
-                      aria-label={t.forms.price}
-                    />
-                    <input
-                      type="checkbox"
-                      className="toggle toggle-sm"
-                      checked={row.is_active}
-                      onChange={(e) => setVariantRow(index, { is_active: e.target.checked })}
-                      aria-label={t.forms.active}
-                      title={t.forms.active}
-                    />
-                    <button
-                      type="button"
-                      className="btn btn-square btn-ghost btn-xs text-error"
-                      disabled={form.variants.length <= 1}
-                      onClick={() => setForm((f) => ({ ...f, variants: f.variants.filter((_, i) => i !== index) }))}
-                      aria-label={`${t.common.delete} ${row.name || index + 1}`}
-                    >
-                      <X aria-hidden="true" className="size-4" />
-                    </button>
-                  </li>
-                ))}
+                {form.variants.map((row, index) => {
+                  const nameError = errors[`variants.${index}.name`];
+                  const priceError = errors[`variants.${index}.price`];
+                  return (
+                    <li key={row.id ?? `new-${index}`} className={`list-row items-center${row.is_active ? '' : ' opacity-60'}`}>
+                      <div className="flex flex-col gap-1">
+                        <input
+                          type="text"
+                          className={`input input-sm ${nameError ? 'input-error' : ''}`}
+                          value={row.name}
+                          onChange={(e) => setVariantRow(index, { name: e.target.value })}
+                          placeholder={t.forms.variant}
+                          maxLength={100}
+                          aria-label={t.forms.variant}
+                          aria-invalid={nameError !== undefined}
+                        />
+                        {nameError && <span className="text-xs text-error">{errorText(nameError)}</span>}
+                      </div>
+                      <div className="flex flex-col gap-1">
+                        <input
+                          type="text"
+                          inputMode="decimal"
+                          className={`input input-sm w-24 ${priceError ? 'input-error' : ''}`}
+                          value={row.price}
+                          onChange={(e) => setVariantRow(index, { price: e.target.value })}
+                          placeholder={t.forms.price}
+                          aria-label={t.forms.price}
+                          aria-invalid={priceError !== undefined}
+                        />
+                        {priceError && <span className="text-xs text-error">{errorText(priceError)}</span>}
+                      </div>
+                      {/* A size hidden because it was sold before keeps its place, marked as turned off. */}
+                      {!row.is_active && <span className="badge badge-ghost badge-sm">{t.productForm.sizeOff}</span>}
+                      {form.variants.length > 1 && (
+                        <button
+                          type="button"
+                          className="btn btn-square btn-ghost btn-xs text-error"
+                          onClick={() => setForm((f) => ({ ...f, variants: f.variants.filter((_, i) => i !== index) }))}
+                          aria-label={`${t.common.delete} ${row.name || index + 1}`}
+                        >
+                          <X aria-hidden="true" className="size-4" />
+                        </button>
+                      )}
+                    </li>
+                  );
+                })}
               </ul>
+              {form.variants.length === 1 && <p className="mt-1 text-xs opacity-70">{t.productForm.lastSize}</p>}
             </Field>
             {editing && (
               <label className="label gap-3 py-2 text-base-content">
@@ -396,6 +460,27 @@ export default function ProductsPage() {
               </Button>
             </div>
           </form>
+        </Modal>
+      )}
+
+      {protectedIds !== null && (
+        <Modal
+          title={t.actions.editProduct}
+          onClose={() => setProtectedIds(null)}
+          className="max-w-sm"
+          actions={
+            <>
+              <button type="button" className="btn" disabled={busy} onClick={() => setProtectedIds(null)}>
+                {t.common.cancel}
+              </button>
+              <Button className="btn-warning" loading={busy} onClick={() => void handleHideSizes()}>
+                {t.productForm.hideAction}
+              </Button>
+            </>
+          }
+        >
+          <p className="py-4">{t.productForm.protectedConfirm}</p>
+          {protectedNames && <p className="font-medium opacity-70">{protectedNames}</p>}
         </Modal>
       )}
 
@@ -428,27 +513,23 @@ export default function ProductsPage() {
               <button type="button" className="btn" onClick={() => setBlocked(null)}>
                 {t.common.cancel}
               </button>
-              <Button
-                className="btn-ghost hover:text-error"
-                disabled={busy}
-                onClick={() => void blockedAction(() => api.deleteProduct(blocked.id, true), t.messages.forceDeleted)}
-              >
-                {t.actions.forceDelete}
-              </Button>
-              <Button
-                className="btn-warning"
-                loading={busy}
-                onClick={() => void blockedAction(() => api.updateProduct(blocked.id, { is_active: false }), t.messages.productDeactivated)}
-              >
-                {t.actions.deactivateProduct}
+              <Button className="btn-warning" loading={busy} onClick={() => void handleHideProduct()}>
+                {t.productForm.hideAction}
               </Button>
             </>
           }
         >
           <div role="alert" className="alert alert-warning alert-soft my-4 text-sm">
-            {t.messages.deleteBlocked}
+            {t.productForm.productProtectedConfirm}
           </div>
-          <p className="opacity-70">{t.products.forceDeleteConfirm}</p>
+          <p className="font-medium opacity-70">{blocked.name}</p>
+          {blockedError !== null && (
+            <div className="mt-3">
+              <Banner kind="error" onClose={() => setBlockedError(null)}>
+                {blockedError}
+              </Banner>
+            </div>
+          )}
         </Modal>
       )}
     </div>

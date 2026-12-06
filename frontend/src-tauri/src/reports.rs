@@ -6,8 +6,9 @@ use std::{cmp::Reverse, collections::BTreeMap};
 
 use crate::{
     dto::{
-        BestSeller, CancelledTotals, Collections, Id, ManualDebts, Method, PaymentFilter,
-        PaymentKind, PaymentsFilter, SaleStatus, SalesReport, SalesSummary, UnifiedPayment,
+        BestSeller, CancelledTotals, CheckoutSplit, Collections, Id, ManualDebts, Method,
+        PaymentFilter, PaymentKind, PaymentsFilter, SaleStatus, SalesReport, SalesSummary,
+        UnifiedPayment,
     },
     error::{ApiError, Result},
     money::{Money, average_cents, format_cents},
@@ -41,15 +42,15 @@ pub fn payments_history(
     let payments = {
         let mut statement = transaction.prepare(
             "SELECT kind, payment_id, amount_cents, method, occurred_at, parent_id,
-                    customer_name, order_number, recorded_by
+                    customer_name, order_number, recorded_by, cancelled
              FROM (
                  SELECT 'sale' AS kind, p.id AS payment_id, p.amount_cents, p.method,
                         p.occurred_at, s.id AS parent_id, '' AS customer_name,
-                        s.order_number, p.recorded_by
+                        s.order_number, p.recorded_by, s.is_cancelled AS cancelled
                  FROM sale_payments p JOIN sales s ON s.id=p.sale_id
                  UNION ALL
                  SELECT 'debt', p.id, p.amount_cents, p.method, p.occurred_at, d.id,
-                        d.customer_name, NULL, p.recorded_by
+                        d.customer_name, NULL, p.recorded_by, d.status='cancelled'
                  FROM debt_payments p JOIN debts d ON d.id=p.debt_id
                  WHERE d.sale_id IS NULL
              )
@@ -98,6 +99,7 @@ fn project_payment(row: &Row<'_>) -> Result<UnifiedPayment> {
         customer_name: row.get(6)?,
         order_number,
         recorded_by: stored(row.get::<_, Option<i64>>(8)?.map(Id::new).transpose())?,
+        cancelled: row.get(9)?,
     })
 }
 
@@ -123,15 +125,20 @@ pub fn sales_report(
     Ok(report)
 }
 
-fn project_sales_report(transaction: &Transaction<'_>, bounds: DateBounds) -> Result<SalesReport> {
+pub(crate) fn project_sales_report(
+    transaction: &Transaction<'_>,
+    bounds: DateBounds,
+) -> Result<SalesReport> {
     let sales = sale_totals(transaction, &bounds)?;
     let (total_items_sold, best_sellers) = sale_items(transaction, &bounds)?;
+    // Only the money collected on a sale's debt. What the sale took at checkout is a sale
+    // (see `checkout_split`), not a collection.
     let sale_payments = collection_cents(
         transaction,
         &bounds,
         "SELECT p.amount_cents
          FROM sale_payments p JOIN sales s ON s.id=p.sale_id
-         WHERE s.is_cancelled=0
+         WHERE s.is_cancelled=0 AND p.debt_payment_id IS NOT NULL
            AND (?1 IS NULL OR p.occurred_at >= ?1) AND (?2 IS NULL OR p.occurred_at < ?2)",
     )?;
     let debt_payments = collection_cents(
@@ -146,6 +153,7 @@ fn project_sales_report(transaction: &Transaction<'_>, bounds: DateBounds) -> Re
         .checked_add(debt_payments)
         .ok_or_else(storage_error)?;
     let manual_debts = manual_debt_totals(transaction, &bounds)?;
+    let split = checkout_split(&sales.checkout_rows);
 
     Ok(SalesReport {
         period_label: bounds.period_label,
@@ -164,7 +172,12 @@ fn project_sales_report(transaction: &Transaction<'_>, bounds: DateBounds) -> Re
             total: format_cents(sales.cancelled_total),
         },
         best_sellers,
-        by_method: format_shares(sales.by_method),
+        split: CheckoutSplit {
+            cash: format_cents(split.cash),
+            card: format_cents(split.card),
+            other: format_cents(split.other),
+            pay_later: format_cents(split.pay_later),
+        },
         by_status: format_shares(sales.by_status),
         collections: Collections {
             debt_payments: format_cents(debt_payments),
@@ -183,13 +196,52 @@ struct SaleTotals {
     count: u64,
     cancelled_total: i128,
     cancelled_count: u64,
-    by_method: BTreeMap<Method, i128>,
+    checkout_rows: Vec<CheckoutRow>,
     by_status: BTreeMap<SaleStatus, i128>,
 }
 
+/// One active sale, as it stood when it was rung up.
+pub struct CheckoutRow {
+    pub method: Method,
+    /// What the customer paid at checkout (later debt collections are not in it).
+    pub amount_paid: i128,
+    /// What was left unpaid at checkout.
+    pub remaining: i128,
+}
+
+/// Cents taken at checkout, by how they were paid. `pay_later` is what was left unpaid.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct SplitCents {
+    pub cash: i128,
+    pub card: i128,
+    pub other: i128,
+    pub pay_later: i128,
+}
+
+/// The split of the active sales of a period: cash, card and other are the amounts paid at
+/// checkout, and pay later is the sum of what was left unpaid. Together they are the total of
+/// those sales. Debt collections never enter it.
+pub fn checkout_split(rows: &[CheckoutRow]) -> SplitCents {
+    let mut split = SplitCents::default();
+    for row in rows {
+        let slot = match row.method {
+            Method::Cash => &mut split.cash,
+            Method::Card => &mut split.card,
+            Method::Other => &mut split.other,
+        };
+        *slot += row.amount_paid;
+        split.pay_later += row.remaining;
+    }
+    split
+}
+
 fn sale_totals(transaction: &Transaction<'_>, bounds: &DateBounds) -> Result<SaleTotals> {
+    // `amount_paid_cents` grows when a debt is collected, so the checkout part is what is
+    // left after taking every collection on that sale away.
     let mut statement = transaction.prepare(
-        "SELECT is_cancelled, total_cents, amount_paid_cents, remaining_cents, method, status
+        "SELECT is_cancelled, total_cents, amount_paid_cents, remaining_cents, method, status,
+                (SELECT COALESCE(SUM(p.amount_cents), 0) FROM sale_payments p
+                 WHERE p.sale_id=sales.id AND p.debt_payment_id IS NOT NULL)
          FROM sales
          WHERE (?1 IS NULL OR occurred_at >= ?1) AND (?2 IS NULL OR occurred_at < ?2)",
     )?;
@@ -215,8 +267,16 @@ fn sale_totals(transaction: &Transaction<'_>, bounds: &DateBounds) -> Result<Sal
                 add_cents(&mut totals.total, total)?;
                 add_cents(&mut totals.paid, read_cents(row, 2)?)?;
                 add_cents(&mut totals.remaining, read_cents(row, 3)?)?;
-                add_cents(totals.by_method.entry(method).or_default(), total)?;
                 add_cents(totals.by_status.entry(status).or_default(), total)?;
+                let amount_paid = read_cents(row, 2)? - read_cents(row, 6)?;
+                if !(0..=total).contains(&amount_paid) {
+                    return Err(storage_error());
+                }
+                totals.checkout_rows.push(CheckoutRow {
+                    method,
+                    amount_paid,
+                    remaining: total - amount_paid,
+                });
             }
             1 => {
                 add_count(&mut totals.cancelled_count, 1)?;

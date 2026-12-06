@@ -21,8 +21,14 @@ pub mod debt_writes;
 pub mod debts;
 #[cfg(feature = "maintenance-cli")]
 pub mod development;
+pub mod document_commands;
+pub mod document_format;
+pub mod document_read;
+pub mod document_texts;
+pub mod documents;
 pub mod dto;
 pub mod error;
+pub mod failure_log;
 pub mod import;
 pub mod legacy_snapshot;
 pub mod maintenance;
@@ -34,9 +40,13 @@ pub mod money;
 pub mod operation_commands;
 pub mod operations;
 pub mod password;
+#[cfg(windows)]
+pub mod print_commands;
+pub mod printer;
 mod printing;
 pub mod register;
 pub mod register_commands;
+pub mod render;
 pub mod report_commands;
 pub mod reports;
 pub mod restore;
@@ -50,6 +60,20 @@ pub mod staff;
 pub mod staff_commands;
 pub mod state;
 pub mod time;
+
+/// The folder that holds all shop data. Only in a debug build can `override_dir`
+/// (the `SAFQA_DATA_DIR` setting) point the app somewhere else, so the dev app can run
+/// on a temp folder. A release build always uses the normal app folder, so the shop's
+/// exe can never be redirected.
+pub fn data_root(
+    override_dir: Option<std::ffi::OsString>,
+    app_local: std::path::PathBuf,
+) -> std::path::PathBuf {
+    match override_dir {
+        Some(dir) if cfg!(debug_assertions) && !dir.is_empty() => dir.into(),
+        _ => app_local,
+    }
+}
 
 #[cfg(feature = "desktop")]
 use tauri::Manager;
@@ -89,9 +113,10 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
-            let root = app.path().app_local_data_dir().map_err(|_| {
+            let app_local = app.path().app_local_data_dir().map_err(|_| {
                 error::ApiError::new("storage_error", "Application storage is unavailable.")
             })?;
+            let root = data_root(std::env::var_os("SAFQA_DATA_DIR"), app_local);
             app.manage(state::AppState::new(state::Store::startup(
                 db::Paths::app_local(root),
             )));

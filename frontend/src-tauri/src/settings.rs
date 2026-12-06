@@ -1,14 +1,56 @@
 //! Raw settings snapshots and merges. Callers hold Store exclusion throughout.
 #![cfg(windows)]
 
-use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 use crate::{
-    dto::{Setting, SettingsSave},
+    dto::{Language, Setting, SettingsSave},
     error::{ApiError, Result},
-    state::{Gate, Store},
+    state::{Gate, Mode, Store},
     time::UtcMicros,
 };
+
+pub(crate) fn saved_language(connection: &Connection) -> Result<Option<String>> {
+    Ok(connection
+        .query_row(
+            "SELECT value FROM settings WHERE key = 'language'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
+pub(crate) fn paper_width(connection: &Connection) -> Result<&'static str> {
+    let width: Option<String> = connection
+        .query_row(
+            "SELECT value FROM settings WHERE key = 'paper_width'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(if width.as_deref() == Some("58") {
+        "58"
+    } else {
+        "80"
+    })
+}
+
+/// Pick the title language after authorization, without opening a database in Recovery.
+pub(crate) fn dialog_language(store: &Store, screen_language: Option<Language>) -> Language {
+    let fallback = screen_language.unwrap_or(Language::Ar);
+    if !matches!(store.mode, Mode::Ready) {
+        return fallback;
+    }
+    let saved = store
+        .database
+        .as_ref()
+        .and_then(|database| saved_language(&database.connection).ok().flatten());
+    match saved.as_deref() {
+        Some("ar") => Language::Ar,
+        Some("en") => Language::En,
+        _ => fallback,
+    }
+}
 
 pub fn get(store: &Store, session_id: &str) -> Result<Vec<Setting>> {
     let (transaction, _) =
@@ -99,7 +141,20 @@ pub(crate) fn validated_value(key: &str, value: &str) -> Result<String> {
         "receipt_header" | "receipt_footer" if value.chars().count() <= 2000 => {
             Ok(value.to_owned())
         }
-        "language" | "auto_print" | "receipt_header" | "receipt_footer" => {
+        // Empty means the Windows default printer.
+        "printer_name" => {
+            let value = value.trim();
+            if value.chars().count() <= 255 && !value.chars().any(char::is_control) {
+                return Ok(value.to_owned());
+            }
+            Err(ApiError::validation(
+                "printer_name",
+                "Printer name must be at most 255 characters without control characters.",
+            ))
+        }
+        // The roll's width in millimetres.
+        "paper_width" if matches!(value, "58" | "80") => Ok(value.to_owned()),
+        "language" | "auto_print" | "receipt_header" | "receipt_footer" | "paper_width" => {
             Err(ApiError::validation(key, "Invalid setting value."))
         }
         _ => Err(ApiError::validation("values", "Unknown setting key.")),

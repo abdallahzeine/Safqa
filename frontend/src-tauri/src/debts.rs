@@ -17,8 +17,16 @@ use crate::{
     time::UtcMicros,
 };
 
+// A debt on a cancelled sale (the old shop could leave one open) reads as cancelled.
+// The saved row is not changed.
 const DEBT_HEADERS: &str = "SELECT id, customer_name, sale_id, original_amount_cents,
-    remaining_balance_cents, status, notes, created_by, created_at, updated_at FROM debts";
+    remaining_balance_cents, status, notes, created_by, created_at, updated_at
+    FROM (SELECT d.id, d.customer_name, d.sale_id, d.original_amount_cents,
+        d.remaining_balance_cents,
+        CASE WHEN EXISTS(SELECT 1 FROM sales s WHERE s.id=d.sale_id AND s.is_cancelled=1)
+             THEN 'cancelled' ELSE d.status END AS status,
+        d.notes, d.created_by, d.created_at, d.updated_at
+        FROM debts d)";
 
 pub fn debts_list(store: &Store, session_id: &str, input: &DebtFilter) -> Result<Vec<Debt>> {
     let order = match input.ordering.as_deref().unwrap_or("-created_at") {
@@ -79,7 +87,8 @@ pub fn debts_outstanding(
     {
         let mut statement = transaction.prepare(
             "SELECT lower(trim(customer_name)), customer_name, remaining_balance_cents
-             FROM debts WHERE status='open' AND remaining_balance_cents > 0",
+             FROM debts d WHERE status='open' AND remaining_balance_cents > 0
+               AND NOT EXISTS(SELECT 1 FROM sales s WHERE s.id=d.sale_id AND s.is_cancelled=1)",
         )?;
         let mut rows = statement.query([])?;
         while let Some(row) = rows.next()? {
@@ -139,8 +148,11 @@ pub(crate) fn project_customer_ledger(
     let mut payment_count = 0u64;
     let mut total_remaining = 0i128;
     {
+        // A debt on a cancelled sale (the old shop could leave one open) reads as cancelled, so
+        // no screen, total or statement treats it as owed. The saved row is not changed.
         let mut statement = transaction.prepare(
-            "SELECT d.id, d.original_amount_cents, d.remaining_balance_cents, d.status,
+            "SELECT d.id, d.original_amount_cents, d.remaining_balance_cents,
+                    CASE WHEN s.is_cancelled=1 THEN 'cancelled' ELSE d.status END,
                     d.created_at, d.sale_id, s.order_number, d.notes
              FROM debts d LEFT JOIN sales s ON s.id = d.sale_id
              WHERE lower(trim(d.customer_name)) = lower(trim(?1))",

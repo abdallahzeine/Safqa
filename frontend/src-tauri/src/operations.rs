@@ -1,11 +1,14 @@
 #![cfg(windows)]
 
 use rusqlite::{Transaction, TransactionBehavior, params};
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::{
+    checkout, debt_payments, debt_writes,
     dto::{Id, OperationLookup, OperationResult, PosUser, Reference},
     error::{ApiError, Result},
+    register,
     state::{Gate, Store},
     time::UtcMicros,
 };
@@ -22,10 +25,9 @@ pub fn lookup(store: &Store, session_id: &str, input: &Reference) -> Result<Oper
         TransactionBehavior::Deferred,
         Gate::Staff,
     )?;
-    let reference = input.client_reference.as_str();
-    let result = match receipt(&transaction, &actor, reference)? {
-        Some(committed) => committed,
-        None => legacy_or_absent(&transaction, &actor, reference)?,
+    let result = match receipt(&transaction, &actor, input)? {
+        Some(saved) => saved,
+        None => legacy_or_absent(&transaction, &actor, &input.client_reference)?,
     };
     transaction.commit()?;
     Ok(result)
@@ -94,20 +96,51 @@ pub(crate) fn save(
 fn receipt(
     transaction: &Transaction<'_>,
     actor: &PosUser,
-    reference: &str,
+    input: &Reference,
 ) -> Result<Option<OperationLookup>> {
     let mut statement = transaction.prepare(
-        "SELECT actor_id, command, response_json FROM operation_receipts WHERE client_reference=?1",
+        "SELECT actor_id, command, response_json, request_json
+         FROM operation_receipts WHERE client_reference=?1",
     )?;
-    let mut rows = statement.query([reference])?;
+    let mut rows = statement.query([&input.client_reference])?;
     let Some(row) = rows.next()? else {
         return Ok(None);
     };
-    require_owner(actor, Some(row.get(0)?))?;
+    let owner: i64 = row.get(0)?;
+    require_owner(actor, Some(owner))?;
     let command: String = row.get(1)?;
+    let request_json: String = row.get(3)?;
+    // The same three things `retry` compares.
+    if owner != actor.id.value()
+        || command != input.command
+        || canonical_request(input, actor.id).as_deref() != Some(request_json.as_str())
+    {
+        return Ok(Some(OperationLookup::Mismatch));
+    }
     let response: String = row.get(2)?;
     let result = decode_result(&command, &response)?;
     Ok(Some(OperationLookup::Committed { command, result }))
+}
+
+/// The text `retry` would compare for the pending request, built by the same code
+/// that built it when saving. None when it is not a valid request for this reference.
+fn canonical_request(input: &Reference, actor: Id) -> Option<String> {
+    fn decode<T: DeserializeOwned>(request: &Value) -> Option<T> {
+        serde_json::from_value(request.clone()).ok()
+    }
+    let request = &input.request;
+    if request.get("client_reference")?.as_str()? != input.client_reference {
+        return None;
+    }
+    match input.command.as_str() {
+        SALE_CREATE => checkout::canonical_request(&decode(request)?, actor),
+        DEBT_CREATE => debt_writes::canonical_request(&decode(request)?, actor),
+        DEBT_PAYMENT_CREATE => debt_payments::canonical_request(&decode(request)?, actor),
+        REGISTER_OPEN => register::canonical_open(&decode(request)?, actor),
+        CASH_MOVEMENT_CREATE => register::canonical_cash_movement(&decode(request)?, actor),
+        _ => return None,
+    }
+    .ok()
 }
 
 fn legacy_or_absent(
@@ -166,7 +199,16 @@ pub(crate) fn decode_saved_result(command: &str, response: &str) -> Result<Opera
     .map_err(|_| storage_error())?;
 
     // Require the saved projection, including object shapes and explicit null fields.
-    let saved: Value = serde_json::from_str(response).map_err(|_| storage_error())?;
+    let mut saved: Value = serde_json::from_str(response).map_err(|_| storage_error())?;
+    // Pre-tender receipts omit both fields. Keep their stored bytes and validate the rest.
+    if matches!(command, SALE_CREATE | DEBT_PAYMENT_CREATE)
+        && let Some(sale) = saved.get_mut("sale").and_then(Value::as_object_mut)
+        && !sale.contains_key("cash_received")
+        && !sale.contains_key("change")
+    {
+        sale.insert("cash_received".into(), Value::Null);
+        sale.insert("change".into(), Value::Null);
+    }
     if serde_json::to_value(&result).map_err(|_| storage_error())? != saved {
         return Err(storage_error());
     }

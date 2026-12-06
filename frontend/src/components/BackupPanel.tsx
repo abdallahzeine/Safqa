@@ -1,0 +1,124 @@
+import { useState } from 'react';
+import { api, errorMessage } from '../api/client';
+import { useAuth } from '../auth/AuthContext';
+import { useLanguage } from '../i18n/useLanguage';
+import { rememberRestored } from '../utils/restoredNotice';
+import CandidateSummary from './CandidateSummary';
+import type { Candidate } from './CandidateSummary';
+import DailyCopiesList from './DailyCopiesList';
+import { useBanner } from './useBanner';
+import { useToast } from './useToast';
+import { Button, Modal, Panel } from './ui';
+
+/**
+ * Owner only: save a backup file, restore one from a file, or restore one of the daily copies.
+ * Both ways of restoring show what the backup holds first. Restoring replaces everything and signs everyone out.
+ */
+export default function BackupPanel() {
+  const { t } = useLanguage();
+  const { refreshStatus } = useAuth();
+  const { showError, clearError } = useBanner();
+  const { notify } = useToast();
+  const [working, setWorking] = useState<'backup' | 'file' | 'copy' | 'apply' | null>(null);
+  // The backup the owner picked, waiting for a yes or a no.
+  const [candidate, setCandidate] = useState<Candidate | null>(null);
+
+  async function handleBackup() {
+    setWorking('backup');
+    clearError();
+    try {
+      const result = await api.backupCreate();
+      // The file went to a place outside the app (a USB stick), so a popup says where. null: the owner closed the save dialog.
+      if (result !== null) notify(t.backup.saved, result.path);
+    } catch (err) {
+      showError(errorMessage(err, t));
+    } finally {
+      setWorking(null);
+    }
+  }
+
+  // `dailyCopy` is a daily copy's name; without it Rust opens the file dialog.
+  async function handlePrepare(dailyCopy?: string) {
+    setWorking(dailyCopy === undefined ? 'file' : 'copy');
+    clearError();
+    try {
+      // null: the owner closed the file dialog, so the modal stays closed.
+      setCandidate(await api.restorePrepare(dailyCopy === undefined ? {} : { daily_copy: dailyCopy }));
+    } catch (err) {
+      showError(errorMessage(err, t));
+    } finally {
+      setWorking(null);
+    }
+  }
+
+  function discardCandidate(picked: Candidate) {
+    setCandidate(null);
+    // If this fails the choice simply expires on its own.
+    void api.candidateDiscard(picked.candidate_id).catch(() => {});
+  }
+
+  async function handleApply(picked: Candidate) {
+    setWorking('apply');
+    clearError();
+    try {
+      await api.restoreApply({ candidate_id: picked.candidate_id });
+    } catch (err) {
+      showError(errorMessage(err, t));
+      discardCandidate(picked);
+      setWorking(null);
+      return;
+    }
+    // The login screen shows "Restored to …" once, with this backup's date.
+    if (picked.backup_created_at !== null) rememberRestored(picked.backup_created_at);
+    setCandidate(null);
+    setWorking(null);
+    // The data set is new and every session is gone: this lands on the login screen.
+    await refreshStatus();
+  }
+
+  return (
+    <>
+      <Panel title={t.backup.title}>
+        <p className="text-sm opacity-70">{t.backup.hint}</p>
+        <div className="card-actions items-center">
+          <Button className="btn-primary" loading={working === 'backup'} disabled={working !== null} onClick={() => void handleBackup()}>
+            {t.backup.backupNow}
+          </Button>
+          <Button loading={working === 'file'} disabled={working !== null} onClick={() => void handlePrepare()}>
+            {t.backup.restore}
+          </Button>
+        </div>
+        <div className="border-t border-base-300 pt-4">
+          <DailyCopiesList disabled={working !== null} onPick={(name) => void handlePrepare(name)} />
+        </div>
+      </Panel>
+
+      {candidate !== null && (
+        <Modal
+          title={t.backup.restoreTitle}
+          onClose={() => {
+            if (working !== 'apply') discardCandidate(candidate);
+          }}
+          className="max-w-md"
+          actions={
+            <>
+              <button type="button" className="btn btn-sm" disabled={working === 'apply'} onClick={() => discardCandidate(candidate)}>
+                {t.common.cancel}
+              </button>
+              <Button className="btn-error btn-sm" loading={working === 'apply'} onClick={() => void handleApply(candidate)}>
+                {t.backup.confirmRestore}
+              </Button>
+            </>
+          }
+        >
+          <div className="flex flex-col gap-3 py-2 text-sm">
+            <CandidateSummary candidate={candidate} />
+            <div role="alert" className="alert alert-error alert-soft">
+              <span>{t.backup.warning}</span>
+            </div>
+          </div>
+        </Modal>
+      )}
+    </>
+  );
+}

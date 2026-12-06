@@ -10,7 +10,9 @@ use crate::{
     error::{ApiError, Result},
     money::Money,
     operations::{self, SALE_CREATE},
-    register::{RegisterBackupWarning, daily_backup_warning, validate_reference},
+    register::{
+        RegisterBackupWarning, daily_backup_warning, ensure_drawer_capacity, validate_reference,
+    },
     sales::{SALE_HEADERS, SaleProjector},
     state::{Gate, Store},
     time::UtcMicros,
@@ -29,6 +31,9 @@ struct CheckoutRequest<'a> {
     lines: Vec<CheckoutLine>,
     method: Method,
     amount_paid: Money,
+    // Omitted tender keeps the canonical JSON of requests saved before schema v2.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cash_received: Option<Money>,
     customer_name: &'a str,
     notes: &'a str,
 }
@@ -91,6 +96,7 @@ impl<'a> CheckoutRequest<'a> {
             lines,
             method: input.method,
             amount_paid: input.amount_paid,
+            cash_received: input.cash_received,
             customer_name,
             notes,
         })
@@ -99,6 +105,11 @@ impl<'a> CheckoutRequest<'a> {
     fn canonical_json(&self) -> Result<String> {
         serde_json::to_string(self).map_err(|_| ApiError::internal())
     }
+}
+
+/// The request text `operations` compares when a reference is seen again.
+pub(crate) fn canonical_request(input: &SaleCreate, actor: Id) -> Result<String> {
+    CheckoutRequest::normalize(input, actor)?.canonical_json()
 }
 
 struct PricedLine {
@@ -113,6 +124,28 @@ struct PreparedSale {
     total: Money,
     remaining: Money,
     order_number: i64,
+}
+
+pub(crate) fn check_tender(
+    method: Method,
+    amount_paid: Money,
+    cash_received: Option<Money>,
+) -> Result<Option<Money>> {
+    let Some(received) = cash_received else {
+        return Ok(None);
+    };
+    if method != Method::Cash {
+        let mut error = ApiError::validation("cash_received", "Use cash received for cash sales.");
+        error.details = Some(json!({ "field": "cash_received" }));
+        return Err(error);
+    }
+    if received < amount_paid {
+        let short_by = Money::from_cents(amount_paid.cents() - received.cents())?;
+        let mut error = ApiError::new("cash_short", "Cash received is less than the amount paid.");
+        error.details = Some(json!({ "short_by": short_by }));
+        return Err(error);
+    }
+    Money::from_cents(received.cents() - amount_paid.cents()).map(Some)
 }
 
 /// Run under Store exclusion. The caller can dispatch a redacted backup warning after release.
@@ -194,6 +227,19 @@ fn prepare_sale(
     transaction: &Transaction<'_>,
     request: &CheckoutRequest<'_>,
 ) -> Result<PreparedSale> {
+    check_tender(request.method, request.amount_paid, request.cash_received)?;
+    // Only for a new sale: reading an old one with such a tender must not fail.
+    if request.method == Method::Cash
+        && request.amount_paid == Money::ZERO
+        && request
+            .cash_received
+            .is_some_and(|cash| cash != Money::ZERO)
+    {
+        let mut error =
+            ApiError::validation("cash_received", "Cash received needs an amount paid.");
+        error.details = Some(json!({ "field": "cash_received" }));
+        return Err(error);
+    }
     let mut catalog = transaction.prepare(
         "SELECT v.product_id, v.name, v.price_cents, v.sort_order, p.name
          FROM product_variants v JOIN products p ON p.id=v.product_id
@@ -290,12 +336,26 @@ fn write_sale(
         Method::Card => "card",
         Method::Other => "other",
     };
+    let session: Option<i64> = if request.method == Method::Cash && paid > 0 {
+        transaction
+            .query_row(
+                "SELECT id FROM register_sessions WHERE status='open'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?
+    } else {
+        None
+    };
+    if let Some(session) = session {
+        ensure_drawer_capacity(transaction, session, paid, "amount_paid")?;
+    }
     let sale_id: i64 = transaction.query_row(
         "INSERT INTO sales(order_number, occurred_at, total_cents, status, method, amount_paid_cents,
-             remaining_cents, created_by, is_cancelled, client_reference, notes)
-         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, ?9, ?10) RETURNING id",
+             remaining_cents, created_by, is_cancelled, client_reference, notes, cash_received_cents)
+         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, ?9, ?10, ?11) RETURNING id",
         params![prepared.order_number, time, prepared.total.cents(), status, method, paid,
-                remaining, actor, reference, request.notes],
+                remaining, actor, reference, request.notes, request.cash_received.map(Money::cents)],
         |row| row.get(0),
     )?;
     {
@@ -344,13 +404,6 @@ fn write_sale(
     };
     let cash_attached = match (request.method, payment_id) {
         (Method::Cash, Some(id)) => {
-            let session: Option<i64> = transaction
-                .query_row(
-                    "SELECT id FROM register_sessions WHERE status='open'",
-                    [],
-                    |row| row.get(0),
-                )
-                .optional()?;
             if let Some(session) = session
                 && transaction.execute(
                     "INSERT INTO register_movements(session_id, kind, amount_cents, sale_id,

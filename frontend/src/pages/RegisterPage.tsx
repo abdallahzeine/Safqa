@@ -1,37 +1,73 @@
-import { useCallback, useState } from 'react';
-import { api, apiErrorMessage, type RegisterMovement, type RegisterSession } from '../api/client';
-import { useToast } from '../components/Toast';
-import { Async, Badge, Button, EmptyBox, Field, LoadingBlock, Modal, PageHeader, Panel, Stat, Stats, TableBox } from '../components/ui';
+import { useCallback, useMemo, useState } from 'react';
+import { api, apiErrorCode, errorMessage, type RegisterMovement, type RegisterSession, type RegisterSummary } from '../api/client';
+import type { CommandInput, DocumentRequest } from '../api/contracts';
+import { runWithRecovery } from '../api/runWithRecovery';
+import { useAuth } from '../auth/AuthContext';
+import { Banner } from '../components/Banner';
+import { DocumentPreview } from '../components/DocView';
+import OpenDrawerForm from '../components/OpenDrawerForm';
+import PrintWarning from '../components/PrintWarning';
+import { useBanner } from '../components/useBanner';
+import { useDocumentPrint, type PrinterSettingsLink } from '../components/useDocumentPrint';
+import { useEmptyText } from '../components/useEmptyText';
+import { Async, Badge, Button, EmptyBox, Field, Modal, PageHeader, Panel, Stat, Stats, TableBox } from '../components/ui';
 import { useLoad } from '../hooks';
 import { useLanguage } from '../i18n/useLanguage';
-import { formatDateTime, formatMoney } from '../utils/format';
-import { printAfterPaint } from '../utils/print';
-import { isNonNegativeAmount, isPositiveAmount, parseAmount, remaining, toMoneyString } from '../utils/saleMath';
+import { closeDifference } from '../utils/closeDifference';
+import { formatDateTime, localOffsetMinutes } from '../utils/dates';
+import { formatAmount, formatCents, formatMoney } from '../utils/format';
+import { formatWire, parseMoney, wireToCents } from '../utils/money';
 
 type Tone = 'up' | 'down' | 'flat';
 type MovementKind = 'cash_in' | 'cash_out';
 
-function diffTone(difference: string | number | null | undefined): Tone {
-  const d = typeof difference === 'number' ? difference : (parseAmount(difference) ?? 0);
-  if (d > 0.004) return 'up';
-  if (d < -0.004) return 'down';
-  return 'flat';
+interface RegisterData {
+  session: RegisterSession | null;
+  summary: RegisterSummary | null;
+  history: RegisterSession[];
+}
+
+function closeoutRequest(id: RegisterSession['id'], offsetMinutes: number) {
+  return { kind: 'closeout', id, utc_offset_minutes: offsetMinutes } satisfies DocumentRequest;
+}
+
+function toneOfCents(cents: number): Tone {
+  return cents > 0 ? 'up' : cents < 0 ? 'down' : 'flat';
+}
+
+function diffTone(difference: string | null): Tone {
+  return difference === null ? 'flat' : toneOfCents(wireToCents(difference));
 }
 
 const TONE_CLASS: Record<Tone, string> = { up: 'text-success', down: 'text-error', flat: '' };
 
-export default function RegisterPage() {
+/** The difference while the cashier is still counting: red when short, green when exact, blue when over. */
+function liveDiffClass(differenceCents: number): string {
+  return differenceCents < 0 ? 'text-error' : differenceCents === 0 ? 'text-success' : 'text-info';
+}
+
+/** A person's user name, or a dash when nobody is recorded (old data, a removed user). */
+function whoText(username: string | null): string {
+  return username ?? '—';
+}
+
+export default function RegisterPage({ openPrinterSettings }: PrinterSettingsLink) {
   const { t, lang, currency } = useLanguage();
-  const { pushError, pushSuccess } = useToast();
-  const money = (v: string | number) => formatMoney(v, lang, currency);
+  const offsetMinutes = localOffsetMinutes();
+  const { recorder } = useAuth();
+  const { showError, clearError } = useBanner();
+  const printing = useDocumentPrint();
+  const printWarning = <PrintWarning printing={printing} openPrinterSettings={openPrinterSettings} />;
+  const emptyMessage = useEmptyText();
+  const money = (v: string) => formatMoney(v, lang, currency);
   const toneLabel: Record<Tone, string> = { up: t.register.surplus, down: t.register.shortage, flat: t.register.balanced };
   const orDash = (v: string | null) => (v !== null ? money(v) : '—');
 
-  const fetchRegister = useCallback(async () => {
+  const fetchRegister = useCallback(async (): Promise<RegisterData> => {
     const [current, history] = await Promise.all([api.getCurrentRegister(), api.allRegisterSessions()]);
     return { ...current, history };
   }, []);
-  const { data, loading, error, reload } = useLoad(fetchRegister, { session: null, summary: null, history: [] as RegisterSession[] });
+  const { data, loading, error, reload } = useLoad<RegisterData>(fetchRegister, { session: null, summary: null, history: [] });
   const { session, summary, history } = data;
   const lastSession = history[0] ?? null;
 
@@ -45,121 +81,138 @@ export default function RegisterPage() {
   }, [pickedId, data]);
   const movements = useLoad<RegisterMovement[]>(fetchMovements, []);
 
-  const [openFloat, setOpenFloat] = useState('0.00');
-  const [openNote, setOpenNote] = useState('');
   const [movKind, setMovKind] = useState<MovementKind | null>(null);
   const [movAmount, setMovAmount] = useState('');
   const [movReason, setMovReason] = useState('');
+  const [movTouched, setMovTouched] = useState(false);
   const [closeDialog, setCloseDialog] = useState(false);
   const [counted, setCounted] = useState('');
   const [closeNote, setCloseNote] = useState('');
+  const [closed, setClosed] = useState<ReturnType<typeof closeoutRequest> | null>(null);
   const [busy, setBusy] = useState(false);
+  // True while we ask Rust whether a request with a lost reply was saved.
+  const [checking, setChecking] = useState(false);
+  // Why Rust refused, said inside the dialog that is open (a banner on the page would sit behind it).
+  const [dialogError, setDialogError] = useState<string | null>(null);
 
-  const [receiptText, setReceiptText] = useState<string | null>(null);
-  const [receiptSessionId, setReceiptSessionId] = useState<number | null>(null);
+  const [receiptSessionId, setReceiptSessionId] = useState<RegisterSession['id'] | null>(null);
+  const closeout = useMemo(() => {
+    const id = receiptSessionId ?? data.session?.id ?? data.history[0]?.id;
+    return id === undefined ? null : closeoutRequest(id, offsetMinutes);
+  }, [receiptSessionId, data, offsetMinutes]);
 
-  /** Run a register mutation once, toast the result, refresh everything. */
-  async function run(action: () => Promise<unknown>, success: string) {
-    if (busy) return false;
+  // Typed text → cents. A movement must be above zero.
+  const movCents = parseMoney(movAmount);
+  const movAmountOk = movCents !== null && movCents > 0;
+  const movReasonOk = movReason.trim() !== '';
+  // `null` until a valid count is typed; Close stays disabled until then.
+  const expectedCents = summary ? wireToCents(summary.expected) : 0;
+  const closeDiff = closeDifference(counted, expectedCents);
+
+  /**
+   * Sends a recorded cash in/out once (the reference is made now, when the button is pressed)
+   * and refreshes: the new row in the list is the confirmation. True when it was saved or the
+   * lookup found it saved. (Opening the drawer lives in OpenDrawerForm, shared with the selling screen.)
+   */
+  async function send<Command extends 'cash_movement_create'>(
+    command: Command,
+    input: CommandInput<Command>,
+  ): Promise<boolean> {
+    if (busy || !recorder) return false;
     setBusy(true);
+    setDialogError(null);
+    clearError();
     try {
-      await action();
-      pushSuccess(success);
+      const outcome = await runWithRecovery(recorder, command, input, () => setChecking(true));
+      // A lost reply that Rust never saw stays stored for the pending banner. Say so and move on.
+      if (outcome.state === 'pending' || outcome.state === 'conflict') showError(errorMessage(outcome.error, t));
       await reload();
       return true;
     } catch (err) {
-      pushError(apiErrorMessage(err, t.messages.saveFailed));
+      setDialogError(errorMessage(err, t));
+      // The drawer is not in the state the screen showed: refresh so it shows the real one.
+      const code = apiErrorCode(err);
+      if (code === 'register_already_open' || code === 'register_closed') await reload();
       return false;
     } finally {
       setBusy(false);
+      setChecking(false);
     }
   }
 
-  async function handleOpen() {
-    const trimmed = openFloat.trim();
-    if (!isNonNegativeAmount(trimmed)) {
-      pushError(t.register.invalidAmount);
-      return;
-    }
+  // The shared open-drawer form saved (or looked up) the opening: show the drawer as it is now.
+  async function handleOpened() {
     setPickedId(null);
-    if (await run(() => api.openRegister(toMoneyString(parseAmount(trimmed) ?? 0), openNote.trim() || undefined), t.register.openSuccess)) {
-      setOpenNote('');
-    }
+    setReceiptSessionId(null);
+    await reload();
   }
 
   function openMovementDialog(kind: MovementKind) {
     setMovKind(kind);
     setMovAmount('');
     setMovReason('');
+    setMovTouched(false);
+    setDialogError(null);
   }
 
   async function handleMovement() {
-    if (!movKind) return;
-    const amount = movAmount.trim();
-    if (!isPositiveAmount(amount)) {
-      pushError(t.register.invalidAmount);
-      return;
-    }
-    if (!movReason.trim()) {
-      pushError(t.register.reasonRequired);
-      return;
-    }
-    const ok = await run(
-      () => api.createCashMovement(movKind, toMoneyString(parseAmount(amount) ?? 0), movReason.trim(), session?.id),
-      t.register.movementRecorded,
-    );
-    if (ok) setMovKind(null);
+    if (!movKind || !session || movCents === null || !movAmountOk || !movReasonOk) return;
+    const input = {
+      client_reference: crypto.randomUUID(),
+      session: session.id,
+      kind: movKind,
+      amount: formatWire(movCents),
+      reason: movReason.trim(),
+    };
+    if (await send('cash_movement_create', input)) setMovKind(null);
   }
 
   function openCloseDialog() {
-    setCounted(summary ? summary.expected : '');
+    // The count always starts empty: the cashier counts the cash, the app never fills it in.
+    setCounted('');
     setCloseNote('');
+    setDialogError(null);
     setCloseDialog(true);
   }
 
-  const expectedNum = parseAmount(summary?.expected) ?? 0;
-  const countedNum = parseAmount(counted.trim());
-  const closeDiff = countedNum === null ? null : remaining(countedNum, expectedNum);
-
   async function handleClose() {
-    if (!session) return;
-    const trimmed = counted.trim();
-    if (!isNonNegativeAmount(trimmed)) {
-      pushError(t.register.invalidAmount);
-      return;
-    }
-    const ok = await run(
-      () => api.closeRegister(session.id, toMoneyString(parseAmount(trimmed) ?? 0), closeNote.trim() || undefined),
-      t.register.closeSuccess,
-    );
-    if (ok) setCloseDialog(false);
-  }
-
-  async function handlePrintClose(id: number) {
+    if (!session || closeDiff === null || busy) return;
     setBusy(true);
+    setDialogError(null);
+    clearError();
     try {
-      const result = await api.getRegisterReceipt(id);
-      setReceiptText(result.receipt);
-      setReceiptSessionId(id);
-      printAfterPaint();
+      const reply = await api.closeRegister(session.id, formatWire(closeDiff.countedCents), closeNote.trim() || undefined);
+      // The close-out summary that opens next is the confirmation.
+      setCloseDialog(false);
+      setClosed(closeoutRequest(reply.session.id, offsetMinutes));
+      setReceiptSessionId(null);
+      await reload();
     } catch (err) {
-      pushError(apiErrorMessage(err, t.messages.saveFailed));
+      if (apiErrorCode(err) === 'register_closed') {
+        // It was closed already: the dialog goes, so the message goes on the page, which shows the real state.
+        setCloseDialog(false);
+        showError(errorMessage(err, t));
+        await reload();
+      } else {
+        setDialogError(errorMessage(err, t));
+      }
     } finally {
       setBusy(false);
     }
   }
 
-  function movementKindLabel(kind: string): string {
+  function movementKindLabel(kind: RegisterMovement['kind']): string {
     if (kind === 'cash_in') return t.register.cashIn;
     if (kind === 'cash_out') return t.register.cashOut;
-    return kind;
+    if (kind === 'sale') return t.payments.kindSale;
+    return t.payments.kindDebt;
   }
 
-  const zSessionId = session?.id ?? lastSession?.id ?? null;
   const isOpen = session?.status === 'open';
 
   return (
     <div className="flex flex-col gap-6">
+      {!closed && printWarning}
       <PageHeader
         title={t.register.title}
         desc={t.pageDescription.register}
@@ -184,19 +237,7 @@ export default function RegisterPage() {
         {!session ? (
           <Panel title={t.register.openRegister}>
             <p className="text-sm opacity-70">{t.register.noOpenSession}</p>
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <Field label={t.register.openingFloat}>
-                <input type="number" min="0" step="0.01" className="input w-full" value={openFloat} onChange={(e) => setOpenFloat(e.target.value)} />
-              </Field>
-              <Field label={t.register.openNote}>
-                <input type="text" className="input w-full" value={openNote} onChange={(e) => setOpenNote(e.target.value)} />
-              </Field>
-            </div>
-            <div className="card-actions justify-end">
-              <Button className="btn-primary btn-sm" loading={busy} onClick={() => void handleOpen()}>
-                {t.common.open}
-              </Button>
-            </div>
+            <OpenDrawerForm onChanged={handleOpened} />
             {lastSession && (
               <div className="rounded-box border border-base-300 bg-base-100 p-4">
                 <h3 className="text-sm font-bold">
@@ -204,8 +245,21 @@ export default function RegisterPage() {
                 </h3>
                 <div className="flex flex-wrap gap-x-6 gap-y-1 pt-2 text-sm">
                   <span className="opacity-70">
-                    {t.register.openedAt}: {formatDateTime(lastSession.opened_at, lang)}
+                    {t.register.openedAt}: <bdi dir="ltr">{formatDateTime(lastSession.opened_at, offsetMinutes)}</bdi>
                   </span>
+                  <span className="opacity-70">
+                    {t.register.openedBy}: {whoText(lastSession.opened_by_username)}
+                  </span>
+                  {lastSession.closed_at !== null && (
+                    <span className="opacity-70">
+                      {t.register.closedAt}: <bdi dir="ltr">{formatDateTime(lastSession.closed_at, offsetMinutes)}</bdi>
+                    </span>
+                  )}
+                  {lastSession.closed_at !== null && (
+                    <span className="opacity-70">
+                      {t.register.closedBy}: {whoText(lastSession.closed_by_username)}
+                    </span>
+                  )}
                   <span>
                     {t.register.opening}: <b>{money(lastSession.opening_float)}</b>
                   </span>
@@ -234,7 +288,7 @@ export default function RegisterPage() {
             actions={<Badge code="open">{t.status.open}</Badge>}
           >
             <p className="text-xs opacity-70">
-              {t.register.openedAt}: {formatDateTime(session.opened_at, lang)}
+              {t.register.openedAt}: <bdi dir="ltr">{formatDateTime(session.opened_at, offsetMinutes)}</bdi> · {t.register.openedBy}: {whoText(session.opened_by_username)}
             </p>
             {summary && (
               <>
@@ -263,31 +317,28 @@ export default function RegisterPage() {
           </Panel>
         )}
 
-        {zSessionId !== null && (
+        {closeout && (
           <Panel
-            title={`${t.register.receiptTitle} — #${receiptSessionId ?? zSessionId}`}
+            title={`${t.register.receiptTitle} — #${closeout.id}`}
             actions={
-              <Button className="btn-sm" loading={busy} onClick={() => void handlePrintClose(zSessionId)}>
+              <Button className="btn-sm" loading={printing.isPrinting(closeout)} disabled={busy} onClick={() => void printing.print(closeout)}>
                 {t.register.printClose}
               </Button>
             }
           >
-            {receiptText !== null && (
-              <div className="hidden print:block">
-                <pre dir="ltr" className="print-area w-fit font-mono text-xs leading-relaxed whitespace-pre-wrap">
-                  {receiptText}
-                </pre>
-              </div>
-            )}
+            <DocumentPreview input={closeout} />
           </Panel>
         )}
 
         <Panel title={`${t.register.movements}${movementsId !== null ? ` — #${movementsId}` : ''}`}>
-          {movements.loading ? (
-            <LoadingBlock rows={3} />
-          ) : movements.data.length === 0 ? (
-            <EmptyBox message={t.register.emptyMovements} />
-          ) : (
+          <Async
+            loading={movements.loading}
+            error={movements.error}
+            onRetry={() => void movements.reload()}
+            empty={movements.data.length === 0}
+            emptyText={emptyMessage('registerMovements', false)}
+            rows={3}
+          >
             <TableBox>
               <table className="table table-zebra">
                 <thead>
@@ -302,24 +353,25 @@ export default function RegisterPage() {
                 <tbody>
                   {movements.data.map((m) => (
                     <tr key={m.id}>
-                      <td className="text-xs">{formatDateTime(m.occurred_at, lang)}</td>
+                      <td className="text-xs"><bdi dir="ltr">{formatDateTime(m.occurred_at, offsetMinutes)}</bdi></td>
                       <td>
                         <Badge code={m.kind}>{movementKindLabel(m.kind)}</Badge>
                       </td>
                       <td className="font-bold">{money(m.amount)}</td>
-                      <td className="text-xs">{m.reason || '—'}</td>
+                      {/* "#20" is isolated left-to-right, or the Arabic words before it draw it as "20#". */}
+                      <td className="text-xs">{m.reason.replace(/#\d+/g, '⁦$&⁩') || '—'}</td>
                       <td className="font-mono text-xs">{m.sale !== null ? `#${m.sale}` : '—'}</td>
                     </tr>
                   ))}
                 </tbody>
               </table>
             </TableBox>
-          )}
+          </Async>
         </Panel>
 
         <Panel title={t.register.history}>
           {history.length === 0 ? (
-            <EmptyBox message={t.register.emptyHistory} />
+            <EmptyBox message={emptyMessage('registerSessions', false)} />
           ) : (
             <TableBox>
               <table className="table table-zebra">
@@ -338,11 +390,24 @@ export default function RegisterPage() {
                 <tbody>
                   {history.map((s) => {
                     const tone = diffTone(s.difference);
+                    const input = closeoutRequest(s.id, offsetMinutes);
                     return (
                       <tr key={s.id} className={s.id === movementsId ? 'bg-base-200' : ''}>
                         <td className="font-mono">#{s.id}</td>
-                        <td className="text-xs">{formatDateTime(s.opened_at, lang)}</td>
-                        <td className="text-xs">{s.closed_at ? formatDateTime(s.closed_at, lang) : '—'}</td>
+                        <td className="text-xs">
+                          <bdi dir="ltr">{formatDateTime(s.opened_at, offsetMinutes)}</bdi>
+                          <div className="opacity-70">
+                            {t.register.openedBy}: {whoText(s.opened_by_username)}
+                          </div>
+                        </td>
+                        <td className="text-xs">
+                          {s.closed_at ? <bdi dir="ltr">{formatDateTime(s.closed_at, offsetMinutes)}</bdi> : '—'}
+                          {s.closed_at && (
+                            <div className="opacity-70">
+                              {t.register.closedBy}: {whoText(s.closed_by_username)}
+                            </div>
+                          )}
+                        </td>
                         <td>{money(s.opening_float)}</td>
                         <td>{orDash(s.expected_total)}</td>
                         <td>{orDash(s.closing_count)}</td>
@@ -354,9 +419,12 @@ export default function RegisterPage() {
                             <button type="button" className="btn btn-ghost btn-xs" onClick={() => setPickedId(s.id)}>
                               {t.common.view}
                             </button>
-                            <button type="button" className="btn btn-ghost btn-xs" disabled={busy} onClick={() => void handlePrintClose(s.id)}>
+                            <Button className="btn-ghost btn-xs" loading={printing.isPrinting(input)} disabled={busy} onClick={() => {
+                              setReceiptSessionId(s.id);
+                              void printing.print(input);
+                            }}>
                               {t.common.print}
-                            </button>
+                            </Button>
                           </div>
                         </td>
                       </tr>
@@ -379,18 +447,42 @@ export default function RegisterPage() {
               <button type="button" className="btn btn-sm" disabled={busy} onClick={() => setMovKind(null)}>
                 {t.common.cancel}
               </button>
-              <Button className="btn-primary btn-sm" loading={busy} onClick={() => void handleMovement()}>
+              <Button className="btn-primary btn-sm" loading={busy} disabled={!movAmountOk || !movReasonOk || !recorder} onClick={() => void handleMovement()}>
                 {t.common.confirm}
               </Button>
             </>
           }
         >
-          <Field label={t.forms.amount}>
-            <input type="number" min="0" step="0.01" className="input w-full" value={movAmount} autoFocus onChange={(e) => setMovAmount(e.target.value)} />
+          <Field label={t.forms.amount} hint={movTouched && !movAmountOk && <span className="text-error">{t.debts.invalidAmount}</span>}>
+            <input
+              type="text"
+              inputMode="decimal"
+              className={`input w-full ${movTouched && !movAmountOk ? 'input-error' : ''}`}
+              value={movAmount}
+              autoFocus
+              onChange={(e) => {
+                setMovAmount(e.target.value);
+                setMovTouched(true);
+              }}
+            />
           </Field>
-          <Field label={t.register.reason}>
-            <input type="text" className="input w-full" value={movReason} onChange={(e) => setMovReason(e.target.value)} />
+          <Field label={t.register.reason} hint={movTouched && !movReasonOk && <span className="text-error">{t.register.reasonRequired}</span>}>
+            <input
+              type="text"
+              className={`input w-full ${movTouched && !movReasonOk ? 'input-error' : ''}`}
+              value={movReason}
+              onChange={(e) => {
+                setMovReason(e.target.value);
+                setMovTouched(true);
+              }}
+            />
           </Field>
+          {checking && <p className="text-xs opacity-70">{t.register.checking}</p>}
+          {dialogError !== null && (
+            <Banner kind="error" onClose={() => setDialogError(null)}>
+              {dialogError}
+            </Banner>
+          )}
         </Modal>
       )}
 
@@ -404,31 +496,82 @@ export default function RegisterPage() {
               <button type="button" className="btn btn-sm" disabled={busy} onClick={() => setCloseDialog(false)}>
                 {t.common.cancel}
               </button>
-              <Button className="btn-error btn-sm" loading={busy} onClick={() => void handleClose()}>
+              <Button className="btn-error btn-sm" loading={busy} disabled={closeDiff === null} onClick={() => void handleClose()}>
                 {t.register.confirmClose}
               </Button>
             </>
           }
         >
-          <p className="py-2 text-sm opacity-70">{t.register.countedHint}</p>
-          <p className="text-sm">
-            {t.register.expectedTotal}: <b>{money(expectedNum)}</b>
-          </p>
-          <Field
-            label={t.register.countedTotal}
-            hint={
-              closeDiff !== null && (
-                <span className={`font-bold ${TONE_CLASS[diffTone(closeDiff)]}`}>
-                  {t.register.difference}: {money(closeDiff)} ({toneLabel[diffTone(closeDiff)]})
-                </span>
-              )
-            }
-          >
-            <input type="number" min="0" step="0.01" className="input w-full" value={counted} onChange={(e) => setCounted(e.target.value)} />
+          {summary && (
+            <div className="mt-2 rounded-box bg-base-200 p-3">
+              <p className="text-sm">
+                {t.register.shouldHave}: <b className="text-lg">{money(summary.expected)}</b>
+              </p>
+              <p className="pt-1 text-xs opacity-70">
+                {t.register.shouldHaveFormula
+                  .replace('{start}', formatAmount(summary.opening, lang))
+                  .replace('{sales}', formatAmount(summary.sales_cash_total, lang))
+                  .replace('{debts}', formatAmount(summary.debt_cash_total, lang))
+                  .replace('{cashIn}', formatAmount(summary.cash_in_total, lang))
+                  .replace('{cashOut}', formatAmount(summary.cash_out_total, lang))}
+              </p>
+            </div>
+          )}
+          <Field label={t.register.countedTotal}>
+            <input
+              type="text"
+              inputMode="decimal"
+              className={`input w-full ${closeDiff === null && counted.trim() !== '' ? 'input-error' : ''}`}
+              value={counted}
+              autoFocus
+              onChange={(e) => setCounted(e.target.value)}
+            />
           </Field>
+          {/* One fixed-height line, so the dialog does not jump as the cashier types. */}
+          <p className="min-h-7 text-sm" aria-live="polite">
+            {closeDiff === null ? (
+              counted.trim() === '' ? (
+                <span className="opacity-70">{t.register.countedHint}</span>
+              ) : (
+                <span className="text-error">{t.register.invalidAmount}</span>
+              )
+            ) : (
+              <span className={`text-lg font-bold ${liveDiffClass(closeDiff.differenceCents)}`}>
+                {t.register.difference}: {formatCents(closeDiff.differenceCents, lang, currency)} ({toneLabel[toneOfCents(closeDiff.differenceCents)]})
+              </span>
+            )}
+          </p>
           <Field label={t.register.closeNote}>
             <input type="text" className="input w-full" value={closeNote} onChange={(e) => setCloseNote(e.target.value)} />
           </Field>
+          {dialogError !== null && (
+            <Banner kind="error" onClose={() => setDialogError(null)}>
+              {dialogError}
+            </Banner>
+          )}
+        </Modal>
+      )}
+
+      {closed && (
+        <Modal
+          title={`${t.register.closeSuccess} #${closed.id}`}
+          onClose={() => setClosed(null)}
+          className="max-w-sm"
+          actions={
+            <>
+              <Button className="btn-primary btn-sm" loading={printing.isPrinting(closed)} onClick={() => void printing.print(closed)}>
+                {t.register.printClose}
+              </Button>
+              <button type="button" className="btn btn-sm" onClick={() => setClosed(null)}>
+                {t.common.close}
+              </button>
+            </>
+          }
+        >
+          <div className="mt-3 flex flex-col gap-3">
+            {printing.failure?.input.id === closed.id && printWarning}
+            <DocumentPreview input={closed} />
+          </div>
         </Modal>
       )}
     </div>

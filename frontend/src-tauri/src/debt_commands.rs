@@ -2,9 +2,7 @@
 #![cfg(windows)]
 
 use crate::{
-    debt_payments,
-    debt_statement::{self, DebtStatementNotice},
-    debt_writes, debts,
+    debt_payments, debt_statement, debt_writes, debts,
     dto::{
         self, AuthEnvelope, ById, Customer, CustomerLedger, Debt, DebtCreate, DebtCreated,
         DebtFilter, DebtPaymentCreate, DebtPaymentCreated, DebtUpdate, DeleteResult, Empty,
@@ -76,10 +74,7 @@ pub fn customer_ledger(store: &Store, body: Value) -> Result<CustomerLedger> {
     debts::customer_ledger(store, &request.session_id, &request.input)
 }
 
-pub fn debt_statement(
-    store: &Store,
-    body: Value,
-) -> Result<(Receipt, Option<DebtStatementNotice>)> {
+pub fn debt_statement(store: &Store, body: Value) -> Result<Receipt> {
     let request = dto::decode::<AuthEnvelope<Customer>>(body)?.request;
     debt_statement::debt_statement(store, &request.session_id, &request.input)
 }

@@ -1,127 +1,255 @@
-import { useEffect, useRef, useState } from 'react';
-import { api, apiErrorMessage } from '../api/client';
+import { useCallback, useState } from 'react';
+import { api, errorMessage } from '../api/client';
+import type { DocumentRequest } from '../api/contracts';
 import { useAuth } from '../auth/AuthContext';
-import { useToast } from '../components/Toast';
-import { Async, Button, Field, Panel } from '../components/ui';
+import BackupPanel from '../components/BackupPanel';
+import PrintWarning from '../components/PrintWarning';
+import { useDocumentPrint, type PrinterSettingsLink } from '../components/useDocumentPrint';
+import { Async, Button, ErrorAlert, Field, Modal, Panel } from '../components/ui';
+import { useLoad } from '../hooks';
 import { useLanguage } from '../i18n/useLanguage';
+import { useShopSettings } from '../settings/ShopSettingsProvider';
+import { settingsChanges, type ShopSettings } from '../settings/shopSettings';
+import { currencyNeedsConfirm } from '../utils/currencyNeedsConfirm';
+import { localOffsetMinutes } from '../utils/dates';
 
-/** Settings: Shop, receipt, language, currency, auto-print. Paper width is intentionally ignored — browser print dialog handles it. */
-export default function SettingsPage() {
-  const { t, lang, setLanguage, setCurrency: setContextCurrency } = useLanguage();
+// The Save button sits in the bar at the bottom of the page, outside the form element, and points at it by this id.
+const FORM_ID = 'settings-form';
+
+// Outer spaces never count. (Only fields the owner edited are cleaned, so an untouched form is never "changed".)
+function cleanEdits(edits: Partial<ShopSettings>): Partial<ShopSettings> {
+  const clean = { ...edits };
+  if (clean.shopName !== undefined) clean.shopName = clean.shopName.trim();
+  if (clean.currency !== undefined) clean.currency = clean.currency.trim().toUpperCase();
+  if (clean.receiptHeader !== undefined) clean.receiptHeader = clean.receiptHeader.trim();
+  if (clean.receiptFooter !== undefined) clean.receiptFooter = clean.receiptFooter.trim();
+  return clean;
+}
+
+// How many sales are on record, cancelled ones too (their receipts show the currency as well):
+// the all-time report's order count plus its cancelled count.
+async function countSales(): Promise<number> {
+  try {
+    const report = await api.getSalesReport({});
+    return report.summary.order_count + report.cancelled.count;
+  } catch {
+    // Cannot tell, so ask anyway: a question nobody needed costs less than relabelled old sales.
+    return 1;
+  }
+}
+
+export default function SettingsPage({ openPrinterSettings }: PrinterSettingsLink) {
+  const { t, setLanguage } = useLanguage();
   const { isAdmin } = useAuth();
-  const { pushError, pushSuccess } = useToast();
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
-  const [currency, setCurrency] = useState('SYP');
-  const [autoPrint, setAutoPrint] = useState(true);
-  const [shopName, setShopName] = useState('');
-  const [receiptHeader, setReceiptHeader] = useState('');
-  const [receiptFooter, setReceiptFooter] = useState('');
+  const { settings, loaded, failed, reload } = useShopSettings();
+  const printing = useDocumentPrint();
+  const fetchPrinters = useCallback(() => isAdmin ? api.printersList() : Promise.resolve([]), [isAdmin]);
+  const printers = useLoad(fetchPrinters, []);
+  const testInput: DocumentRequest = { kind: 'test', utc_offset_minutes: localOffsetMinutes() };
+  // What the owner changed since the last load. The form is the saved settings plus these.
+  const [edits, setEdits] = useState<Partial<ShopSettings>>({});
   const [saving, setSaving] = useState(false);
-  const saveFailedText = useRef(t.messages.saveFailed);
-  useEffect(() => {
-    saveFailedText.current = t.messages.saveFailed;
-  }, [t.messages.saveFailed]);
+  // True while the "change the currency?" question is open.
+  const [askCurrency, setAskCurrency] = useState(false);
+  // What went wrong: a field left empty shows at that field; Rust's refusal shows in the Save bar, beside the button that was pressed.
+  const [emptyFields, setEmptyFields] = useState<{ shopName?: true; currency?: true }>({});
+  const [saveError, setSaveError] = useState<string | null>(null);
 
-  // Load once on mount. Language comes from the local UI preference, not the backend, so opening Settings never flips it.
-  useEffect(() => {
-    let live = true;
-    api
-      .listSettings()
-      .then((page) => {
-        if (!live) return;
-        const map = Object.fromEntries(page.results.map((row) => [row.key, row.value]));
-        setCurrency(map.currency ?? 'SYP');
-        setAutoPrint((map.auto_print ?? '1') !== '0');
-        setShopName(map.shop_name ?? '');
-        setReceiptHeader(map.receipt_header ?? '');
-        setReceiptFooter(map.receipt_footer ?? '');
-        setLoading(false);
-      })
-      .catch((err: unknown) => {
-        if (!live) return;
-        const message = apiErrorMessage(err, saveFailedText.current);
-        setLoadError(message);
-        pushError(message);
-        setLoading(false);
-      });
-    return () => {
-      live = false;
-    };
-  }, [pushError]);
+  const form: ShopSettings = { ...settings, ...edits };
+  const changes = settingsChanges(settings, { ...settings, ...cleanEdits(edits) });
+  const hasChanges = Object.keys(changes).length > 0;
+  const printerChanged = changes.printer_name !== undefined || changes.paper_width !== undefined;
+  const edit = (change: Partial<ShopSettings>) => {
+    setEmptyFields({});
+    setEdits((prev) => ({ ...prev, ...change }));
+  };
 
-  async function handleSave(event: React.FormEvent) {
-    event.preventDefault();
+  // The bar going away is the owner's confirmation that it worked.
+  async function save() {
     setSaving(true);
+    setSaveError(null);
     try {
-      const cleanCurrency = currency.trim().toUpperCase() || 'SYP';
-      await api.updateSetting('currency', cleanCurrency);
-      setContextCurrency(cleanCurrency);
-      await api.updateSetting('auto_print', autoPrint ? '1' : '0');
-      await api.updateSetting('shop_name', shopName.trim());
-      await api.updateSetting('receipt_header', receiptHeader.trim());
-      await api.updateSetting('receipt_footer', receiptFooter.trim());
-      await api.updateSetting('language', lang);
-      pushSuccess(t.messages.changesSaved);
+      await api.saveSettings(changes);
+      await reload();
+      setEdits({});
+      // This PC follows the language that was just saved.
+      if (changes.language !== undefined) setLanguage(changes.language);
     } catch (err) {
-      pushError(apiErrorMessage(err, t.messages.saveFailed));
+      setSaveError(errorMessage(err, t));
     } finally {
       setSaving(false);
     }
   }
 
+  async function handleSave(event: React.FormEvent) {
+    event.preventDefault();
+    if (!hasChanges || saving) return;
+    setSaveError(null);
+    if (changes.shop_name === '' || changes.currency === '') {
+      setEmptyFields({
+        ...(changes.shop_name === '' ? { shopName: true as const } : {}),
+        ...(changes.currency === '' ? { currency: true as const } : {}),
+      });
+      return;
+    }
+    if (changes.currency !== undefined) {
+      setSaving(true);
+      const salesCount = await countSales();
+      setSaving(false);
+      if (currencyNeedsConfirm(settings.currency, changes.currency, salesCount)) {
+        setAskCurrency(true);
+        return;
+      }
+    }
+    await save();
+  }
+
+  async function handleConfirmCurrency() {
+    setAskCurrency(false);
+    await save();
+  }
+
   return (
-    <Async loading={loading} error={loadError} onRetry={() => window.location.reload()} rows={4}>
-      <form onSubmit={handleSave} className="flex flex-col gap-6">
-        <Panel title={t.forms.shopName}>
-          <Field label={t.forms.shopName}>
-            <input type="text" className="input w-full sm:max-w-xs" value={shopName} onChange={(e) => setShopName(e.target.value)} maxLength={100} />
-          </Field>
-        </Panel>
-
-        <Panel title={t.settingsPage.languageLabel}>
-          <Field label={t.settingsPage.languageLabel}>
-            <select className="select w-full sm:max-w-xs" value={lang} onChange={(e) => setLanguage(e.target.value === 'en' ? 'en' : 'ar')}>
-              <option value="ar">العربية</option>
-              <option value="en">English</option>
-            </select>
-          </Field>
-        </Panel>
-
-        <Panel title={t.forms.currency}>
-          <Field label={t.forms.currency}>
-            <input
-              type="text"
-              className="input w-full font-mono uppercase sm:max-w-xs"
-              value={currency}
-              onChange={(e) => setCurrency(e.target.value)}
-              placeholder="SYP"
-              maxLength={10}
-            />
-          </Field>
-        </Panel>
-
-        <Panel title={t.receipt.title}>
-          <div className="grid gap-4 sm:grid-cols-2">
-            <Field label={t.forms.receiptHeader}>
-              <input type="text" className="input w-full" value={receiptHeader} onChange={(e) => setReceiptHeader(e.target.value)} maxLength={200} />
+    <div className="flex flex-col gap-6">
+      <PrintWarning printing={printing} openPrinterSettings={openPrinterSettings} retryDisabled={saving || printerChanged} />
+      <Async
+        loading={!loaded && !failed}
+        error={!loaded && failed ? t.settingsPage.loadFailed : null}
+        onRetry={() => void reload()}
+        rows={4}
+      >
+        <form id={FORM_ID} noValidate onSubmit={handleSave} className="flex flex-col gap-6">
+          <Panel title={t.forms.shopName}>
+            <Field label={t.forms.shopName} hint={emptyFields.shopName && <span className="text-error">{t.messages.fieldRequired}</span>}>
+              <input
+                type="text"
+                className={`input w-full sm:max-w-xs ${emptyFields.shopName ? 'input-error' : ''}`}
+                value={form.shopName}
+                onChange={(e) => edit({ shopName: e.target.value })}
+                maxLength={100}
+                aria-invalid={emptyFields.shopName === true}
+              />
             </Field>
-            <Field label={t.forms.receiptFooter}>
-              <input type="text" className="input w-full" value={receiptFooter} onChange={(e) => setReceiptFooter(e.target.value)} maxLength={200} />
+          </Panel>
+
+          <Panel title={t.settingsPage.languageLabel}>
+            <Field label={t.settingsPage.languageLabel}>
+              <select className="select w-full sm:max-w-xs" value={form.language} onChange={(e) => edit({ language: e.target.value === 'en' ? 'en' : 'ar' })}>
+                <option value="ar">{t.shell.switchToArabic}</option>
+                <option value="en">{t.shell.switchToEnglish}</option>
+              </select>
             </Field>
-          </div>
-          <label className="label gap-3 py-2 text-base-content">
-            <input type="checkbox" className="toggle" checked={autoPrint} onChange={(e) => setAutoPrint(e.target.checked)} />
-            {t.forms.autoPrint}
-          </label>
-          <div className="card-actions items-center justify-end border-t border-base-300 pt-4">
-            {!isAdmin && <span className="me-auto text-xs opacity-60">{t.messages.forbidden}</span>}
-            <Button type="submit" className="btn-primary" loading={saving} disabled={!isAdmin}>
-              {t.common.save}
-            </Button>
-          </div>
-        </Panel>
-      </form>
-    </Async>
+          </Panel>
+
+          <Panel title={t.forms.currency}>
+            <Field label={t.forms.currency} hint={emptyFields.currency && <span className="text-error">{t.messages.fieldRequired}</span>}>
+              <input
+                type="text"
+                className={`input w-full font-mono uppercase sm:max-w-xs ${emptyFields.currency ? 'input-error' : ''}`}
+                value={form.currency}
+                onChange={(e) => edit({ currency: e.target.value })}
+                placeholder="SYP"
+                maxLength={10}
+                aria-invalid={emptyFields.currency === true}
+              />
+            </Field>
+          </Panel>
+
+          <Panel title={t.receipt.title}>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Field label={t.forms.receiptHeader}>
+                <input type="text" className="input w-full" value={form.receiptHeader} onChange={(e) => edit({ receiptHeader: e.target.value })} maxLength={200} />
+              </Field>
+              <Field label={t.forms.receiptFooter}>
+                <input type="text" className="input w-full" value={form.receiptFooter} onChange={(e) => edit({ receiptFooter: e.target.value })} maxLength={200} />
+              </Field>
+            </div>
+          </Panel>
+
+          {isAdmin && (
+            <div id="printer-settings">
+              <Panel title={t.printing.printer}>
+                {printers.error && <ErrorAlert message={printers.error} onRetry={() => void printers.reload()} />}
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <Field label={t.printing.printer}>
+                    <select className="select w-full" aria-label={t.printing.printer} aria-busy={printers.loading}
+                      value={form.printerName} onChange={(e) => edit({ printerName: e.target.value })}>
+                      <option value="">{t.printing.windowsDefault}</option>
+                      {form.printerName !== '' && !printers.data.some(({ name }) => name === form.printerName) && (
+                        <option value={form.printerName}>{form.printerName}</option>
+                      )}
+                      {printers.data.map(({ name }) => <option key={name} value={name}>{name}</option>)}
+                    </select>
+                  </Field>
+                  <Field label={t.printing.paperWidth}>
+                    <select className="select w-full" aria-label={t.printing.paperWidth} value={form.paperWidth}
+                      onChange={(e) => edit({ paperWidth: e.target.value === '58' ? '58' : '80' })}>
+                      <option value="58">{t.printing.width58}</option>
+                      <option value="80">{t.printing.width80}</option>
+                    </select>
+                  </Field>
+                </div>
+                <label className="label gap-3 py-2 text-base-content">
+                  <input type="checkbox" className="toggle" checked={form.autoPrint} onChange={(e) => edit({ autoPrint: e.target.checked })} />
+                  {t.forms.autoPrint}
+                </label>
+                <div className="flex flex-wrap items-center gap-3">
+                  <Button className="btn-sm" loading={printing.isPrinting(testInput)} disabled={saving || printerChanged}
+                    onClick={() => void printing.print(testInput)}>
+                    {t.printing.test}
+                  </Button>
+                  {printerChanged && <p className="text-sm text-base-content/70">{t.printing.saveBeforeTest}</p>}
+                </div>
+              </Panel>
+            </div>
+          )}
+        </form>
+      </Async>
+
+      {isAdmin && <BackupPanel />}
+
+      {hasChanges && (
+        <div className="sticky bottom-0 z-10 -mx-4 flex flex-wrap items-center justify-end gap-3 border-t border-base-300 bg-base-100 px-4 py-3 shadow-lg lg:-mx-6 lg:px-6">
+          {saveError !== null ? (
+            <span role="alert" className="me-auto text-sm text-error">{saveError}</span>
+          ) : (
+            <span className="me-auto text-sm">{isAdmin ? t.settingsPage.unsaved : t.messages.forbidden}</span>
+          )}
+          <Button
+            disabled={saving}
+            onClick={() => {
+              setEdits({});
+              setEmptyFields({});
+              setSaveError(null);
+            }}
+          >
+            {t.settingsPage.discard}
+          </Button>
+          <Button type="submit" form={FORM_ID} className="btn-primary" loading={saving} disabled={!isAdmin}>
+            {t.common.save}
+          </Button>
+        </div>
+      )}
+
+      {askCurrency && (
+        <Modal
+          title={t.settingsPage.currencyTitle}
+          onClose={() => setAskCurrency(false)}
+          className="max-w-md"
+          actions={
+            <>
+              <button type="button" className="btn btn-sm" onClick={() => setAskCurrency(false)}>
+                {t.common.cancel}
+              </button>
+              <Button className="btn-primary btn-sm" onClick={() => void handleConfirmCurrency()}>
+                {t.settingsPage.currencyConfirm}
+              </Button>
+            </>
+          }
+        >
+          <p className="py-2">{t.settingsPage.currencyWarning}</p>
+        </Modal>
+      )}
+    </div>
   );
 }

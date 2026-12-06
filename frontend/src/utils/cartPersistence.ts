@@ -11,6 +11,8 @@ const cartLineSchema = saleInput.lines.element.extend({
   product: idSchema,
   product_name: z.string(),
   variant_name: z.string(),
+  // Set by applyPriceChanges for a size the shop has switched off.
+  unavailable: z.boolean().optional(),
 })
 
 const checkoutDraftSchema = z.strictObject({
@@ -18,6 +20,8 @@ const checkoutDraftSchema = z.strictObject({
   checkoutOpen: z.boolean(),
   checkoutStatus: z.enum(['paid', 'partial', 'debt']),
   payAmount: z.string(),
+  // The cash typed in the Pay panel. A cart saved before this was kept has none: that reads as "".
+  received: z.string().default(''),
   customerName: z.string(),
   clientReference: z.literal('').or(saleInput.client_reference),
   note: z.string(),
@@ -96,9 +100,22 @@ export function createCartPersistence(
     return { kind: 'invalid-record' }
   }
 
+  // A saved cart that does not fit the schema (damaged, or from an older version) can never be
+  // used, and `save` refuses to write over it. Remove it, so the cashier starts with an empty cart
+  // that can be saved. If it cannot be removed, report the bad record as before.
+  function discardInvalidRecord(invalid: ReadFailure): CartDraftLoadResult {
+    try {
+      getStorage()?.removeItem(key)
+      return { kind: 'missing' }
+    } catch {
+      return invalid
+    }
+  }
+
   return {
     load(): CartDraftLoadResult {
       const existing = read()
+      if (existing.kind === 'invalid-record') return discardInvalidRecord(existing)
       if (existing.kind !== 'readable') return existing
       return existing.draft === null ? { kind: 'missing' } : { kind: 'loaded', draft: existing.draft }
     },

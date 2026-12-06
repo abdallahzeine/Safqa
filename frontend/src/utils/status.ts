@@ -8,6 +8,8 @@ const TONE: Record<string, string> = {
   partial: 'badge-warning',
   open: 'badge-warning',
   debt: 'badge-secondary',
+  later: 'badge-secondary',
+  part: 'badge-warning',
   debt_payment: 'badge-secondary',
   cancelled: 'badge-error',
   cash_out: 'badge-error',

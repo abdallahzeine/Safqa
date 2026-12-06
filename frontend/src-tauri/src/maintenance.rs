@@ -7,20 +7,22 @@
 pub use windows::{
     Activated, CorruptRestore, CorruptRestoreOutcome, FreshActivation, HealthyRestore,
     PreparedImage, Reconciled, RestoreOutcome, RestorePreparationError, RetiredCorruptRestore,
-    RetiredRestore, StorageReconciled, prepare_corrupt_restore, prepare_fresh,
+    RetiredRestore, StorageReconciled, close_aborted_fresh, prepare_corrupt_restore, prepare_fresh,
     prepare_healthy_restore, publish_corrupt_restore, publish_fresh, publish_healthy_restore,
     reconcile_fresh, reconcile_storage, retire_corrupt_restore, retire_healthy_restore,
 };
 
 #[cfg(windows)]
-pub(crate) use windows::move_absent;
+pub(crate) use windows::{move_absent, unfinished_operation};
 
 #[cfg(windows)]
 mod windows {
     use crate::{
         backup,
-        db::{self, Database, Identity, Paths},
+        db::{self, Database, Identity, OpenFailure, Paths},
+        dto::RecoveryReason,
         error::{ApiError, Result},
+        failure_log::record_startup_recovery,
         migrations::SCHEMA_VERSION,
     };
     use rusqlite::{Connection, OpenFlags, TransactionBehavior};
@@ -35,14 +37,24 @@ mod windows {
     use uuid::Uuid;
     use windows_sys::Win32::Foundation::GENERIC_READ;
     use windows_sys::Win32::Storage::FileSystem::{
-        BY_HANDLE_FILE_INFORMATION, DELETE, FILE_ATTRIBUTE_REPARSE_POINT,
+        BY_HANDLE_FILE_INFORMATION, DELETE, FILE_ATTRIBUTE_REPARSE_POINT, FILE_DISPOSITION_INFO,
         FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_LIST_DIRECTORY,
-        FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, GetDriveTypeW,
-        GetFileInformationByHandle, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+        FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, FileDispositionInfo,
+        GetDriveTypeW, GetFileInformationByHandle, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+        SetFileInformationByHandle,
     };
 
     const IMAGE: &str = "activation.sqlite3";
     const SIDECARS: &[&str] = &["-wal", "-shm", "-journal"];
+    const PREPARING_PREFIX: &str = ".preparing-";
+    const DOCUMENTS: &[&str] = &[
+        "manifest.json",
+        "published.json",
+        "complete.json",
+        "aborted.json",
+        "retired.json",
+        "reverting.json",
+    ];
 
     pub struct PreparedImage<'a> {
         pub path: &'a Path,
@@ -86,6 +98,23 @@ mod windows {
         dataset_epoch: String,
         created_at_utc: String,
         origin: String,
+    }
+    impl RecordedIdentity {
+        fn same_dataset(&self, other: &Self) -> bool {
+            self.database_uuid == other.database_uuid
+                && self.dataset_epoch == other.dataset_epoch
+                && self.created_at_utc == other.created_at_utc
+                && self.origin == other.origin
+        }
+
+        fn matches_database(&self, identity: &Identity, exact: bool) -> bool {
+            let actual = Self::from(identity);
+            if exact {
+                self == &actual
+            } else {
+                self.schema_version <= actual.schema_version && self.same_dataset(&actual)
+            }
+        }
     }
     impl From<&Identity> for RecordedIdentity {
         fn from(identity: &Identity) -> Self {
@@ -431,12 +460,6 @@ mod windows {
             .close()
             .map_err(|(_, error)| ApiError::from(error))?;
         no_sidecars(path)?;
-        if identity.schema_version != SCHEMA_VERSION {
-            return Err(ApiError::new(
-                "unsupported_schema",
-                "This schema is not supported.",
-            ));
-        }
         Ok(identity)
     }
     fn sync(path: &Path) -> Result<()> {
@@ -478,6 +501,97 @@ mod windows {
         sync(&directory.join(name))?;
         Ok(())
     }
+    fn create_preparation(owned: &Owned, id: Uuid) -> Result<PathBuf> {
+        let scratch = owned.paths.recovery.join(format!("{PREPARING_PREFIX}{id}"));
+        fs::create_dir(&scratch)?;
+        Ok(scratch)
+    }
+
+    fn publish_manifest(owned: &mut Owned, scratch: &Path, manifest: &Manifest) -> Result<()> {
+        let pin = pin_directory(scratch)?;
+        write_document(scratch, "manifest.json", manifest)?;
+        drop(pin);
+        let directory = owned.operation_directory(manifest.operation_id);
+        move_absent(scratch, &directory)?;
+        owned.pins.push(pin_directory(&directory)?);
+        Ok(())
+    }
+
+    fn archive_preparation(owned: &mut Owned, directory: &Path, id: Uuid) -> Result<()> {
+        if !exists(&owned.paths.staging)? {
+            fs::create_dir(&owned.paths.staging)?;
+            owned.pins.push(pin_directory(&owned.paths.staging)?);
+        }
+        move_absent(
+            directory,
+            &owned
+                .paths
+                .staging
+                .join(format!("abandoned-preparation-{id}")),
+        )
+    }
+
+    fn clear_pending_documents(
+        directory: &Path,
+        volume: u32,
+        entries: &mut BTreeSet<String>,
+    ) -> Result<()> {
+        let mut pending = Vec::new();
+        for &name in DOCUMENTS {
+            let temporary = format!("{name}.pending");
+            if entries.contains(&temporary) {
+                if entries.contains(name) {
+                    return Err(recovery());
+                }
+                pending.push(temporary);
+            }
+        }
+        for temporary in pending {
+            let file = move_locked_file(&directory.join(&temporary), volume)?;
+            let disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
+            // Delete only the checked file, with the operation directory still pinned.
+            if unsafe {
+                SetFileInformationByHandle(
+                    file.as_raw_handle(),
+                    FileDispositionInfo,
+                    (&disposition as *const FILE_DISPOSITION_INFO).cast(),
+                    std::mem::size_of::<FILE_DISPOSITION_INFO>() as u32,
+                )
+            } == 0
+            {
+                return Err(io::Error::last_os_error().into());
+            }
+            drop(file);
+            entries.remove(&temporary);
+        }
+        Ok(())
+    }
+
+    fn verify_unpublished_directory(directory: &Path, entries: &BTreeSet<String>) -> Result<()> {
+        // Before scratch directories were used, fresh and healthy preparations at most
+        // began writing a manifest. Corrupt preparation also copied evidence, but
+        // retire could only move live files into originals after reading the manifest.
+        if entries.iter().any(|name| {
+            !matches!(
+                name.as_str(),
+                "manifest.json.pending" | "evidence" | "originals"
+            )
+        }) {
+            return Err(recovery());
+        }
+        if entries.contains("evidence") {
+            pin_directory(&directory.join("evidence"))?;
+        }
+        if entries.contains("originals") {
+            let originals = directory.join("originals");
+            let _pin = pin_directory(&originals)?;
+            if !names(&originals)?.is_empty() {
+                return Err(recovery());
+            }
+        }
+        Ok(())
+    }
+
     fn names(directory: &Path) -> Result<BTreeSet<String>> {
         fs::read_dir(directory)?
             .map(|entry| entry?.file_name().into_string().map_err(|_| recovery()))
@@ -496,7 +610,7 @@ mod windows {
         let value = serde_json::from_slice(&bytes).map_err(|_| recovery())?;
         Ok((value, db::sha256(&bytes)))
     }
-    // Legacy startup remains deliberately conservative: exactly one fresh v1 operation.
+    // Fresh setup reconciliation accepts exactly one fresh activation operation.
     fn load(owned: &mut Owned) -> Result<Option<Evidence>> {
         let mut records = load_records(owned)?;
         if records.is_empty() {
@@ -508,7 +622,7 @@ mod windows {
         Ok(records.pop())
     }
     fn identity_shape(identity: &RecordedIdentity) -> bool {
-        identity.schema_version == SCHEMA_VERSION
+        (1..=SCHEMA_VERSION).contains(&identity.schema_version)
             && uuid_shape(&identity.database_uuid)
             && uuid_shape(&identity.dataset_epoch)
             && crate::time::UtcMicros::parse(&identity.created_at_utc).is_ok()
@@ -520,16 +634,32 @@ mod windows {
         }
         let mut records = Vec::new();
         for name in names(&owned.paths.recovery)? {
+            if let Some(id) = name
+                .strip_prefix(PREPARING_PREFIX)
+                .filter(|id| uuid_shape(id))
+            {
+                let id = Uuid::parse_str(id).map_err(|_| recovery())?;
+                let scratch = owned.paths.recovery.join(name);
+                pin_directory(&scratch)?;
+                archive_preparation(owned, &scratch, id)?;
+                continue;
+            }
             if !uuid_shape(&name) {
                 return Err(recovery());
             }
             let id = Uuid::parse_str(&name).map_err(|_| recovery())?;
             let directory = owned.operation_directory(id);
-            owned.pins.push(pin_directory(&directory)?);
-            let entries = names(&directory)?;
+            let pin = pin_directory(&directory)?;
+            let mut entries = names(&directory)?;
             if !entries.contains("manifest.json") {
-                return Err(recovery());
+                verify_unpublished_directory(&directory, &entries)?;
+                clear_pending_documents(&directory, owned.volume, &mut entries)?;
+                drop(pin);
+                archive_preparation(owned, &directory, id)?;
+                continue;
             }
+            owned.pins.push(pin);
+            clear_pending_documents(&directory, owned.volume, &mut entries)?;
             let (manifest, hash): (Manifest, _) =
                 read_document(&directory.join("manifest.json"), owned.volume)?;
             let healthy = manifest.operation == Kind::HealthyRestore;
@@ -546,7 +676,6 @@ mod windows {
                 || manifest.phase != Phase::Prepared
                 || !hash_shape(&manifest.candidate_sha256)
                 || !identity_shape(&manifest.new_identity)
-                || manifest.candidate_path != owned.candidate_directory(&manifest).join(IMAGE)
             {
                 return Err(recovery());
             }
@@ -586,11 +715,6 @@ mod windows {
             }) {
                 return Err(recovery());
             }
-            let candidate_dir = owned.candidate_directory(&manifest);
-            owned.pins.push(pin_directory(&candidate_dir)?);
-            if names(&candidate_dir)?.iter().any(|name| name != IMAGE) {
-                return Err(recovery());
-            }
             for (name, phase) in [
                 ("published.json", Phase::Published),
                 ("complete.json", Phase::Complete),
@@ -626,6 +750,29 @@ mod windows {
             {
                 return Err(recovery());
             }
+            // Once fresh activation is complete, its old absolute candidate path is
+            // historical. Only inspect the staging directory under the current root.
+            let completed_fresh =
+                evidence.complete && evidence.manifest.operation == Kind::FreshActivation;
+            let candidate_dir = owned.candidate_directory(&evidence.manifest);
+            if !completed_fresh && evidence.manifest.candidate_path != candidate_dir.join(IMAGE) {
+                return Err(ApiError::new(
+                    "recovery_required",
+                    "The recovery manifest candidate path does not match the shop's staging path.",
+                ));
+            }
+            if !completed_fresh || exists(&candidate_dir)? {
+                owned.pins.push(pin_directory(&candidate_dir)?);
+                if names(&candidate_dir)?
+                    .iter()
+                    .any(|name| completed_fresh || name != IMAGE)
+                {
+                    return Err(ApiError::new(
+                        "recovery_required",
+                        "Unexpected files in the recovery operation's staging directory.",
+                    ));
+                }
+            }
             if healthy {
                 verify_pre_restore(owned, &evidence.manifest)?;
             }
@@ -659,7 +806,10 @@ mod windows {
             owned.volume,
             exact_hash.then_some(manifest.candidate_sha256.as_str()),
         )?;
-        if RecordedIdentity::from(&identity) != manifest.new_identity {
+        if !manifest
+            .new_identity
+            .matches_database(&identity, exact_hash)
+        {
             return Err(recovery());
         }
         Ok(())
@@ -712,7 +862,11 @@ mod windows {
             ..owned.paths.clone()
         };
         let mut derived = db::open_existing(&derived_paths).map_err(|_| recovery())?;
-        if derived.identity != identity {
+        let upgraded = Identity {
+            schema_version: SCHEMA_VERSION,
+            ..identity
+        };
+        if derived.identity != upgraded {
             return Err(expired());
         }
         let new_epoch = Uuid::new_v4().to_string();
@@ -729,7 +883,7 @@ mod windows {
         transaction.execute("DELETE FROM app_meta WHERE key='last_daily_backup'", [])?;
         let expected = Identity {
             dataset_epoch: new_epoch,
-            ..identity
+            ..upgraded
         };
         if db::validate(&transaction).map_err(|_| recovery())? != expected {
             return Err(recovery());
@@ -776,10 +930,8 @@ mod windows {
             corrupt_set: None,
         };
         absent_live(&owned.paths)?;
-        let directory = owned.operation_directory(id);
-        fs::create_dir(&directory)?;
-        owned.pins.push(pin_directory(&directory)?);
-        write_document(&directory, "manifest.json", &manifest)?;
+        let scratch = create_preparation(&owned, id)?;
+        publish_manifest(&mut owned, &scratch, &manifest)?;
         Ok(FreshActivation {
             owned,
             manifest,
@@ -789,17 +941,33 @@ mod windows {
         })
     }
 
+    fn has_rollback_journal(owned: &Owned) -> Result<bool> {
+        let journal = owned.paths.root.join("safqa.db-journal");
+        if !exists(&journal)? {
+            return Ok(false);
+        }
+        for name in ["safqa.db-wal", "safqa.db-shm"] {
+            absent_file(&owned.paths.root.join(name))?;
+        }
+        // Check both paths first. Release the read locks so SQLite can repair the
+        // live file and remove the journal, then validate the recorded identity.
+        let _database = locked_file(&owned.paths.database, owned.volume)?;
+        let _journal = locked_file(&journal, owned.volume)?;
+        Ok(true)
+    }
+
     fn finish(owned: &Owned, evidence: &Evidence) -> Result<Activated> {
-        no_sidecars(&owned.paths.database)?;
-        image_matches(
-            owned,
-            &evidence.manifest,
-            &owned.paths.database,
-            !evidence.complete,
-        )?;
+        let exact = !evidence.complete;
+        if exact || !has_rollback_journal(owned)? {
+            image_matches(owned, &evidence.manifest, &owned.paths.database, exact)?;
+        }
         // All validation file/SQLite handles above are closed before configure/reopen.
-        let database = db::open_existing(&owned.paths).map_err(|_| recovery())?;
-        if RecordedIdentity::from(&database.identity) != evidence.manifest.new_identity {
+        let database = db::open_for_reconciliation(&owned.paths).map_err(|_| recovery())?;
+        if !evidence
+            .manifest
+            .new_identity
+            .matches_database(&database.identity, exact)
+        {
             return Err(recovery());
         }
         if !evidence.complete {
@@ -852,38 +1020,81 @@ mod windows {
     /// Startup classification under single-instance/Store exclusion; never resumes a candidate.
     /// Unsupported, ambiguous, malformed or incomplete evidence is preserved as recovery_required.
     pub fn reconcile_fresh(paths: &Paths) -> Result<Reconciled> {
-        let result = (|| {
-            let mut owned = Owned::open(paths, false)?;
-            let Some(evidence) = load(&mut owned)? else {
-                return Ok(Reconciled::NoEvidence);
-            };
-            no_sidecars(&owned.paths.database)?;
-            let live = exists(&owned.paths.database)?;
-            let image = exists(&evidence.manifest.candidate_path)?;
-            if !live {
-                if evidence.published || evidence.complete || !image {
-                    return Err(recovery());
-                }
-                image_matches(
-                    &owned,
-                    &evidence.manifest,
-                    &evidence.manifest.candidate_path,
-                    true,
-                )?;
-                if !evidence.aborted {
-                    receipt(&owned, &evidence, "aborted.json", Phase::Aborted)?;
-                }
-                return Ok(Reconciled::Aborted {
-                    operation_id: evidence.manifest.operation_id,
-                });
-            }
-            if image || evidence.aborted {
+        reconcile_fresh_inner(paths).map_err(|error| {
+            eprintln!("Safqa storage: reconcile fresh activation failed: {error}");
+            recovery()
+        })
+    }
+
+    fn reconcile_fresh_inner(paths: &Paths) -> Result<Reconciled> {
+        let mut owned = Owned::open(paths, false)?;
+        let Some(evidence) = load(&mut owned)? else {
+            return Ok(Reconciled::NoEvidence);
+        };
+        if evidence.complete {
+            return finish(&owned, &evidence).map(Reconciled::Complete);
+        }
+        no_sidecars(&owned.paths.database)?;
+        let live = exists(&owned.paths.database)?;
+        let image = exists(&evidence.manifest.candidate_path)?;
+        if !live {
+            if evidence.published || !image {
                 return Err(recovery());
             }
-            finish(&owned, &evidence).map(Reconciled::Complete)
-        })();
-        result.map_err(|_| recovery())
+            image_matches(
+                &owned,
+                &evidence.manifest,
+                &evidence.manifest.candidate_path,
+                true,
+            )?;
+            if !evidence.aborted {
+                receipt(&owned, &evidence, "aborted.json", Phase::Aborted)?;
+            }
+            return Ok(Reconciled::Aborted {
+                operation_id: evidence.manifest.operation_id,
+            });
+        }
+        if image || evidence.aborted {
+            return Err(recovery());
+        }
+        finish(&owned, &evidence).map(Reconciled::Complete)
     }
+    /// A new-shop setup that was cut off before publication has no shop data in it.
+    /// Move its leftovers (never delete them) into `aborted-setups/<id>/` so the next
+    /// start is a plain first run. Call only after `reconcile_fresh` reported `Aborted`
+    /// for this id. Any error leaves the evidence in place and the app stays in Recovery.
+    pub fn close_aborted_fresh(paths: &Paths, operation_id: Uuid) -> Result<()> {
+        let owned = Owned::open(paths, false)?;
+        absent_live(&owned.paths)?;
+        // If anything else sits in recovery/, the next start would still see evidence.
+        if names(&owned.paths.recovery)? != BTreeSet::from([operation_id.to_string()]) {
+            return Err(recovery());
+        }
+        let aborted = owned.paths.root.join("aborted-setups");
+        if !exists(&aborted)? {
+            fs::create_dir(&aborted)?;
+        }
+        // Fails if this operation was already moved there: stay safe, never merge.
+        let keep = aborted.join(operation_id.to_string());
+        fs::create_dir(&keep)?;
+        // recovery/ moves first: once it is empty the next start is a plain first run,
+        // even if the program stops before the staging copy below is moved.
+        move_absent(
+            &owned.operation_directory(operation_id),
+            &keep.join("recovery"),
+        )?;
+        let image = owned.image_directory(operation_id);
+        if exists(&image)? {
+            let staging = keep.join("staging");
+            fs::create_dir(&staging)?;
+            move_absent(
+                &image,
+                &staging.join(format!("fresh-activation-{operation_id}")),
+            )?;
+        }
+        Ok(())
+    }
+
     /// No authorization survives in these tokens. The caller retains Store/single-instance
     /// exclusion continuously, including between the three synchronous storage phases.
     pub struct HealthyRestore {
@@ -982,7 +1193,8 @@ mod windows {
                 None
             },
         )?;
-        if Some(RecordedIdentity::from(&identity)) != manifest.old_identity {
+        let recorded = manifest.old_identity.as_ref().ok_or_else(recovery)?;
+        if !recorded.matches_database(&identity, exact) {
             return Err(recovery());
         }
         Ok(())
@@ -1047,9 +1259,7 @@ mod windows {
                 if (e.aborted || !e.complete) && records.len() != 1 && !has_corrupt {
                     return Err(recovery());
                 }
-                if e.complete {
-                    absent_file(&e.manifest.candidate_path)?;
-                } else if e.aborted && has_corrupt {
+                if e.aborted && has_corrupt {
                     image_matches(owned, &e.manifest, &e.manifest.candidate_path, true)?;
                 }
             } else if e.manifest.operation == Kind::CorruptRestore {
@@ -1090,8 +1300,11 @@ mod windows {
                 .copied()
                 .filter(|&i| {
                     !completed.iter().any(|&j| {
-                        records[i].manifest.old_identity.as_ref()
-                            == Some(&records[j].manifest.new_identity)
+                        records[i]
+                            .manifest
+                            .old_identity
+                            .as_ref()
+                            .is_some_and(|old| old.same_dataset(&records[j].manifest.new_identity))
                     })
                 })
                 .collect();
@@ -1105,8 +1318,13 @@ mod windows {
                     .iter()
                     .copied()
                     .filter(|&i| {
-                        records[i].manifest.old_identity.as_ref()
-                            == Some(&records[tip].manifest.new_identity)
+                        records[i]
+                            .manifest
+                            .old_identity
+                            .as_ref()
+                            .is_some_and(|old| {
+                                old.same_dataset(&records[tip].manifest.new_identity)
+                            })
                     })
                     .collect();
                 match next.as_slice() {
@@ -1132,21 +1350,22 @@ mod windows {
             }
             let old = e.manifest.old_identity.as_ref().ok_or_else(recovery)?;
             if let Some(tip) = tip {
-                if Some(i) == pending && old != &records[tip].manifest.new_identity {
+                let at_tip = old.same_dataset(&records[tip].manifest.new_identity);
+                if Some(i) == pending && !at_tip {
                     return Err(recovery());
                 }
-                if Some(old) != anchor
+                if !anchor.is_some_and(|anchor| anchor.same_dataset(old))
                     && !chain
                         .iter()
-                        .any(|&j| &records[j].manifest.new_identity == old)
+                        .any(|&j| records[j].manifest.new_identity.same_dataset(old))
                 {
                     return Err(recovery());
                 }
-                if e.aborted && old == &records[tip].manifest.new_identity {
+                if e.aborted && at_tip {
                     current = Some(i);
                 }
             } else {
-                if baseline.is_some_and(|identity| identity != old) {
+                if baseline.is_some_and(|identity| !identity.same_dataset(old)) {
                     return Err(recovery());
                 }
                 baseline = Some(old);
@@ -1184,7 +1403,9 @@ mod windows {
             let matches: Vec<_> = records
                 .iter()
                 .enumerate()
-                .filter_map(|(i, e)| (e.complete && &e.manifest.new_identity == old).then_some(i))
+                .filter_map(|(i, e)| {
+                    (e.complete && e.manifest.new_identity.same_dataset(old)).then_some(i)
+                })
                 .collect();
             match matches.as_slice() {
                 [] => Ok(None),
@@ -1290,13 +1511,14 @@ mod windows {
             }
             let old = e.manifest.old_identity.as_ref().ok_or_else(recovery)?;
             if identity_parent(old)?.is_none() {
-                if anchor != Some(old) {
+                if !anchor.is_some_and(|anchor| anchor.same_dataset(old)) {
                     return Err(recovery());
                 }
             }
             if e.aborted
-                && tip
-                    .is_none_or(|j| records[j].complete && &records[j].manifest.new_identity == old)
+                && tip.is_none_or(|j| {
+                    records[j].complete && records[j].manifest.new_identity.same_dataset(old)
+                })
             {
                 current = Some(i);
             }
@@ -1341,6 +1563,13 @@ mod windows {
         }
     }
 
+    /// Whether the validated recovery history holds an operation that never finished.
+    /// Completed and aborted records do not count.
+    pub(crate) fn unfinished_operation(paths: &Paths) -> Result<bool> {
+        let mut owned = Owned::open(paths, false)?;
+        Ok(history(&mut owned)?.pending.is_some())
+    }
+
     /// Healthy only. Before-close failures return the owned original Database.
     /// After-close failures return None; no file move occurs in this function.
     pub fn prepare_healthy_restore(
@@ -1361,8 +1590,8 @@ mod windows {
                 return Err(recovery());
             }
             if let Some(i) = history.current {
-                if terminal_identity(&history.records[i])?
-                    != &RecordedIdentity::from(&database.identity)
+                if !terminal_identity(&history.records[i])?
+                    .matches_database(&database.identity, false)
                 {
                     return Err(recovery());
                 }
@@ -1435,10 +1664,8 @@ mod windows {
             verify_pre_restore(&mut owned, &manifest)?;
             absent_file(manifest.rollback_path.as_ref().ok_or_else(recovery)?)?;
             absent_file(&failed_new(&owned, &manifest))?;
-            let directory = owned.operation_directory(manifest.operation_id);
-            fs::create_dir(&directory)?;
-            owned.pins.push(pin_directory(&directory)?);
-            write_document(&directory, "manifest.json", &manifest)?;
+            let scratch = create_preparation(&owned, manifest.operation_id)?;
+            publish_manifest(&mut owned, &scratch, &manifest)?;
             Ok(HealthyRestore {
                 prepared: FreshActivation {
                     owned,
@@ -1501,9 +1728,16 @@ mod windows {
         })
     }
     fn original(owned: &Owned, evidence: &Evidence, exact: bool) -> Result<Database> {
-        old_matches(owned, &evidence.manifest, &owned.paths.database, exact)?;
-        let database = db::open_existing(&owned.paths).map_err(|_| recovery())?;
-        if Some(RecordedIdentity::from(&database.identity)) != evidence.manifest.old_identity {
+        if exact || !has_rollback_journal(owned)? {
+            old_matches(owned, &evidence.manifest, &owned.paths.database, exact)?;
+        }
+        let database = db::open_for_reconciliation(&owned.paths).map_err(|_| recovery())?;
+        let recorded = evidence
+            .manifest
+            .old_identity
+            .as_ref()
+            .ok_or_else(recovery)?;
+        if !recorded.matches_database(&database.identity, exact) {
             return Err(recovery());
         }
         Ok(database)
@@ -1785,12 +2019,12 @@ mod windows {
         let (id, candidate_path, identity, candidate_sha256, source, source_lock) =
             derive(&mut owned, image, Kind::CorruptRestore)?;
         let directory = owned.operation_directory(id);
-        fs::create_dir(&directory)?;
-        owned.pins.push(pin_directory(&directory)?);
+        let scratch = create_preparation(&owned, id)?;
+        let mut scratch_pins = vec![pin_directory(&scratch)?];
         for name in ["evidence", "originals"] {
-            let dir = directory.join(name);
+            let dir = scratch.join(name);
             fs::create_dir(&dir)?;
-            owned.pins.push(pin_directory(&dir)?);
+            scratch_pins.push(pin_directory(&dir)?);
         }
         let mut members = Vec::new();
         for (name, lock) in OLD_NAMES
@@ -1802,11 +2036,11 @@ mod windows {
             let source_path = owned.paths.root.join(name);
             let size = lock.metadata()?.len();
             let sha256 = db::file_sha256(&source_path)?;
-            let evidence_path = directory.join("evidence").join(name);
+            let scratch_copy = scratch.join("evidence").join(name);
             let mut copy = OpenOptions::new()
                 .write(true)
                 .create_new(true)
-                .open(&evidence_path)?;
+                .open(&scratch_copy)?;
             lock.seek(SeekFrom::Start(0))?;
             if io::copy(&mut *lock, &mut copy)? != size {
                 return Err(recovery());
@@ -1816,7 +2050,7 @@ mod windows {
             let member = OldMember {
                 name: (*name).to_owned(),
                 source_path,
-                evidence_path,
+                evidence_path: directory.join("evidence").join(name),
                 original_path: directory.join("originals").join(name),
                 sha256,
                 size,
@@ -1826,7 +2060,7 @@ mod windows {
             {
                 return Err(recovery());
             }
-            member_lock(&owned, &member, &member.evidence_path)?;
+            member_lock(&owned, &member, &scratch_copy)?;
             members.push(member);
         }
         if live_inventory(&owned)? != inventory {
@@ -1849,9 +2083,10 @@ mod windows {
                 prior_history,
             }),
         };
+        // The evidence copies are verified and closed before the directory is published.
+        drop(scratch_pins);
+        publish_manifest(&mut owned, &scratch, &manifest)?;
         let copies = verify_corrupt_set(&mut owned, &manifest)?;
-        // ALL copies verified and explicitly flushed/closed before this immutable manifest.
-        write_document(&directory, "manifest.json", &manifest)?;
         let prepared = FreshActivation {
             owned,
             manifest,
@@ -2059,18 +2294,65 @@ mod windows {
         })
     }
 
+    fn upgrade_reconciled(
+        database: Database,
+        paths: &Paths,
+    ) -> std::result::Result<Database, OpenFailure> {
+        if database.identity.schema_version == SCHEMA_VERSION {
+            return Ok(database);
+        }
+        // The recovery operation is terminal now. Its recorded file hash can be left intact.
+        drop(database);
+        db::open_existing(paths).inspect_err(|error| {
+            record_startup_recovery(
+                paths,
+                error.reason,
+                format_args!("Safqa startup: upgrade reconciled database failed: {error:?}"),
+            );
+        })
+    }
+
+    fn inspect_rejected_live(owned: &Owned) -> OpenFailure {
+        let inspect = || {
+            let _guards = live_inventory(owned)
+                .ok()?
+                .iter()
+                .map(|name| locked_file(&owned.paths.root.join(name), owned.volume))
+                .collect::<Result<Vec<_>>>()
+                .ok()?;
+            // SQLite only opens a copy of the main file and its sidecars here.
+            db::inspect(&owned.paths.database).err()
+        };
+        inspect().unwrap_or_else(|| OpenFailure::new(RecoveryReason::StorageError))
+    }
+
     /// Evidence-based startup classifier. Never resumes a candidate or authorizes a restore.
     /// RecoveryAborted carries no Database and must remain Recovery in the Store.
-    pub fn reconcile_storage(paths: &Paths) -> Result<StorageReconciled> {
-        (|| {
-            let mut owned = Owned::open(paths, false)?;
-            let mut history = history(&mut owned)?;
-            let Some(i) = history.current else {
-                return Ok(StorageReconciled::NoEvidence);
-            };
-            let evidence = history.records.swap_remove(i);
+    pub fn reconcile_storage(paths: &Paths) -> std::result::Result<StorageReconciled, OpenFailure> {
+        let mut owned = Owned::open(paths, false).map_err(|error| {
+            record_startup_recovery(
+                paths,
+                RecoveryReason::StorageError,
+                format_args!("Safqa startup: open recovery directories failed: {error}"),
+            );
+            OpenFailure::new(RecoveryReason::StorageError)
+        })?;
+        let mut history = history(&mut owned).map_err(|error| {
+            let failure = inspect_rejected_live(&owned);
+            record_startup_recovery(
+                paths,
+                failure.reason,
+                format_args!("Safqa startup: validate recovery history failed: {error}"),
+            );
+            failure
+        })?;
+        let Some(i) = history.current else {
+            return Ok(StorageReconciled::NoEvidence);
+        };
+        let evidence = history.records.swap_remove(i);
+        let outcome = (|| {
             if evidence.manifest.operation == Kind::FreshActivation {
-                return match reconcile_fresh(paths)? {
+                return match reconcile_fresh_inner(paths)? {
                     Reconciled::NoEvidence => Ok(StorageReconciled::NoEvidence),
                     Reconciled::Aborted { operation_id } => {
                         Ok(StorageReconciled::FreshAborted { operation_id })
@@ -2083,7 +2365,6 @@ mod windows {
             }
             let operation_id = evidence.manifest.operation_id;
             let manifest = &evidence.manifest;
-            no_sidecars(&owned.paths.database)?;
             let rollback = manifest.rollback_path.as_ref().ok_or_else(recovery)?;
             if evidence.complete {
                 return finish(&owned, &evidence).map(StorageReconciled::Replaced);
@@ -2096,6 +2377,7 @@ mod windows {
                     }
                 });
             }
+            no_sidecars(&owned.paths.database)?;
             let live = exists(&owned.paths.database)?;
             if live && !exists(rollback)? {
                 // Old live was never retired, or rollback already restored it before a stop.
@@ -2124,6 +2406,44 @@ mod windows {
             absent_file(&failed_new(&owned, manifest))?;
             finish(&owned, &evidence).map(StorageReconciled::Replaced)
         })()
-        .map_err(|_| recovery())
+        .map_err(|error| {
+            let failure = if evidence.complete || evidence.aborted {
+                inspect_rejected_live(&owned)
+            } else {
+                OpenFailure::new(RecoveryReason::ReplacementInterrupted)
+            };
+            if evidence.manifest.operation == Kind::FreshActivation {
+                let recovery = recovery();
+                record_startup_recovery(
+                    paths,
+                    failure.reason,
+                    format_args!(
+                        "Safqa storage: reconcile fresh activation failed: {error}\nSafqa startup: reconcile storage operation failed: {recovery}"
+                    ),
+                );
+            } else {
+                record_startup_recovery(
+                    paths,
+                    failure.reason,
+                    format_args!("Safqa startup: reconcile storage operation failed: {error}"),
+                );
+            }
+            failure
+        })?;
+        drop(owned);
+        match outcome {
+            StorageReconciled::Replaced(mut activated) => {
+                activated.database = upgrade_reconciled(activated.database, paths)?;
+                Ok(StorageReconciled::Replaced(activated))
+            }
+            StorageReconciled::Original {
+                operation_id,
+                database,
+            } => Ok(StorageReconciled::Original {
+                operation_id,
+                database: upgrade_reconciled(database, paths)?,
+            }),
+            other => Ok(other),
+        }
     }
 }

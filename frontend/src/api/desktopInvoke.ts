@@ -19,12 +19,14 @@ export type DesktopInvokeFailure =
   | { kind: 'backend'; error: ApiError }
   | { kind: 'outcome_unknown' }
   | { kind: 'invalid_response' }
+  | { kind: 'stale_recorder' }
 
 const failureMessages = {
   invalid_request: 'The desktop request is invalid.',
   backend: 'The desktop command was rejected.',
   outcome_unknown: 'The desktop command outcome is unknown.',
   invalid_response: 'The desktop response is invalid. The command may have completed.',
+  stale_recorder: 'Stale recorder. The active session or shop data has changed.',
 } satisfies Record<DesktopInvokeFailure['kind'], string>
 
 export class DesktopInvokeError extends Error {

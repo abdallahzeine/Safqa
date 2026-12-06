@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-failure-log-list"
+description = "Enables the failure_log_list command without any pre-configured scope."
+commands.allow = ["failure_log_list"]
+
+[[permission]]
+identifier = "deny-failure-log-list"
+description = "Denies the failure_log_list command without any pre-configured scope."
+commands.deny = ["failure_log_list"]

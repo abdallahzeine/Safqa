@@ -3,11 +3,16 @@ use crate::{
     db::{self, Database, OpenFailure, Paths},
     dto::{AppStatus, Empty, Id, PosUser, RecoveryReason, Role},
     error::{ApiError, Result},
+    failure_log::record_startup_recovery,
+    printer::{self, PrinterPort},
 };
 use rusqlite::OptionalExtension;
 #[cfg(windows)]
 use rusqlite::{Transaction, TransactionBehavior};
-use std::sync::{Arc, Mutex};
+use std::{
+    cell::Cell,
+    sync::{Arc, Mutex},
+};
 use uuid::Uuid;
 
 #[derive(Debug)]
@@ -18,6 +23,7 @@ pub enum Mode {
     Recovery(OpenFailure),
 }
 
+#[derive(Clone, Copy)]
 pub struct Session {
     pub user_id: Id,
     pub generation: Uuid,
@@ -27,11 +33,14 @@ pub struct Store {
     pub paths: Paths,
     pub database: Option<Database>,
     pub mode: Mode,
-    pub session: Option<Session>,
+    /// A `Cell` so that `authorize` can retire a sign-in whose user is no longer valid.
+    pub session: Cell<Option<Session>>,
     pub dataset_epoch: Option<String>,
     pub candidate: Option<PreparedCandidate>,
     pub(crate) candidate_binding: Uuid,
     pub(crate) discarded_candidate: Option<DiscardedCandidate>,
+    /// Where paper goes. Tests swap in a fake one; it outlives every restart of the store.
+    pub printer: Arc<dyn PrinterPort>,
 }
 
 #[derive(Clone)]
@@ -57,24 +66,20 @@ impl Store {
             paths,
             database: None,
             mode: Mode::FirstRun,
-            session: None,
+            session: Cell::new(None),
             dataset_epoch: None,
             candidate: None,
             candidate_binding: Uuid::new_v4(),
             discarded_candidate: None,
+            printer: printer::system_printer(),
         };
-        let failure = |reason| {
-            Mode::Recovery(OpenFailure {
-                reason,
-                schema_version: None,
-            })
-        };
+        let failure = |reason| Mode::Recovery(OpenFailure::new(reason));
         match db::replacement_pending(&store.paths) {
             Ok(true) => {
-                // The conservative gate is only a trigger, never proof of an outcome.
-                // NoEvidence still leaves this structural refusal intact (e.g. sidecars).
+                // Keep the conservative gate. Reconciliation can distinguish a pending
+                // operation from completed history and other storage problems.
                 #[cfg(windows)]
-                match crate::maintenance::reconcile_storage(&store.paths) {
+                let error = match crate::maintenance::reconcile_storage(&store.paths) {
                     Ok(crate::maintenance::StorageReconciled::Replaced(activated)) => {
                         store.install_fresh(activated.database);
                         return store;
@@ -83,12 +88,72 @@ impl Store {
                         store.install_fresh(database);
                         return store;
                     }
-                    _ => {}
+                    // A new-shop setup that never finished has no shop data to protect.
+                    // Its files are moved aside, and the shop is a plain first run again.
+                    Ok(crate::maintenance::StorageReconciled::FreshAborted { operation_id }) => {
+                        match crate::maintenance::close_aborted_fresh(&store.paths, operation_id) {
+                            Ok(()) => return store,
+                            Err(error) => {
+                                record_startup_recovery(
+                                    &store.paths,
+                                    RecoveryReason::StorageError,
+                                    format_args!(
+                                        "Safqa startup: close aborted fresh activation failed: {error}"
+                                    ),
+                                );
+                            }
+                        }
+                        Some(OpenFailure::new(RecoveryReason::StorageError))
+                    }
+                    Ok(crate::maintenance::StorageReconciled::RecoveryAborted { .. }) => {
+                        record_startup_recovery(
+                            &store.paths,
+                            RecoveryReason::ReplacementInterrupted,
+                            format_args!(
+                                "Safqa startup: reconciliation found an interrupted replacement"
+                            ),
+                        );
+                        Some(OpenFailure::new(RecoveryReason::ReplacementInterrupted))
+                    }
+                    Ok(crate::maintenance::StorageReconciled::NoEvidence)
+                        if matches!(db::replacement_pending(&store.paths), Ok(false)) =>
+                    {
+                        None
+                    }
+                    Ok(crate::maintenance::StorageReconciled::NoEvidence) => {
+                        record_startup_recovery(
+                            &store.paths,
+                            RecoveryReason::StorageError,
+                            format_args!(
+                                "Safqa startup: reconciliation found no operation evidence"
+                            ),
+                        );
+                        Some(OpenFailure::new(RecoveryReason::StorageError))
+                    }
+                    Err(error) => Some(error),
+                };
+                #[cfg(not(windows))]
+                let error = {
+                    record_startup_recovery(
+                        &store.paths,
+                        RecoveryReason::StorageError,
+                        format_args!(
+                            "Safqa startup: storage reconciliation is unavailable on this platform"
+                        ),
+                    );
+                    Some(OpenFailure::new(RecoveryReason::StorageError))
+                };
+                if let Some(error) = error {
+                    store.mode = Mode::Recovery(error);
+                    return store;
                 }
-                store.mode = failure(RecoveryReason::ReplacementInterrupted);
-                return store;
             }
-            Err(_) => {
+            Err(error) => {
+                record_startup_recovery(
+                    &store.paths,
+                    RecoveryReason::StorageError,
+                    format_args!("Safqa startup: check for pending replacement failed: {error}"),
+                );
                 store.mode = failure(RecoveryReason::StorageError);
                 return store;
             }
@@ -96,7 +161,12 @@ impl Store {
         }
         match store.paths.database.try_exists() {
             Ok(false) => return store,
-            Err(_) => {
+            Err(error) => {
+                record_startup_recovery(
+                    &store.paths,
+                    RecoveryReason::StorageError,
+                    format_args!("Safqa startup: check for live database failed: {error}"),
+                );
                 store.mode = failure(RecoveryReason::StorageError);
                 return store;
             }
@@ -108,7 +178,14 @@ impl Store {
                 store.database = Some(database);
                 store.mode = Mode::Ready;
             }
-            Err(error) => store.mode = Mode::Recovery(error),
+            Err(error) => {
+                record_startup_recovery(
+                    &store.paths,
+                    error.reason,
+                    format_args!("Safqa startup: open live database failed: {error:?}"),
+                );
+                store.mode = Mode::Recovery(error);
+            }
         }
         store
     }
@@ -117,7 +194,7 @@ impl Store {
     pub(crate) fn install_fresh(&mut self, database: Database) {
         self.dataset_epoch = Some(database.identity.dataset_epoch.clone());
         self.database = Some(database);
-        self.session = None;
+        self.session.set(None);
         self.candidate = None;
         self.discarded_candidate = None;
         self.candidate_binding = Uuid::new_v4();
@@ -164,12 +241,14 @@ impl Store {
         }
         // Release the old connection and all generation-bound memory before reopening.
         self.database = None;
-        self.session = None;
+        self.session.set(None);
         self.candidate = None;
         self.dataset_epoch = None;
         self.discarded_candidate = None;
         self.candidate_binding = Uuid::new_v4();
+        let printer = Arc::clone(&self.printer);
         *self = Self::startup(self.paths.clone());
+        self.printer = printer;
         self.status()
     }
 
@@ -248,7 +327,7 @@ impl Store {
         }
         let session = self
             .session
-            .as_ref()
+            .get()
             .ok_or_else(|| ApiError::new("unauthenticated", "Sign in to continue."))?;
         if session.generation != expected.session_id
             || self.dataset_epoch.as_deref() != Some(&expected.dataset_epoch)
@@ -263,10 +342,13 @@ impl Store {
         let row = connection.query_row(
             "SELECT u.username,p.role,u.is_active,p.must_change_password,u.is_superuser FROM users u JOIN user_profiles p ON p.user_id=u.id WHERE u.id=?1",
             [session.user_id.value()], |r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,bool>(2)?,r.get::<_,bool>(3)?,r.get::<_,bool>(4)?)),
-        ).optional()?.ok_or_else(||ApiError::new("unauthenticated","Sign in to continue."))?;
-        if !row.2 {
+        ).optional()?;
+        // This is the current sign-in. If its user is gone, switched off or has no profile,
+        // end it here, or nobody could sign in again until a restart.
+        let Some(row) = row.filter(|row| row.2) else {
+            self.session.set(None);
             return Err(ApiError::new("unauthenticated", "Sign in to continue."));
-        }
+        };
         let role = match row.1.as_str() {
             "admin" => Role::Admin,
             "user" => Role::User,
@@ -314,6 +396,16 @@ impl AppState {
                 reason: RecoveryReason::StorageError,
             }),
         }
+    }
+
+    /// What the desktop `app_status` command runs.
+    #[cfg(feature = "desktop")]
+    pub async fn app_status(&self, input: Empty) -> Result<AppStatus> {
+        // Not through `blocking`: a broken lock must still answer with a Recovery status.
+        let state = self.clone();
+        tauri::async_runtime::spawn_blocking(move || state.status(input))
+            .await
+            .map_err(|_| ApiError::internal())?
     }
 
     #[cfg(feature = "desktop")]

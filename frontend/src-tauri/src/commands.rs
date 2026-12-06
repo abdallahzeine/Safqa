@@ -1,14 +1,17 @@
 use crate::{
-    audit_commands, auth_commands, candidate, catalog_commands, debt_commands,
+    audit_commands, auth_commands, candidate, catalog_commands, debt_commands, document_commands,
+    documents::Doc,
     dto::{
         self, AppStatus, AuditEntry, AuthSession, BackupResult, Candidate, CashMovementCreated,
-        CustomerLedger, Debt, DebtCreated, DebtPaymentCreated, DeleteResult, Empty,
-        OperationLookup, Outstanding, PasswordReset, PosUser, Product, PublicEnvelope, Receipt,
-        RegisterClosed, RegisterCurrent, RegisterMovement, RegisterOpened, RegisterSession, Sale,
-        SaleCancelled, SaleCreated, SalesReport, Setting, UnifiedPayment, Variant,
+        CustomerLedger, DailyCopy, Debt, DebtCreated, DebtPaymentCreated, DeleteResult, Empty,
+        OperationLookup, Outstanding, PasswordReset, PosUser, Printed, PrinterInfo, Product,
+        PublicEnvelope, Receipt, RegisterClosed, RegisterCurrent, RegisterMovement, RegisterOpened,
+        RegisterSession, Sale, SaleCancelled, SaleCreated, SalesReport, Setting, UnifiedPayment,
+        Variant,
     },
     error::{ApiError, Result},
-    maintenance_commands, operation_commands, register_commands, report_commands, sales_commands,
+    maintenance_commands::{self, RestorePreparation},
+    operation_commands, print_commands, register_commands, report_commands, sales_commands,
     settings_commands, staff_commands,
     state::AppState,
 };
@@ -404,18 +407,13 @@ pub async fn customer_ledger(
 
 #[tauri::command]
 pub async fn debt_statement(
-    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     request: tauri::ipc::Request<'_>,
 ) -> Result<Receipt> {
     let body = json_body(&request)?;
-    let (receipt, notice) = state
+    state
         .blocking(move |store| debt_commands::debt_statement(store, body))
-        .await?;
-    if let Some(notice) = notice {
-        let _ = app.emit("safqa:debt-statement-notice", &notice);
-    }
-    Ok(receipt)
+        .await
 }
 
 #[tauri::command]
@@ -513,18 +511,13 @@ pub async fn cash_movement_create(
 
 #[tauri::command]
 pub async fn register_receipt(
-    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     request: tauri::ipc::Request<'_>,
 ) -> Result<Receipt> {
     let body = json_body(&request)?;
-    let (receipt, notice) = state
+    state
         .blocking(move |store| register_commands::register_receipt(store, body))
-        .await?;
-    if let Some(notice) = notice {
-        let _ = app.emit("safqa:register-receipt-notice", &notice);
-    }
-    Ok(receipt)
+        .await
 }
 
 #[tauri::command]
@@ -550,6 +543,44 @@ pub async fn sales_report(
 }
 
 #[tauri::command]
+pub async fn document_get(
+    state: tauri::State<'_, AppState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<Doc> {
+    let body = json_body(&request)?;
+    state
+        .blocking(move |store| document_commands::document_get(store, body))
+        .await
+}
+
+#[tauri::command]
+pub async fn printers_list(
+    state: tauri::State<'_, AppState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<Vec<PrinterInfo>> {
+    let body = json_body(&request)?;
+    state
+        .blocking(move |store| print_commands::printers_list(store, body))
+        .await
+}
+
+// The shop data is read under the Store lock; drawing and sending the paper happen after it
+// is released, so a slow printer never holds up the till.
+#[tauri::command]
+pub async fn print_document(
+    state: tauri::State<'_, AppState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<Printed> {
+    let body = json_body(&request)?;
+    let job = state
+        .blocking(move |store| print_commands::print_prepare(store, body))
+        .await?;
+    tauri::async_runtime::spawn_blocking(move || job.send())
+        .await
+        .map_err(|_| ApiError::internal())?
+}
+
+#[tauri::command]
 pub async fn operation_lookup(
     state: tauri::State<'_, AppState>,
     request: tauri::ipc::Request<'_>,
@@ -565,8 +596,8 @@ pub async fn app_status(
     state: tauri::State<'_, AppState>,
     request: tauri::ipc::Request<'_>,
 ) -> Result<AppStatus> {
-    let _input = empty_input(&request)?;
-    state.blocking(|store| store.status()).await
+    let input = empty_input(&request)?;
+    state.app_status(input).await
 }
 
 #[tauri::command]
@@ -599,12 +630,17 @@ pub async fn import_prepare(
     let selection = state
         .blocking(move |store| maintenance_commands::import_prepare_begin(store, body))
         .await?;
+    let title = match selection.language {
+        dto::Language::Ar => "اختر ملف بيانات المحل القديم",
+        dto::Language::En => "Choose the old shop database",
+    };
     // The plugin's blocking callback bridge must run off the main thread.
     // This worker owns no Store lock; the plugin schedules its native UI itself.
-    let selected =
-        tauri::async_runtime::spawn_blocking(move || app.dialog().file().blocking_pick_file())
-            .await
-            .map_err(|_| ApiError::internal())?;
+    let selected = tauri::async_runtime::spawn_blocking(move || {
+        app.dialog().file().set_title(title).blocking_pick_file()
+    })
+    .await
+    .map_err(|_| ApiError::internal())?;
     let selected = selected
         .map(|file| {
             local_dialog_path(file).ok_or_else(|| {
@@ -641,10 +677,15 @@ pub async fn backup_create(
         .blocking(move |store| maintenance_commands::backup_create_begin(store, body))
         .await?;
     let basename = selection.suggested_basename().to_owned();
+    let title = match selection.language {
+        dto::Language::Ar => "احفظ نسخة احتياطية",
+        dto::Language::En => "Save a backup",
+    };
     // The native blocking bridge owns no Store lock and runs off the main thread.
     let selected = tauri::async_runtime::spawn_blocking(move || {
         app.dialog()
             .file()
+            .set_title(title)
             .set_file_name(basename)
             .add_filter("Safqa backup", &["sqlite3"])
             .blocking_save_file()
@@ -666,20 +707,51 @@ pub async fn backup_create(
 }
 
 #[tauri::command]
+pub async fn daily_copies_list(
+    state: tauri::State<'_, AppState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<Vec<DailyCopy>> {
+    let body = json_body(&request)?;
+    state
+        .blocking(move |store| maintenance_commands::daily_copies_list(store, body))
+        .await
+}
+
+#[tauri::command]
+pub async fn failure_log_list(
+    state: tauri::State<'_, AppState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<Vec<crate::failure_log::FailureLogEntry>> {
+    let body = json_body(&request)?;
+    state
+        .blocking(move |store| crate::failure_log::failure_log_list(store, body))
+        .await
+}
+
+#[tauri::command]
 pub async fn restore_prepare(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     request: tauri::ipc::Request<'_>,
 ) -> Result<Option<Candidate>> {
     let body = json_body(&request)?;
-    let selection = state
+    let preparation = state
         .blocking(move |store| maintenance_commands::restore_prepare_begin(store, body))
         .await?;
+    let selection = match preparation {
+        RestorePreparation::DailyCopy(candidate) => return Ok(Some(candidate)),
+        RestorePreparation::PickFile(selection) => selection,
+    };
+    let title = match selection.language {
+        dto::Language::Ar => "اختر نسخة احتياطية للاستعادة",
+        dto::Language::En => "Choose a backup to restore",
+    };
     // Same off-main-thread native bridge as import, with no Store lock held.
-    let selected =
-        tauri::async_runtime::spawn_blocking(move || app.dialog().file().blocking_pick_file())
-            .await
-            .map_err(|_| ApiError::internal())?;
+    let selected = tauri::async_runtime::spawn_blocking(move || {
+        app.dialog().file().set_title(title).blocking_pick_file()
+    })
+    .await
+    .map_err(|_| ApiError::internal())?;
     let selected = selected
         .map(|file| {
             local_dialog_path(file)
@@ -719,20 +791,3 @@ pub async fn candidate_discard(
         .blocking(move |store| maintenance_commands::candidate_discard(store, body))
         .await
 }
-
-// Unavailable adapters have no Store access and cannot enter any service.
-macro_rules! unavailable_commands {
-    ($($availability:ident [$($name:ident),*]),* $(,)?) => {
-        $(unavailable_commands!(@$availability [$($name),*]);)*
-    };
-    (@implemented [$($name:ident),*]) => {};
-    (@unavailable [$($name:ident),*]) => {
-        $(
-            #[tauri::command]
-            pub fn $name() -> Result<()> {
-                Err(ApiError::not_implemented())
-            }
-        )*
-    };
-}
-crate::command_names::with_commands!(unavailable_commands);

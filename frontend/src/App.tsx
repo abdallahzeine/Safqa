@@ -1,41 +1,53 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useEffectEvent, useState } from 'react';
 import type { ComponentType } from 'react';
-import { api, getAuthToken } from './api/client';
+import type { PosUser } from './api/client';
+import { subscribeToDailyBackupWarnings } from './api/dailyBackupWarnings';
 import { AuthProvider, useAuth } from './auth/AuthContext';
+import { bootScreen } from './auth/bootScreen';
+import { CartProvider } from './cart/CartProvider';
+import { BannerProvider } from './components/Banner';
 import Layout from './components/Layout';
+import { PendingProvider } from './components/PendingBanner';
 import { ToastProvider } from './components/Toast';
+import { useBanner } from './components/useBanner';
+import type { PrinterSettingsLink } from './components/useDocumentPrint';
+import { useToast } from './components/useToast';
 import { updateWindowSize } from './config';
 import { LanguageProvider } from './i18n/LanguageContext';
-import { useLanguage } from './i18n/useLanguage';
 import type { PageId } from './i18n/types';
-import { CartProvider, useCart } from './utils/cartStore';
+import { useLanguage } from './i18n/useLanguage';
+import { ShopSettingsProvider, useShopSettings } from './settings/ShopSettingsProvider';
+import type { CartDraftOwner } from './utils/cartPersistence';
+import { readSavedPage, savePage } from './utils/pageStorage';
+import { restorePage } from './utils/restorePage';
 import DebtsPage from './pages/DebtsPage';
+import FailureLogPage from './pages/FailureLogPage';
 import HistoryPage from './pages/HistoryPage';
 import LoginPage from './pages/LoginPage';
-import PaymentsPage from './pages/PaymentsPage';
 import ProductsPage from './pages/ProductsPage';
+import RecoveryPage from './pages/RecoveryPage';
 import RegisterPage from './pages/RegisterPage';
 import ReportsPage from './pages/ReportsPage';
 import SalesPage from './pages/SalesPage';
 import SettingsPage from './pages/SettingsPage';
+import SetupPage from './pages/SetupPage';
 import UsersPage from './pages/UsersPage';
 
-const PAGES: Record<PageId, ComponentType> = {
+const PAGES: Record<PageId, ComponentType<PrinterSettingsLink>> = {
   sales: SalesPage,
   products: ProductsPage,
   history: HistoryPage,
   register: RegisterPage,
   debts: DebtsPage,
-  payments: PaymentsPage,
   reports: ReportsPage,
   users: UsersPage,
   settings: SettingsPage,
+  failureLog: FailureLogPage,
 };
 
 function Shell() {
+  const { status, user } = useAuth();
   const { t } = useLanguage();
-  const { user, loading } = useAuth();
-  const [shopName, setShopName] = useState(t.appName);
 
   // Remember last viewport size in safqa.ui (memory only — the browser
   // cannot resize the OS window).
@@ -56,59 +68,89 @@ function Shell() {
     };
   }, []);
 
-  const loggedIn = !!user;
-  const { clearCart } = useCart();
-  // Logged out: the next user must not inherit the previous user's cart.
-  useEffect(() => {
-    if (!loading && !user) clearCart();
-  }, [loading, user, clearCart]);
-  useEffect(() => {
-    if (!loggedIn) return;
-    let live = true;
-    api.shopName(t.appName).then((name) => {
-      if (live) setShopName(name);
-    });
-    return () => {
-      live = false;
-    };
-  }, [t.appName, loggedIn]);
-
-  if (loading)
+  // `status` is null only until the first app_status answer arrives.
+  if (status === null)
     return (
       <div className="mx-auto flex min-h-screen w-full max-w-sm flex-col justify-center p-4">
-        <span className="loading loading-spinner loading-md" aria-label="loading" />
+        <span className="loading loading-spinner loading-md" aria-label={t.common.loading} />
       </div>
     );
 
-  if (!user || !getAuthToken()) return <LoginPage />;
-
-  // Forced password-change gate survives refresh (backend flag is truth).
-  if (user.mustChangePassword) return <LoginPage initialForceChange />;
-
-  return <LoggedIn key={user.username} shopName={shopName} />;
+  switch (bootScreen(status, user)) {
+    case 'setup':
+      return <SetupPage />;
+    case 'recovery':
+      return <RecoveryPage />;
+    case 'login':
+      return <LoginPage />;
+    case 'force-change':
+      return <LoginPage forceChange />;
+    case 'app': {
+      // bootScreen only says 'app' for a ready shop with someone signed in.
+      if (status.state !== 'ready' || user === null) return null;
+      const owner: CartDraftOwner = { dataset_epoch: status.dataset_epoch, user_id: user.id };
+      return <LoggedIn key={`${owner.dataset_epoch}:${owner.user_id}`} owner={owner} user={user} />;
+    }
+  }
 }
 
-/** Keyed by username so the open page and cart never carry over to the next user. */
-function LoggedIn({ shopName }: { shopName: string }) {
-  const [activePage, setActivePage] = useState<PageId>('sales');
+/** Keyed by data set and user, so the open page and the cart never carry over to the next user. */
+function LoggedIn({ owner, user }: { owner: CartDraftOwner; user: PosUser }) {
+  const role = user.is_admin ? 'admin' : user.role;
+  const [selectedPage, setSelectedPage] = useState(readSavedPage);
+  const activePage = restorePage(selectedPage, role);
+  const { settings } = useShopSettings();
+  const { clear: clearBanners } = useBanner();
+  const { notify } = useToast();
+  const { t } = useLanguage();
   const Page = PAGES[activePage];
+  const translations = useEffectEvent(() => t);
+
+  useEffect(() => subscribeToDailyBackupWarnings({
+    translations: () => translations(),
+    notify,
+    navigate: (page) => {
+      clearBanners();
+      setSelectedPage(page);
+    },
+  }), [clearBanners, notify]);
+
+  function openPrinterSettings() {
+    if (activePage === 'settings') {
+      document.getElementById('printer-settings')?.scrollIntoView({ block: 'start' });
+    } else {
+      clearBanners();
+      setSelectedPage('settings');
+    }
+  }
+
+  useEffect(() => {
+    savePage(activePage);
+  }, [activePage]);
+
   return (
-    <Layout activePage={activePage} onNavigate={setActivePage} shopName={shopName}>
-      <Page />
-    </Layout>
+    <CartProvider owner={owner}>
+      <PendingProvider>
+        <Layout activePage={activePage} onNavigate={setSelectedPage} shopName={settings.shopName} username={user.username} role={role}>
+          <Page openPrinterSettings={openPrinterSettings} />
+        </Layout>
+      </PendingProvider>
+    </CartProvider>
   );
 }
 
 export default function App() {
   return (
     <AuthProvider>
-      <LanguageProvider>
-        <CartProvider>
+      <ShopSettingsProvider>
+        <LanguageProvider>
           <ToastProvider>
-            <Shell />
+            <BannerProvider>
+              <Shell />
+            </BannerProvider>
           </ToastProvider>
-        </CartProvider>
-      </LanguageProvider>
+        </LanguageProvider>
+      </ShopSettingsProvider>
     </AuthProvider>
   );
 }

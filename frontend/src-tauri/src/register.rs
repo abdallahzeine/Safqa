@@ -10,6 +10,7 @@ use uuid::Uuid;
 
 use crate::{
     daily_backup::{self, DailyBackup, PruningWarnings},
+    db::Paths,
     dto::{
         CashKind, CashMovementCreate, CashMovementCreated, Id, MovementFilter, MovementKind,
         OperationResult, PosUser, Receipt, RegisterClose, RegisterClosed, RegisterCurrent,
@@ -17,6 +18,7 @@ use crate::{
         RegisterSummary,
     },
     error::{ApiError, Result},
+    failure_log,
     money::{MAX_CENTS, Money, format_cents},
     operations::{self, CASH_MOVEMENT_CREATE, REGISTER_OPEN},
     printing::{RECEIPT_WIDTH, receipt_centered, receipt_minute, receipt_row, receipt_title},
@@ -25,9 +27,15 @@ use crate::{
     time::UtcMicros,
 };
 
-const SESSION_SELECT: &str = "SELECT id, status, opened_at, closed_at, opening_float_cents,
-    closing_count_cents, expected_total_cents, difference_cents, opened_by, closed_by,
-    opening_note, closing_note FROM register_sessions";
+// Every condition and ordering added to this select must name its columns with the `s.` prefix:
+// the users table has `id` too.
+const SESSION_SELECT: &str = "SELECT s.id, s.status, s.opened_at, s.closed_at,
+    s.opening_float_cents, s.closing_count_cents, s.expected_total_cents, s.difference_cents,
+    s.opened_by, s.closed_by, s.opening_note, s.closing_note,
+    opener.username, closer.username
+    FROM register_sessions s
+    LEFT JOIN users opener ON opener.id = s.opened_by
+    LEFT JOIN users closer ON closer.id = s.closed_by";
 const MOVEMENT_SELECT: &str = "SELECT id, session_id, kind, amount_cents, reason, sale_id,
     sale_payment_id, debt_payment_id, method, created_by, occurred_at FROM register_movements";
 
@@ -38,17 +46,35 @@ pub enum RegisterBackupWarning {
     Pruning(PruningWarnings),
 }
 
-#[derive(Clone, Serialize)]
-pub struct RegisterReceiptNotice {
-    fallback_keys: Vec<&'static str>,
-    closed_expected_mismatch: bool,
-}
-
 #[derive(Serialize)]
 struct OpenRequest<'a> {
     actor_id: Id,
     opening_float: Money,
     note: &'a str,
+}
+
+fn open_request_json(actor_id: Id, opening_float: Money, note: &str) -> Result<String> {
+    serde_json::to_string(&OpenRequest {
+        actor_id,
+        opening_float,
+        note,
+    })
+    .map_err(|_| ApiError::internal())
+}
+
+fn check_open_text(reference: &str, note: &str) -> Result<()> {
+    validate_reference(reference)?;
+    if note.chars().take(4001).count() > 4000 {
+        return Err(ApiError::validation("note", "Use at most 4000 characters."));
+    }
+    Ok(())
+}
+
+/// The request text `operations` compares when a reference is seen again.
+pub(crate) fn canonical_open(input: &RegisterOpen, actor: Id) -> Result<String> {
+    let note = input.note.trim();
+    check_open_text(&input.client_reference, note)?;
+    open_request_json(actor, input.opening_float, note)
 }
 
 /// The caller can dispatch the redacted warning after releasing Store exclusion.
@@ -66,10 +92,7 @@ pub fn open(
         TransactionBehavior::Deferred,
         Gate::Staff,
     )?;
-    validate_reference(reference)?;
-    if note.chars().take(4001).count() > 4000 {
-        return Err(ApiError::validation("note", "Use at most 4000 characters."));
-    }
+    check_open_text(reference, note)?;
     let (_, replay) = check_open(&preflight, &actor, reference, input.opening_float, note)?;
     preflight.commit()?;
     if let Some(replay) = replay {
@@ -124,6 +147,35 @@ pub fn open(
     Ok(result)
 }
 
+/// The drawer reasons the app writes by itself (not typed by a person).
+#[derive(Clone, Copy)]
+pub(crate) enum ReasonKind {
+    /// Cash given back when a sale is cancelled. The argument is the order number.
+    CancelRefund,
+    /// Cash received on a debt. The argument is the customer's name.
+    DebtCollection,
+}
+
+/// The reason text in the shop's language: "en" is English, anything else is Arabic.
+pub(crate) fn system_reason(
+    kind: ReasonKind,
+    language: &str,
+    arg: impl std::fmt::Display,
+) -> String {
+    match (kind, language) {
+        (ReasonKind::CancelRefund, "en") => format!("Cancelled sale #{arg}"),
+        (ReasonKind::CancelRefund, _) => format!("إلغاء البيع #{arg}"),
+        (ReasonKind::DebtCollection, "en") => format!("Debt collection: {arg}"),
+        (ReasonKind::DebtCollection, _) => format!("تحصيل دين: {arg}"),
+    }
+}
+
+/// The shop's language setting ("ar" or "en"), read inside the transaction that writes the
+/// movement. A missing setting means the default shop language, Arabic.
+pub(crate) fn shop_language(transaction: &Transaction<'_>) -> Result<String> {
+    Ok(settings::saved_language(transaction)?.unwrap_or_else(|| "ar".into()))
+}
+
 pub(crate) fn validate_reference(reference: &str) -> Result<()> {
     if Uuid::parse_str(reference).is_ok_and(|id| {
         id.get_version_num() == 4
@@ -140,15 +192,39 @@ pub(crate) fn validate_reference(reference: &str) -> Result<()> {
 
 pub(crate) fn daily_backup_warning(store: &Store) -> Result<Option<RegisterBackupWarning>> {
     let database = store.database.as_ref().ok_or_else(storage_error)?;
+    let now = UtcMicros::now();
     Ok(
-        match daily_backup::ensure_daily_backup(database, &store.paths, UtcMicros::now()) {
-            Err(error) => Some(RegisterBackupWarning::Failed { code: error.code }),
+        match daily_backup::ensure_daily_backup(database, &store.paths, now) {
+            Err(error) => {
+                failure_log::record(
+                    &store.paths,
+                    now,
+                    "daily_backup_failed",
+                    error.code,
+                    error.message,
+                );
+                Some(RegisterBackupWarning::Failed { code: error.code })
+            }
             Ok(DailyBackup::Created { warnings, .. })
                 if warnings.unrecognized != 0
                     || warnings.unverifiable != 0
                     || warnings.delete_failed != 0
                     || warnings.scan_failed =>
             {
+                let detail = format!(
+                    "unrecognized={} unverifiable={} delete_failed={} scan_failed={}",
+                    warnings.unrecognized,
+                    warnings.unverifiable,
+                    warnings.delete_failed,
+                    u8::from(warnings.scan_failed),
+                );
+                failure_log::record(
+                    &store.paths,
+                    now,
+                    "daily_backup_pruning",
+                    "pruning_warnings",
+                    &detail,
+                );
                 Some(RegisterBackupWarning::Pruning(warnings))
             }
             Ok(_) => None,
@@ -163,12 +239,7 @@ fn check_open(
     opening_float: Money,
     note: &str,
 ) -> Result<(String, Option<RegisterOpened>)> {
-    let request_json = serde_json::to_string(&OpenRequest {
-        actor_id: actor.id,
-        opening_float,
-        note,
-    })
-    .map_err(|_| ApiError::internal())?;
+    let request_json = open_request_json(actor.id, opening_float, note)?;
     let replay = operations::retry(transaction, actor, REGISTER_OPEN, reference, &request_json)?;
     if let Some(saved) = replay {
         let OperationResult::Register(mut replay) = saved else {
@@ -340,6 +411,42 @@ struct CashMovementRequest<'a> {
     reason: &'a str,
 }
 
+impl<'a> CashMovementRequest<'a> {
+    fn normalize(input: &'a CashMovementCreate, actor_id: Id) -> Result<Self> {
+        let reason = input.reason.trim();
+        validate_reference(&input.client_reference)?;
+        let amount = input.amount.positive()?;
+        if reason.is_empty() {
+            return Err(ApiError::validation("reason", "Enter a reason."));
+        }
+        if reason.chars().take(4001).count() > 4000 {
+            return Err(ApiError::validation(
+                "reason",
+                "Use at most 4000 characters.",
+            ));
+        }
+        Ok(Self {
+            actor_id,
+            session: input.session,
+            kind: match input.kind {
+                CashKind::CashIn => "cash_in",
+                CashKind::CashOut => "cash_out",
+            },
+            amount,
+            reason,
+        })
+    }
+
+    fn canonical_json(&self) -> Result<String> {
+        serde_json::to_string(self).map_err(|_| ApiError::internal())
+    }
+}
+
+/// The request text `operations` compares when a reference is seen again.
+pub(crate) fn canonical_cash_movement(input: &CashMovementCreate, actor: Id) -> Result<String> {
+    CashMovementRequest::normalize(input, actor)?.canonical_json()
+}
+
 /// The caller can dispatch the redacted warning after releasing Store exclusion.
 pub fn cash_movement_create(
     store: &Store,
@@ -354,28 +461,8 @@ pub fn cash_movement_create(
         Gate::Staff,
     )?;
     let reference = input.client_reference.as_str();
-    let reason = input.reason.trim();
-    validate_reference(reference)?;
-    let amount = input.amount.positive()?;
-    if reason.is_empty() {
-        return Err(ApiError::validation("reason", "Enter a reason."));
-    }
-    if reason.chars().take(4001).count() > 4000 {
-        return Err(ApiError::validation(
-            "reason",
-            "Use at most 4000 characters.",
-        ));
-    }
-    let mut request = CashMovementRequest {
-        actor_id: actor.id,
-        session: input.session,
-        kind: match input.kind {
-            CashKind::CashIn => "cash_in",
-            CashKind::CashOut => "cash_out",
-        },
-        amount,
-        reason,
-    };
+    let mut request = CashMovementRequest::normalize(input, actor.id)?;
+    let amount = request.amount;
     let (_, replay) = check_cash_movement(&preflight, &actor, reference, &request)?;
     preflight.commit()?;
     if let Some(replay) = replay {
@@ -395,6 +482,14 @@ pub fn cash_movement_create(
         return Ok(replay);
     }
 
+    if request.kind == "cash_in" {
+        ensure_drawer_capacity(
+            &transaction,
+            request.session.value(),
+            amount.cents(),
+            "amount",
+        )?;
+    }
     let now = UtcMicros::now();
     let id: i64 = transaction.query_row(
         "INSERT INTO register_movements(
@@ -452,7 +547,7 @@ fn check_cash_movement(
     reference: &str,
     request: &CashMovementRequest<'_>,
 ) -> Result<(String, Option<CashMovementCreated>)> {
-    let request_json = serde_json::to_string(request).map_err(|_| ApiError::internal())?;
+    let request_json = request.canonical_json()?;
     if let Some(saved) = operations::retry(
         transaction,
         actor,
@@ -514,12 +609,9 @@ pub fn current(store: &Store, session_id: &str) -> Result<RegisterCurrent> {
     Ok(result)
 }
 
-/// The notice is separate from the receipt and can be emitted after releasing the Store lock.
-pub fn receipt(
-    store: &Store,
-    session_id: &str,
-    id: Id,
-) -> Result<(Receipt, Option<RegisterReceiptNotice>)> {
+/// A closed drawer whose saved expected total no longer matches its movements still prints the
+/// saved total; the difference goes to the failure log.
+pub fn receipt(store: &Store, session_id: &str, id: Id) -> Result<Receipt> {
     let (transaction, _) =
         store.authorized_transaction(session_id, TransactionBehavior::Deferred, Gate::Staff)?;
     let session = session_by_id(&transaction, id.value())
@@ -527,17 +619,25 @@ pub fn receipt(
         .ok_or_else(|| ApiError::new("not_found", "Cash session was not found."))?;
     let totals = movement_totals(&transaction, session.id).map_err(|_| storage_error())?;
     let recomputed = format_cents(totals.expected(session.opening_float)?);
-    let (expected, closed_expected_mismatch) = match session.status {
-        RegisterStatus::Open => (Some(recomputed.as_str()), false),
-        RegisterStatus::Closed => (
-            session.expected_total.as_deref(),
-            session
-                .expected_total
-                .as_ref()
-                .is_some_and(|saved| saved != &recomputed),
-        ),
+    let expected = match session.status {
+        RegisterStatus::Open => Some(recomputed.as_str()),
+        RegisterStatus::Closed => session.expected_total.as_deref(),
     };
-    let (settings, fallback_keys) = receipt_settings(&transaction)?;
+    if let (RegisterStatus::Closed, Some(saved)) = (&session.status, expected)
+        && saved != recomputed
+    {
+        failure_log::record(
+            &store.paths,
+            UtcMicros::now(),
+            "register_receipt",
+            "closed_expected_mismatch",
+            &format!(
+                "session={} saved={saved} recomputed={recomputed}",
+                session.id.value()
+            ),
+        );
+    }
+    let settings = receipt_settings(&transaction, &store.paths)?;
     let receipt = Receipt {
         receipt: compose_receipt(
             &session,
@@ -549,17 +649,28 @@ pub fn receipt(
         printed: false,
     };
     transaction.commit().map_err(|_| storage_error())?;
-    let notice =
-        (!fallback_keys.is_empty() || closed_expected_mismatch).then_some(RegisterReceiptNotice {
-            fallback_keys,
-            closed_expected_mismatch,
-        });
-    Ok((receipt, notice))
+    Ok(receipt)
 }
 
+/// One drawer session with its cash totals, for the close-out document. `None` when there is
+/// no such session.
+pub(crate) fn session_with_summary(
+    transaction: &Transaction<'_>,
+    id: Id,
+) -> Result<Option<(RegisterSession, RegisterSummary)>> {
+    let Some(session) = session_by_id(transaction, id.value())? else {
+        return Ok(None);
+    };
+    let summary = movement_totals(transaction, session.id)?.summary(&session)?;
+    Ok(Some((session, summary)))
+}
+
+/// Shop name, receipt header and footer. A missing or invalid one prints its default, and the
+/// keys that did are written to the failure log.
 pub(crate) fn receipt_settings(
     transaction: &Transaction<'_>,
-) -> Result<([String; 3], Vec<&'static str>)> {
+    paths: &Paths,
+) -> Result<[String; 3]> {
     let mut fallback_keys = Vec::new();
     let shop = receipt_setting(transaction, "shop_name", "صفقة", &mut fallback_keys)?;
     let header = receipt_setting(transaction, "receipt_header", "صفقة", &mut fallback_keys)?;
@@ -569,7 +680,16 @@ pub(crate) fn receipt_settings(
         "شكراً لكم",
         &mut fallback_keys,
     )?;
-    Ok(([shop, header, footer], fallback_keys))
+    if !fallback_keys.is_empty() {
+        failure_log::record(
+            paths,
+            UtcMicros::now(),
+            "receipt_settings",
+            "default_used",
+            &fallback_keys.join(","),
+        );
+    }
+    Ok([shop, header, footer])
 }
 
 fn receipt_setting(
@@ -657,7 +777,7 @@ pub fn sessions(store: &Store, session_id: &str) -> Result<Vec<RegisterSession>>
     let mut sessions = Vec::new();
     {
         let mut statement = transaction.prepare(&format!(
-            "{SESSION_SELECT} ORDER BY opened_at DESC, id DESC"
+            "{SESSION_SELECT} ORDER BY s.opened_at DESC, s.id DESC"
         ))?;
         let mut rows = statement.query([])?;
         while let Some(row) = rows.next()? {
@@ -696,7 +816,7 @@ pub fn movements(
 }
 
 fn project(transaction: &Transaction<'_>) -> Result<RegisterCurrent> {
-    let mut statement = transaction.prepare(&format!("{SESSION_SELECT} WHERE status = ?1"))?;
+    let mut statement = transaction.prepare(&format!("{SESSION_SELECT} WHERE s.status = ?1"))?;
     let mut rows = statement.query(["open"])?;
     let Some(row) = rows.next()? else {
         return Ok(RegisterCurrent {
@@ -714,7 +834,7 @@ fn project(transaction: &Transaction<'_>) -> Result<RegisterCurrent> {
 
 fn session_by_id(transaction: &Transaction<'_>, id: i64) -> Result<Option<RegisterSession>> {
     transaction
-        .query_row(&format!("{SESSION_SELECT} WHERE id = ?1"), [id], |row| {
+        .query_row(&format!("{SESSION_SELECT} WHERE s.id = ?1"), [id], |row| {
             Ok(project_session(row))
         })
         .optional()?
@@ -749,7 +869,9 @@ fn project_session(row: &Row<'_>) -> Result<RegisterSession> {
             .get::<_, Option<i64>>(7)?
             .map(|cents| format_cents(i128::from(cents))),
         opened_by: optional_id(row, 8)?,
+        opened_by_username: row.get(12)?,
         closed_by: optional_id(row, 9)?,
+        closed_by_username: row.get(13)?,
         opening_note: row.get(10)?,
         closing_note: row.get(11)?,
     })
@@ -830,9 +952,29 @@ impl MovementTotals {
     }
 }
 
+pub(crate) fn ensure_drawer_capacity(
+    transaction: &Transaction<'_>,
+    session_id: i64,
+    added_cents: i64,
+    field: &str,
+) -> Result<()> {
+    let session = session_by_id(transaction, session_id)?.ok_or_else(storage_error)?;
+    let expected = movement_totals(transaction, session.id)?.expected(session.opening_float)?;
+    if expected > i128::from(MAX_CENTS) - i128::from(added_cents) {
+        return Err(ApiError::validation(
+            field,
+            "The cash drawer total would be out of range.",
+        ));
+    }
+    Ok(())
+}
+
+/// Only cash rows are money in the drawer. The legacy import warning uses the same rule.
 fn movement_totals(transaction: &Transaction<'_>, id: Id) -> Result<MovementTotals> {
-    let mut statement = transaction
-        .prepare("SELECT kind, amount_cents FROM register_movements WHERE session_id = ?1")?;
+    let mut statement = transaction.prepare(
+        "SELECT kind, amount_cents FROM register_movements
+         WHERE session_id = ?1 AND method = 'cash'",
+    )?;
     let mut rows = statement.query([id.value()])?;
     let mut totals = MovementTotals::default();
     while let Some(row) = rows.next()? {

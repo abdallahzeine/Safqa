@@ -20,7 +20,8 @@ use windows_sys::Win32::{
     Storage::FileSystem::{
         BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
         FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
-        FILE_READ_DATA, FILE_SHARE_READ, FILE_SHARE_WRITE, GetFileInformationByHandle,
+        FILE_READ_DATA, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        GetFileInformationByHandle,
     },
     System::Console::{
         ENABLE_ECHO_INPUT, ENABLE_LINE_INPUT, ENABLE_PROCESSED_INPUT,
@@ -33,8 +34,8 @@ use windows_sys::Win32::{
 mod checkout_fault;
 
 pub(super) fn exec_sql(dev_dir: &Path, paths: &Paths) -> Result<Value> {
-    let action = checkout_fault::Action::read(io::stdin().lock())?;
     let guarded = PinnedDatabase::open(paths, true)?;
+    let action = checkout_fault::Action::read(io::stdin().lock())?;
     development::database_path(dev_dir, &paths.database)?;
     preflight(paths)?;
     let armed = action.apply(&paths.root, &guarded.file)?;
@@ -104,10 +105,9 @@ struct PinnedDatabase {
 
 impl PinnedDatabase {
     fn open(paths: &Paths, exclusive: bool) -> Result<Self> {
-        let directory = pin(&paths.root, FILE_FLAG_BACKUP_SEMANTICS, false)?;
+        let directory = pin(&paths.root, FILE_FLAG_BACKUP_SEMANTICS, SHARED)?;
         preflight(paths)?;
-        let file = pin(&paths.database, 0, exclusive)?;
-        single_link_info(&file)?;
+        let file = pin_database_with_share(&paths.database, if exclusive { 0 } else { SHARED })?;
         Ok(Self {
             _directory: directory,
             file,
@@ -133,14 +133,40 @@ fn invalid_path() -> ApiError {
     )
 }
 
-fn pin(path: &Path, flags: u32, exclusive: bool) -> Result<File> {
-    // Windows bypasses sharing checks for metadata-only access. FILE_READ_DATA
-    // is FILE_LIST_DIRECTORY on the root and makes both handles deny rename/delete.
-    let share = if exclusive {
-        0
+const SHARED: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE;
+
+pub(super) fn pin_route_database(
+    paths: &Paths,
+    can_reconcile: bool,
+) -> Result<(File, Option<File>)> {
+    let directory = pin(&paths.root, FILE_FLAG_BACKUP_SEMANTICS, SHARED)?;
+    let file = if paths.database.try_exists()? {
+        // Startup reconciliation may need to retire or roll back the live file.
+        let share = if can_reconcile && db::replacement_pending(paths)? {
+            SHARED | FILE_SHARE_DELETE
+        } else {
+            SHARED
+        };
+        Some(pin_database_with_share(&paths.database, share)?)
     } else {
-        FILE_SHARE_READ | FILE_SHARE_WRITE
+        None
     };
+    Ok((directory, file))
+}
+
+pub(super) fn pin_database(path: &Path) -> Result<File> {
+    pin_database_with_share(path, SHARED)
+}
+
+fn pin_database_with_share(path: &Path, share: u32) -> Result<File> {
+    let file = pin(path, 0, share)?;
+    single_link_info(&file)?;
+    Ok(file)
+}
+
+fn pin(path: &Path, flags: u32, share: u32) -> Result<File> {
+    // Metadata-only access bypasses Windows sharing checks. FILE_READ_DATA
+    // (FILE_LIST_DIRECTORY on the root) makes the specified share mode apply.
     let file = OpenOptions::new()
         .access_mode(FILE_READ_ATTRIBUTES | FILE_READ_DATA)
         .share_mode(share)

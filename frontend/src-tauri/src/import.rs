@@ -558,10 +558,14 @@ fn columns(
                 mapped.to_owned()
             };
             let synthetic = !source_columns.contains(&mapped);
+            // New columns the old shop never had stay empty. `0002` added the cash received:
+            // imported sales have none.
             if synthetic
                 && !matches!(
                     (to, name.as_str()),
-                    ("debt_payments", "client_reference") | ("sale_payments", "debt_payment_id")
+                    ("sales", "cash_received_cents")
+                        | ("debt_payments", "client_reference")
+                        | ("sale_payments", "debt_payment_id")
                 )
             {
                 return Err(Failure::at("unmapped_column", from, None, &mapped));
@@ -731,6 +735,69 @@ fn copy_table(
     )?;
     report.tables.insert(to.into(), inventory);
     Ok(copied)
+}
+
+fn link_sale_debt_payments(
+    target: &Connection,
+    sales: &mut CopiedTable,
+    report: &mut ImportReport,
+) -> PrivateResult<()> {
+    // The legacy sale and debt payment tables have no direct foreign key between them.
+    // A debt owns the sale link. Match the converted cents and UTC microseconds and
+    // require exactly one payment on each side of the match.
+    let links = target.prepare(
+        "WITH collections AS (
+            SELECT d.sale_id, p.amount_cents, p.occurred_at, COUNT(*) AS candidates, MIN(p.id) AS id
+            FROM debt_payments p JOIN debts d ON d.id=p.debt_id
+            WHERE d.sale_id IS NOT NULL
+            GROUP BY d.sale_id, p.amount_cents, p.occurred_at
+        )
+        SELECT s.id, CASE WHEN c.candidates=1 AND COUNT(*) OVER (
+            PARTITION BY s.sale_id, s.amount_cents, s.occurred_at
+        )=1 THEN c.id END
+        FROM sale_payments s JOIN collections c
+            ON c.sale_id=s.sale_id AND c.amount_cents=s.amount_cents AND c.occurred_at=s.occurred_at",
+    )?
+    .query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Option<i64>>(1)?)))?
+    .collect::<rusqlite::Result<BTreeMap<_, _>>>()?;
+    let id_index = sales
+        .columns
+        .iter()
+        .position(|column| column.name == "id")
+        .ok_or_else(|| Failure::code("unmapped_column"))?;
+    let debt_payment_index = sales
+        .columns
+        .iter()
+        .position(|column| column.name == "debt_payment_id")
+        .ok_or_else(|| Failure::code("unmapped_column"))?;
+    let mut update = target.prepare("UPDATE sale_payments SET debt_payment_id=?1 WHERE id=?2")?;
+    for row in &mut sales.rows {
+        let Value::Integer(id) = row[id_index] else {
+            return Err(Failure::code("invalid_id"));
+        };
+        match links.get(&id) {
+            Some(&Some(payment_id)) => {
+                if update.execute(params![payment_id, id])? != 1 {
+                    return Err(Failure::at(
+                        "copy_difference",
+                        "sale_payments",
+                        Some(id),
+                        "debt_payment_id",
+                    ));
+                }
+                row[debt_payment_index] = Value::Integer(payment_id);
+            }
+            Some(None) => warning(
+                report,
+                "ambiguous_sale_debt_payment",
+                "pos_salepayment",
+                id,
+                "debt_payment_id",
+            ),
+            None => {}
+        }
+    }
+    Ok(())
 }
 
 fn compare(
@@ -1046,7 +1113,7 @@ fn defaults(db: &Connection, report: &mut ImportReport) -> PrivateResult<()> {
         ("shop_name", "صفقة"),
         ("receipt_header", "صفقة"),
         ("receipt_footer", "شكراً لكم"),
-        ("paper_width", "32"),
+        ("paper_width", "80"),
         ("auto_print", "0"),
     ] {
         if db.execute("INSERT INTO settings(key,value,updated_at) SELECT ?1,?2,?3 WHERE NOT EXISTS(SELECT 1 FROM settings WHERE key=?1)", params![key,value,UtcMicros::now().value()])? == 1 {
@@ -1107,6 +1174,13 @@ fn run(
             "user_id",
         ));
     }
+    link_sale_debt_payments(
+        &transaction,
+        copied
+            .get_mut("sale_payments")
+            .expect("mapped sale payments"),
+        report,
+    )?;
     history(&transaction, report)?;
     compare(&transaction, &copied, report)?;
     defaults(&transaction, report)?;
@@ -1310,4 +1384,95 @@ pub fn import_legacy(request: ImportRequest<'_>) -> Result<ImportedDatabase> {
         warnings: report.warnings,
         sha256: report.database_sha256.ok_or_else(safe_error)?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // The old app's columns, table by table. Money has no `_cents`, links end in `_id`, and it
+    // never stored the cash a customer handed over.
+    const OLD_TABLES: &[(&str, &str)] = &[
+        (
+            "auth_user",
+            "id, password, last_login, is_superuser, username, first_name, last_name, email, is_staff, is_active, date_joined",
+        ),
+        ("pos_userprofile", "id, role, must_change_password, user_id"),
+        (
+            "pos_product",
+            "id, name, category, price, is_active, created_at, updated_at",
+        ),
+        (
+            "pos_productvariant",
+            "id, name, price, is_active, sort_order, product_id",
+        ),
+        (
+            "pos_sale",
+            "id, order_number, occurred_at, total, status, method, amount_paid, remaining, is_cancelled, client_reference, notes, created_by_id",
+        ),
+        (
+            "pos_saleitem",
+            "id, product_name, variant_name, unit_price, quantity, line_total, product_id, sale_id, variant_id",
+        ),
+        (
+            "pos_debt",
+            "id, customer_name, original_amount, remaining_balance, status, notes, created_at, updated_at, created_by_id, sale_id",
+        ),
+        (
+            "pos_debtpayment",
+            "id, amount, method, occurred_at, debt_id, recorded_by_id",
+        ),
+        (
+            "pos_salepayment",
+            "id, amount, method, occurred_at, sale_id, recorded_by_id",
+        ),
+        (
+            "pos_registersession",
+            "id, status, opened_at, closed_at, opening_float, closing_count, expected_total, difference, opening_note, closing_note, opened_by_id, closed_by_id",
+        ),
+        (
+            "pos_registermovement",
+            "id, kind, amount, reason, method, occurred_at, created_by_id, session_id, sale_id, sale_payment_id, debt_payment_id",
+        ),
+        (
+            "pos_auditlog",
+            "id, action, entity_type, entity_id, occurred_at, details, user_id",
+        ),
+        ("pos_appsetting", "id, key, value, updated_at"),
+    ];
+
+    // Guards the import against a new migration: a column the old shop never had must be
+    // listed as one to leave empty, or every import is refused.
+    #[test]
+    fn columns_the_old_shop_never_had_are_left_empty_instead_of_refusing_the_import() {
+        let source = Connection::open_in_memory().unwrap();
+        for (table, names) in OLD_TABLES {
+            source
+                .execute_batch(&format!("CREATE TABLE {table} ({names})"))
+                .unwrap();
+        }
+        let target = Connection::open_in_memory().unwrap();
+        initialize(&target).expect("the new database");
+
+        let mut left_empty = Vec::new();
+        for (from, to) in TABLES {
+            let mapped = columns(&source, &target, from, to)
+                .unwrap_or_else(|failure| panic!("{:?}", failure.0));
+            left_empty.extend(
+                mapped
+                    .iter()
+                    .filter(|column| column.synthetic)
+                    .map(|column| format!("{to}.{}", column.name)),
+            );
+        }
+
+        assert_eq!(
+            left_empty,
+            [
+                "sales.cash_received_cents",
+                "debt_payments.client_reference",
+                "sale_payments.debt_payment_id",
+            ]
+        );
+    }
 }

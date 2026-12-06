@@ -1,69 +1,129 @@
 import { useCallback, useState } from 'react';
-import { api, apiErrorMessage, type AuditEntry, type PosUser } from '../api/client';
+import { api, apiErrorCode, errorMessage, type PosUser } from '../api/client';
 import { useAuth } from '../auth/AuthContext';
-import { useToast } from '../components/Toast';
+import { useBanner } from '../components/useBanner';
+import { useEmptyText } from '../components/useEmptyText';
 import { Async, Badge, Button, EmptyBox, Modal, Panel, TableBox } from '../components/ui';
-import { useDebounced, useLoad } from '../hooks';
+import { useLoad } from '../hooks';
 import { useLanguage } from '../i18n/useLanguage';
+import { auditSentence } from '../utils/auditSentence';
+import { formatDateTime, localOffsetMinutes } from '../utils/dates';
 
-const AUDIT_ACTIONS = ['create', 'update', 'delete', 'cancel', 'payment', 'refund'];
-const AUDIT_ENTITIES = ['sale', 'debt', 'user', 'register_session', 'register_movement'];
+type Role = PosUser['role'];
 
 export default function UsersPage() {
   const { t } = useLanguage();
-  const { isAdmin } = useAuth();
-  const { pushError, pushSuccess } = useToast();
-  const [form, setForm] = useState({ username: '', password: '', role: 'user' });
+  const offsetMinutes = localOffsetMinutes();
+  const { isAdmin, user, logout } = useAuth();
+  const { showError, showWarning, clearError } = useBanner();
+  const emptyMessage = useEmptyText();
+  const [form, setForm] = useState<{ username: string; password: string; role: Role }>({ username: '', password: '', role: 'user' });
+  // A problem with the new user's name or password, shown at that field.
+  const [createError, setCreateError] = useState<{ field: 'username' | 'password'; message: string } | null>(null);
   const [resetUser, setResetUser] = useState<PosUser | null>(null);
   const [resetPw, setResetPw] = useState('');
-  const [actionFilter, setActionFilter] = useState('');
-  const [entityFilter, setEntityFilter] = useState('');
-  const [search, setSearch] = useState('');
-  const debouncedSearch = useDebounced(search.trim());
+  // Rust refused the new password: said in the reset dialog, at the password box.
+  const [resetError, setResetError] = useState<string | null>(null);
+  const [turnOffUser, setTurnOffUser] = useState<PosUser | null>(null);
   const [busy, setBusy] = useState(false);
 
   const users = useLoad<PosUser[]>(useCallback(() => api.listPosUsers(), []), []);
-  const fetchAudit = useCallback(
-    () =>
-      api.allAudit({
-        action: actionFilter || undefined,
-        entity_type: entityFilter || undefined,
-        search: debouncedSearch || undefined,
-      }),
-    [actionFilter, entityFilter, debouncedSearch],
-  );
-  const audit = useLoad<AuditEntry[]>(fetchAudit, []);
+  const audit = useLoad(useCallback(() => api.allAudit({ limit: 200 }), []), []);
 
-  /** Run a mutation, toast the outcome, refresh the user list. */
-  async function run(action: () => Promise<unknown>, fallback: string) {
+  /**
+   * Run a change, then refresh the user list and the log: the new row or the new state is the
+   * confirmation. A refusal of the add-user form's name or password (`atForm`) shows at that field,
+   * any other refusal in the red banner.
+   */
+  async function run(action: () => Promise<unknown>, atForm = false) {
     setBusy(true);
+    setCreateError(null);
+    clearError();
     try {
       await action();
-      pushSuccess(t.messages.changesSaved);
       await Promise.all([users.reload(), audit.reload()]);
       return true;
     } catch (err) {
-      pushError(apiErrorMessage(err, fallback));
+      const code = apiErrorCode(err);
+      if (atForm && code === 'username_taken') setCreateError({ field: 'username', message: errorMessage(err, t) });
+      else if (atForm && code === 'validation') setCreateError({ field: 'password', message: errorMessage(err, t) });
+      else showError(errorMessage(err, t));
       return false;
     } finally {
       setBusy(false);
     }
   }
 
+  function editForm(change: Partial<typeof form>) {
+    setCreateError(null);
+    setForm((current) => ({ ...current, ...change }));
+  }
+
   async function handleCreate(e: React.FormEvent) {
     e.preventDefault();
     if (busy) return;
-    if (await run(() => api.createPosUser(form), t.messages.saveFailed)) {
+    const username = form.username.trim();
+    if (username === '') {
+      setCreateError({ field: 'username', message: t.auth.needUsername });
+      return;
+    }
+    if (form.password === '' || [...form.password].length < 8) {
+      setCreateError({ field: 'password', message: form.password === '' ? t.auth.needPassword : t.auth.passwordTooShort });
+      return;
+    }
+    if (await run(() => api.createPosUser({ username, password: form.password, role: form.role }), true)) {
       setForm({ username: '', password: '', role: 'user' });
     }
+  }
+
+  function openReset(target: PosUser) {
+    setResetError(null);
+    setResetPw('');
+    setResetUser(target);
+  }
+
+  function toggleUser(target: PosUser) {
+    if (target.is_active) {
+      setTurnOffUser(target);
+    } else {
+      void run(() => api.updatePosUser(target.id, { is_active: true }));
+    }
+  }
+
+  function confirmTurnOff() {
+    if (!turnOffUser || busy) return;
+    const { id } = turnOffUser;
+    setTurnOffUser(null);
+    void run(() => api.updatePosUser(id, { is_active: false }));
   }
 
   async function handleReset(e: React.FormEvent) {
     e.preventDefault();
     if (!resetUser || busy) return;
-    if (await run(() => api.resetPassword(resetUser.id, resetPw), t.messages.saveFailed)) {
+    if (resetPw === '' || [...resetPw].length < 8) {
+      setResetError(resetPw === '' ? t.auth.needPassword : t.auth.passwordTooShort);
+      return;
+    }
+    const target = resetUser;
+    setBusy(true);
+    setResetError(null);
+    clearError();
+    try {
+      const reply = await api.resetPassword(target.id, resetPw);
       setResetUser(null);
       setResetPw('');
+      // Resetting your own password ends your session: go back to the sign-in screen, where the warning stays.
+      if (reply.reauthenticate && target.id === user?.id) {
+        showWarning(t.usersPage.resetSignedOut);
+        await logout();
+        return;
+      }
+      // The log below now lists the reset: that is the confirmation.
+      await Promise.all([users.reload(), audit.reload()]);
+    } catch (err) {
+      setResetError(errorMessage(err, t));
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -72,24 +132,30 @@ export default function UsersPage() {
   return (
     <div className="flex flex-col gap-6">
       <Panel title={t.usersPage.title}>
-        <form onSubmit={handleCreate} className="join w-full flex-wrap sm:flex-nowrap">
+        <form noValidate onSubmit={handleCreate} className="join w-full flex-wrap sm:flex-nowrap">
           <input
-            className="input join-item w-full"
+            className={`input join-item w-full ${createError?.field === 'username' ? 'input-error' : ''}`}
             placeholder={t.usersPage.username}
+            aria-label={t.usersPage.username}
             value={form.username}
             required
-            onChange={(e) => setForm({ ...form, username: e.target.value })}
+            aria-invalid={createError?.field === 'username'}
+            aria-describedby={createError?.field === 'username' ? 'new-user-error' : undefined}
+            onChange={(e) => editForm({ username: e.target.value })}
           />
           <input
             type="password"
-            className="input join-item w-full"
+            className={`input join-item w-full ${createError?.field === 'password' ? 'input-error' : ''}`}
             placeholder={t.usersPage.password}
+            aria-label={t.usersPage.password}
             value={form.password}
             required
             minLength={8}
-            onChange={(e) => setForm({ ...form, password: e.target.value })}
+            aria-invalid={createError?.field === 'password'}
+            aria-describedby={createError?.field === 'password' ? 'new-user-error' : undefined}
+            onChange={(e) => editForm({ password: e.target.value })}
           />
-          <select className="select join-item w-full sm:w-40" value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value })}>
+          <select className="select join-item w-full sm:w-40" aria-label={t.usersPage.role} value={form.role} onChange={(e) => editForm({ role: e.target.value === 'admin' ? 'admin' : 'user' })}>
             <option value="user">{t.status.user}</option>
             <option value="admin">{t.status.admin}</option>
           </select>
@@ -97,7 +163,19 @@ export default function UsersPage() {
             {t.usersPage.addUser}
           </Button>
         </form>
-        <Async loading={users.loading} error={users.error} onRetry={() => void users.reload()} rows={3}>
+        {createError && (
+          <p id="new-user-error" role="alert" className="text-sm text-error">
+            {createError.message}
+          </p>
+        )}
+        <Async
+          loading={users.loading}
+          error={users.error}
+          onRetry={() => void users.reload()}
+          empty={users.data.length === 0}
+          emptyText={emptyMessage('users', false)}
+          rows={3}
+        >
           <TableBox>
             <table className="table table-sm">
               <thead>
@@ -113,7 +191,7 @@ export default function UsersPage() {
                   <tr key={u.id}>
                     <td className="font-medium">{u.username}</td>
                     <td>
-                      <Badge code={u.role}>{u.role === 'admin' ? t.status.admin : t.status.user}</Badge>
+                      <Badge code={u.role}>{t.status[u.role]}</Badge>
                     </td>
                     <td>
                       <Badge code={u.is_active ? 'active' : 'inactive'}>{u.is_active ? t.status.active : t.status.inactive}</Badge>
@@ -124,11 +202,11 @@ export default function UsersPage() {
                           type="button"
                           className="btn btn-ghost btn-xs"
                           disabled={busy}
-                          onClick={() => void run(() => api.updatePosUser(u.id, { is_active: !u.is_active }), t.messages.forbidden)}
+                          onClick={() => toggleUser(u)}
                         >
-                          {u.is_active ? t.usersPage.deactivate : t.status.active}
+                          {u.is_active ? t.usersPage.turnOff : t.usersPage.turnOn}
                         </button>
-                        <button type="button" className="btn btn-ghost btn-xs" onClick={() => setResetUser(u)}>
+                        <button type="button" className="btn btn-ghost btn-xs" onClick={() => openReset(u)}>
                           {t.usersPage.resetPassword}
                         </button>
                       </div>
@@ -142,41 +220,29 @@ export default function UsersPage() {
       </Panel>
 
       <Panel title={t.audit.title}>
-        <div className="flex flex-wrap gap-2">
-          <select className="select select-sm w-auto" value={actionFilter} onChange={(e) => setActionFilter(e.target.value)} aria-label={t.audit.filterAction}>
-            <option value="">{t.audit.all}</option>
-            {AUDIT_ACTIONS.map((a) => (
-              <option key={a} value={a}>{a}</option>
-            ))}
-          </select>
-          <select className="select select-sm w-auto" value={entityFilter} onChange={(e) => setEntityFilter(e.target.value)} aria-label={t.audit.filterEntity}>
-            <option value="">{t.audit.all}</option>
-            {AUDIT_ENTITIES.map((a) => (
-              <option key={a} value={a}>{a}</option>
-            ))}
-          </select>
-          <input type="search" className="input input-sm max-w-xs" placeholder={t.common.search} value={search} onChange={(e) => setSearch(e.target.value)} />
-        </div>
-        <Async loading={audit.loading} error={audit.error} onRetry={() => void audit.reload()} rows={4}>
+        <Async
+          loading={audit.loading}
+          error={audit.error}
+          onRetry={() => void audit.reload()}
+          empty={audit.data.length === 0}
+          emptyText={emptyMessage('audit', false)}
+          rows={4}
+        >
           <TableBox>
             <table className="table table-sm">
               <thead>
                 <tr>
-                  <th>{t.tables.date}</th>
-                  <th>{t.tables.user}</th>
-                  <th>{t.status.user}</th>
-                  <th>{t.audit.filterAction}</th>
-                  <th>{t.audit.filterEntity}</th>
+                  <th>{t.audit.time}</th>
+                  <th>{t.audit.who}</th>
+                  <th>{t.audit.what}</th>
                 </tr>
               </thead>
               <tbody>
                 {audit.data.map((a) => (
                   <tr key={a.id}>
-                    <td className="text-xs">{a.occurred_at}</td>
-                    <td>{a.username ?? a.user ?? '-'}</td>
-                    <td className="text-xs">{a.action} #{a.entity_id ?? '-'}</td>
-                    <td>{a.action}</td>
-                    <td>{a.entity_type}</td>
+                    <td className="text-xs whitespace-nowrap"><bdi dir="ltr">{formatDateTime(a.occurred_at, offsetMinutes)}</bdi></td>
+                    <td><bdi>{a.username ?? '—'}</bdi></td>
+                    <td>{auditSentence(a, t)}</td>
                   </tr>
                 ))}
               </tbody>
@@ -185,19 +251,50 @@ export default function UsersPage() {
         </Async>
       </Panel>
 
+      {turnOffUser && (
+        <Modal
+          title={t.usersPage.turnOff}
+          onClose={() => setTurnOffUser(null)}
+          className="max-w-sm"
+          actions={
+            <>
+              <button type="button" className="btn" onClick={() => setTurnOffUser(null)}>
+                {t.common.cancel}
+              </button>
+              <Button className="btn-error" disabled={busy} onClick={confirmTurnOff}>
+                {t.usersPage.turnOff}
+              </Button>
+            </>
+          }
+        >
+          <p className="mt-4">{t.usersPage.turnOffConfirm.replace('{name}', () => turnOffUser.username)}</p>
+        </Modal>
+      )}
+
       {resetUser && (
         <Modal title={`${t.usersPage.resetPassword} · ${resetUser.username}`} onClose={() => setResetUser(null)} className="max-w-sm">
-          <form onSubmit={handleReset}>
+          <form noValidate onSubmit={handleReset}>
             <input
               type="password"
-              className="input mt-4 w-full"
+              className={`input mt-4 w-full ${resetError !== null ? 'input-error' : ''}`}
               placeholder={t.usersPage.newPassword}
+              aria-label={t.usersPage.newPassword}
               value={resetPw}
               required
               minLength={8}
               autoFocus
-              onChange={(e) => setResetPw(e.target.value)}
+              aria-invalid={resetError !== null}
+              aria-describedby={resetError !== null ? 'reset-password-error' : undefined}
+              onChange={(e) => {
+                setResetPw(e.target.value);
+                setResetError(null);
+              }}
             />
+            {resetError !== null && (
+              <p id="reset-password-error" role="alert" className="mt-1 text-sm text-error">
+                {resetError}
+              </p>
+            )}
             <div className="modal-action">
               <button type="button" className="btn" onClick={() => setResetUser(null)}>
                 {t.common.cancel}

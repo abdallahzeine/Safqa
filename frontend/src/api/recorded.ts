@@ -1,0 +1,144 @@
+// "Save each sale once": the five commands that carry a client_reference go through here.
+// The request is written to storage BEFORE it is sent. If the reply is lost, the request
+// stays, and resolve() later asks Rust (operation_lookup) whether it was saved.
+import { authed, currentRecorderSession } from './client'
+import type { CommandInput, CommandOutput, OperationLookup } from './contracts'
+import { DesktopInvokeError } from './desktopInvoke'
+import {
+  createPendingOperations,
+  pendingOperationLookupInput,
+  type PendingOperation,
+  type PendingOperationOwner,
+  type PendingOperationStorage,
+} from '../utils/pendingOperations'
+
+export type RecordedCommand =
+  | 'sale_create'
+  | 'debt_create'
+  | 'debt_payment_create'
+  | 'register_open'
+  | 'cash_movement_create'
+
+/** What resolve() found for one stored request. */
+export type ResolvedOperation =
+  | Extract<OperationLookup, { state: 'committed' }>
+  | { state: 'absent'; operation: PendingOperation }
+  /** Another request was saved under this reference, so this one was not. */
+  | { state: 'mismatch'; operation: PendingOperation }
+  | { state: 'error'; operation: PendingOperation }
+
+export type Recorder = ReturnType<typeof createRecorder>
+
+type StorageSource = PendingOperationStorage | (() => PendingOperationStorage | undefined)
+
+// Only a reply that says "not done" lets us forget the request. A lost or unreadable reply
+// (or anything we do not understand) may hide a saved sale, so those keep it.
+function wasRejected(err: unknown): boolean {
+  if (!(err instanceof DesktopInvokeError)) return false
+  const { failure } = err
+  if (failure.kind === 'invalid_request') return true // never left the app
+  return failure.kind === 'backend' && failure.error.code !== 'outcome_unknown'
+}
+
+/** The same reference is in use for other contents: a new request needs a new reference. */
+export function referenceConflict(): DesktopInvokeError {
+  return new DesktopInvokeError({
+    kind: 'backend',
+    error: { code: 'reference_conflict', message: 'This reference was already used for a different request.' },
+  })
+}
+
+export function createRecorder(owner: PendingOperationOwner, storage: StorageSource) {
+  const scope = { ...owner }
+  const session = currentRecorderSession(scope)
+  const isCurrent = () => session !== null && currentRecorderSession(scope) === session
+
+  function assertCurrent(): void {
+    if (!isCurrent()) throw new DesktopInvokeError({ kind: 'stale_recorder' })
+  }
+
+  const pending = createPendingOperations(scope, typeof storage === 'function' ? storage : () => storage)
+  // Storage that cannot be read or written still works for this session, but a restart forgets it.
+  let durability: 'persisted' | 'memory-only' = pending.loadStatus === 'ready' ? 'persisted' : 'memory-only'
+  // Told whenever a request is kept because its outcome is unknown (the pending banner listens).
+  const unsettledListeners = new Set<() => void>()
+
+  async function run<Command extends RecordedCommand>(
+    command: Command,
+    input: CommandInput<Command>,
+  ): Promise<CommandOutput<Command>> {
+    assertCurrent()
+    let retained
+    try {
+      retained = pending.retain({ command, input } as Parameters<typeof pending.retain>[0])
+    } catch {
+      throw new DesktopInvokeError({ kind: 'invalid_request' })
+    }
+    if (retained.status === 'reference-conflict') throw referenceConflict()
+    durability = retained.durability
+
+    const { operation } = retained
+    const reference = operation.input.client_reference
+    assertCurrent()
+    const result = await authed(command, operation.input as CommandInput<Command>).catch(err => {
+      if (isCurrent()) {
+        if (wasRejected(err)) pending.removeResolved(reference)
+        else for (const listener of [...unsettledListeners]) listener()
+      }
+      throw err
+    })
+    assertCurrent()
+    pending.removeResolved(reference)
+    return result
+  }
+
+  /** Asks Rust whether exactly this request was saved, and forgets it only then. */
+  async function lookup(operation: PendingOperation): Promise<ResolvedOperation> {
+    assertCurrent()
+    const reply = await authed('operation_lookup', pendingOperationLookupInput(operation)).catch(() => null)
+    assertCurrent()
+    if (reply === null) return { state: 'error', operation }
+    if (reply.state !== 'committed') return { state: reply.state, operation }
+    if (reply.command !== operation.command) return { state: 'mismatch', operation }
+    pending.removeResolved(operation.input.client_reference)
+    return reply
+  }
+
+  return {
+    get durability() {
+      return durability
+    },
+
+    run,
+
+    /** Calls `fn` when a request stays stored because its outcome is unknown. Returns the way to stop listening. */
+    onUnsettled(fn: () => void): () => void {
+      unsettledListeners.add(fn)
+      return () => {
+        unsettledListeners.delete(fn)
+      }
+    },
+
+    lookup,
+
+    /** Asks Rust about every stored request. Requests that were saved are removed. */
+    async resolve(): Promise<ResolvedOperation[]> {
+      assertCurrent()
+      const resolved: ResolvedOperation[] = []
+      for (const operation of pending.list()) resolved.push(await lookup(operation))
+      return resolved
+    },
+
+    /** Sends a stored request again, with the same input and the same reference. */
+    retrySame(operation: PendingOperation) {
+      return run(operation.command, operation.input as CommandInput<typeof operation.command>)
+    },
+
+    /** Forgets a stored request. True if it was there. */
+    discard(reference: PendingOperation['input']['client_reference']): boolean {
+      assertCurrent()
+      const outcome = pending.removeResolved(reference)
+      return outcome === 'removed' || outcome === 'removed-from-memory'
+    },
+  }
+}

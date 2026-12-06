@@ -1,0 +1,263 @@
+import { useState } from 'react';
+import { api, apiErrorCode, errorMessage } from '../api/client';
+import { useAuth } from '../auth/AuthContext';
+import BootCard from '../components/BootCard';
+import CandidateConfirm from '../components/CandidateConfirm';
+import type { Candidate } from '../components/CandidateSummary';
+import { useBanner } from '../components/useBanner';
+import { Button, Choice, Field } from '../components/ui';
+import { useLanguage } from '../i18n/useLanguage';
+import { rememberRestored } from '../utils/restoredNotice';
+import { validateNewShop } from '../utils/setupForm';
+import type { NewShopErrors } from '../utils/setupForm';
+
+type NewShopFields = { shopName: string; currency: string; username: string; password: string; confirm: string };
+
+const EMPTY_FORM: NewShopFields = { shopName: '', currency: 'SYP', username: '', password: '', confirm: '' };
+
+/** The first-run form: shop name, language, currency and the owner's name and password. */
+function NewShopForm({ onBack }: { onBack: () => void }) {
+  const { lang, t, setLanguage } = useLanguage();
+  const { refreshStatus } = useAuth();
+  const { showError, clearError } = useBanner();
+  const [form, setForm] = useState<NewShopFields>(EMPTY_FORM);
+  const [errors, setErrors] = useState<NewShopErrors>({});
+  const [busy, setBusy] = useState(false);
+
+  function change(patch: Partial<NewShopFields>) {
+    setForm((current) => ({ ...current, ...patch }));
+  }
+
+  function errorText(field: keyof NewShopErrors) {
+    const code = errors[field];
+    if (code === undefined) return null;
+    const text = t.setup.errors[code as keyof typeof t.setup.errors] ?? t.setup.errors.invalid;
+    return (
+      <p role="alert" className="text-sm text-error">
+        {text}
+      </p>
+    );
+  }
+
+  const inputClass = (field: keyof NewShopErrors) => `input w-full${errors[field] === undefined ? '' : ' input-error'}`;
+
+  async function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    // The language on screen is the shop's language: the choice below switches the screen at once.
+    const result = validateNewShop({ ...form, language: lang });
+    if (!result.ok) {
+      setErrors(result.errors);
+      return;
+    }
+    setErrors({});
+    clearError();
+    setBusy(true);
+    try {
+      await api.setupCreate(result.input);
+      // The shop is ready, so this lands on the login screen.
+      await refreshStatus();
+    } catch (err) {
+      showError(errorMessage(err, t));
+      // Someone already set the shop up: show where the app really is.
+      if (apiErrorCode(err) === 'setup_already_completed') await refreshStatus();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <BootCard title={t.setup.newShop} showLanguageSwitch={false}>
+      <form onSubmit={(e) => void handleSubmit(e)} className="flex flex-col gap-1" noValidate>
+        <p className="text-sm opacity-70">{t.setup.newShopHint}</p>
+        <Field label={t.forms.shopName}>
+          <input className={inputClass('shopName')} value={form.shopName} onChange={(e) => change({ shopName: e.target.value })} />
+          {errorText('shopName')}
+        </Field>
+        <Field label={t.setup.language}>
+          <Choice
+            value={lang}
+            options={[
+              { id: 'ar', label: t.shell.switchToArabic },
+              { id: 'en', label: t.shell.switchToEnglish },
+            ]}
+            onChange={setLanguage}
+          />
+          {errorText('language')}
+        </Field>
+        <Field label={t.forms.currency}>
+          <input
+            dir="ltr"
+            maxLength={12}
+            className={inputClass('currency')}
+            value={form.currency}
+            onChange={(e) => change({ currency: e.target.value })}
+          />
+          {errorText('currency')}
+        </Field>
+        <Field label={t.setup.ownerUsername}>
+          <input
+            className={inputClass('username')}
+            value={form.username}
+            onChange={(e) => change({ username: e.target.value })}
+            autoComplete="username"
+          />
+          {errorText('username')}
+        </Field>
+        <Field label={t.auth.password}>
+          <input
+            type="password"
+            className={inputClass('password')}
+            value={form.password}
+            onChange={(e) => change({ password: e.target.value })}
+            autoComplete="new-password"
+          />
+          {errorText('password')}
+        </Field>
+        <Field label={t.auth.confirmPassword}>
+          <input
+            type="password"
+            className={inputClass('confirm')}
+            value={form.confirm}
+            onChange={(e) => change({ confirm: e.target.value })}
+            autoComplete="new-password"
+          />
+          {errorText('confirm')}
+        </Field>
+        <div className="mt-2 flex flex-wrap justify-end gap-2">
+          <button type="button" className="btn" disabled={busy} onClick={onBack}>
+            {t.setup.back}
+          </button>
+          <Button type="submit" className="btn-primary" loading={busy}>
+            {t.setup.createShop}
+          </Button>
+        </div>
+      </form>
+    </BootCard>
+  );
+}
+
+type Kind = 'import' | 'restore';
+
+/** The very first screen: start a new shop, bring in the old shop's data, or restore a Safqa backup. */
+export default function SetupPage() {
+  const { t, lang } = useLanguage();
+  const { refreshStatus } = useAuth();
+  const { showError, clearError } = useBanner();
+  const [view, setView] = useState<'choose' | 'new'>('choose');
+  const [picking, setPicking] = useState<Kind | null>(null);
+  // The file the owner picked, waiting for the owner's name and password from that file.
+  const [pending, setPending] = useState<{ kind: Kind; candidate: Candidate } | null>(null);
+
+  async function handlePick(kind: Kind) {
+    setPicking(kind);
+    clearError();
+    try {
+      const picked = await (kind === 'import' ? api.importPrepare({ language: lang }) : api.restorePrepare({ language: lang }));
+      // null: the owner closed the file dialog. Nothing to do.
+      if (picked !== null) setPending({ kind, candidate: picked });
+    } catch (err) {
+      showError(errorMessage(err, t));
+    } finally {
+      setPicking(null);
+    }
+  }
+
+  function cancelPending(picked: Candidate) {
+    setPending(null);
+    // If this fails the choice simply expires on its own.
+    void api.candidateDiscard(picked.candidate_id).catch(() => {});
+  }
+
+  async function handleApply(kind: Kind, picked: Candidate, login: { username: string; password: string }) {
+    clearError();
+    try {
+      const input = { candidate_id: picked.candidate_id, ...login };
+      if (kind === 'import') await api.importApply(input);
+      else {
+        await api.restoreApply(input);
+        if (picked.backup_created_at !== null) rememberRestored(picked.backup_created_at);
+      }
+    } catch (err) {
+      const code = apiErrorCode(err);
+      if (code === 'invalid_credentials' || code === 'validation') return code;
+      showError(errorMessage(err, t));
+      setPending(null);
+      await refreshStatus();
+      return;
+    }
+    // The old data or the backup is in, so this lands on the login screen.
+    await refreshStatus();
+  }
+
+  if (pending !== null) {
+    const { kind, candidate } = pending;
+    const restoring = kind === 'restore';
+    return (
+      <BootCard title={restoring ? t.backup.restoreTitle : t.setup.importTitle}>
+        <CandidateConfirm
+          candidate={candidate}
+          hint={restoring ? t.recovery.ownerHint : t.setup.ownerLoginHint}
+          notes={
+            restoring ? (
+              <div role="alert" className="alert alert-warning alert-soft">
+                <span>{t.setup.restoreWarning}</span>
+              </div>
+            ) : (
+              <p className="text-sm">{t.setup.emptyPasswordNote}</p>
+            )
+          }
+          confirmLabel={restoring ? t.recovery.confirmRestore : t.setup.importConfirm}
+          onConfirm={(login) => handleApply(kind, candidate, login)}
+          onCancel={() => cancelPending(candidate)}
+        />
+      </BootCard>
+    );
+  }
+
+  if (view === 'new') return <NewShopForm onBack={() => setView('choose')} />;
+
+  return (
+    <BootCard title={t.setup.title}>
+      <p className="text-sm opacity-70">{t.setup.intro}</p>
+      <button
+        type="button"
+        className="card card-border bg-base-100 text-start hover:border-primary"
+        disabled={picking !== null}
+        onClick={() => setView('new')}
+      >
+        <div className="card-body gap-1 p-4">
+          <h2 className="card-title text-base">{t.setup.newShop}</h2>
+          <p className="text-sm opacity-70">{t.setup.newShopHint}</p>
+        </div>
+      </button>
+      <button
+        type="button"
+        className="card card-border bg-base-100 text-start hover:border-primary"
+        disabled={picking !== null}
+        onClick={() => void handlePick('import')}
+      >
+        <div className="card-body gap-1 p-4">
+          <h2 className="card-title text-base">
+            {picking === 'import' && <span className="loading loading-spinner loading-xs" />}
+            {t.setup.importOld}
+          </h2>
+          <p className="text-sm opacity-70">{t.setup.importHint}</p>
+        </div>
+      </button>
+      <button
+        type="button"
+        className="card card-border bg-base-100 text-start hover:border-primary"
+        disabled={picking !== null}
+        onClick={() => void handlePick('restore')}
+      >
+        <div className="card-body gap-1 p-4">
+          <h2 className="card-title text-base">
+            {picking === 'restore' && <span className="loading loading-spinner loading-xs" />}
+            {t.setup.restoreBackup}
+          </h2>
+          <p className="text-sm opacity-70">{t.setup.restoreHint}</p>
+        </div>
+      </button>
+    </BootCard>
+  );
+}

@@ -48,14 +48,22 @@ fn database_command(args: &[String]) -> Result<Value> {
         return Err(invalid());
     }
     let (dev_dir, paths) = database_paths(args)?;
-    if args.len() == 7 {
-        return maintenance_data::import(Path::new(dev_dir), &paths, Path::new(&args[6]));
+    let route = args[4].as_str();
+    #[cfg(windows)]
+    if route == "exec-sql" {
+        return dispatch::exec_sql(Path::new(dev_dir), &paths);
     }
-    match args[4].as_str() {
+    #[cfg(windows)]
+    let _guard = dispatch::pin_route_database(&paths, matches!(route, "status" | "retry"))?;
+    if args.len() == 7 {
+        let source = development::legacy_snapshot_path(Path::new(dev_dir), Path::new(&args[6]))?;
+        #[cfg(windows)]
+        let _source = dispatch::pin_database(&source)?;
+        return maintenance_data::import(Path::new(dev_dir), &paths, &source);
+    }
+    match route {
         "dump" => maintenance_data::dump(Path::new(dev_dir), &paths),
         "dump-financial" => maintenance_data::dump_financial(Path::new(dev_dir), &paths),
-        #[cfg(windows)]
-        "exec-sql" => dispatch::exec_sql(Path::new(dev_dir), &paths),
         "init" => {
             if db::replacement_pending(&paths)? {
                 return Err(ApiError::new(
@@ -167,4 +175,72 @@ fn main() {
         }
     };
     std::process::exit(code);
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn database_routes_reject_a_hard_link_without_changing_its_target() {
+        let outside = tempfile::tempdir().unwrap();
+        let target = outside.path().join("outside.sqlite3");
+        db::initialize_disposable(&target).unwrap();
+        let before = fs::read(&target).unwrap();
+        let dev = tempfile::Builder::new()
+            .prefix("safqa-dev-")
+            .tempdir()
+            .unwrap();
+        development::prepare_dir(dev.path()).unwrap();
+        let linked = dev.path().join("safqa.db");
+        fs::hard_link(&target, &linked).unwrap();
+        let input = dev.path().join("command.json");
+        fs::write(&input, b"{}").unwrap();
+        let source = dev.path().join("legacy-snapshot.sqlite3");
+        fs::hard_link(&target, &source).unwrap();
+
+        let args = [
+            "--dev-dir".to_owned(),
+            dev.path().to_str().unwrap().to_owned(),
+            "--db".to_owned(),
+            linked.to_str().unwrap().to_owned(),
+        ];
+        for route in [
+            vec!["inspect"],
+            vec!["status"],
+            vec!["retry"],
+            vec!["dump"],
+            vec!["dump-financial"],
+            vec!["init"],
+            vec!["import", "--source", source.to_str().unwrap()],
+            vec!["exec-sql"],
+            vec!["command", "sale_create", "--input", input.to_str().unwrap()],
+            vec![
+                "command",
+                "operation_lookup",
+                "--input",
+                input.to_str().unwrap(),
+            ],
+        ] {
+            let mut request = args.to_vec();
+            request.extend(route.iter().map(|arg| (*arg).to_owned()));
+            let error = run(request).expect_err(route[0]);
+            assert_eq!(error.code, "validation", "{}", route[0]);
+            assert!(error.fields.unwrap().contains_key("path"), "{}", route[0]);
+            assert_eq!(fs::read(&target).unwrap(), before, "{}", route[0]);
+        }
+
+        fs::remove_file(&linked).unwrap();
+        let mut request = args.to_vec();
+        request.extend([
+            "import".to_owned(),
+            "--source".to_owned(),
+            source.to_str().unwrap().to_owned(),
+        ]);
+        let error = run(request).unwrap_err();
+        assert!(error.fields.unwrap().contains_key("path"));
+        assert!(!linked.exists());
+        assert_eq!(fs::read(&target).unwrap(), before);
+    }
 }

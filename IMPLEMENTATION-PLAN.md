@@ -97,7 +97,7 @@ Shared helpers (written once in step 1):
 
 | # | Do | Done when |
 |---|---|---|
-| 1.1 | Source snapshot: `git init` and one commit (owner's OK), or a zip outside the project. The 22 Nov zip attempt was interrupted, so delete `%LOCALAPPDATA%\Safqa-development\source-before-cutover-20261122.zip` and redo it. | A full snapshot exists. |
+| 1.1 | Source snapshot | ✅ Done 22 Nov: git commit `b2118f3`. |
 | 1.2 | Legacy evidence | ✅ Done 22 Nov. |
 | 1.3 | Rust tooling: add `tempfile` to `[dev-dependencies]` and `[profile.test.package."*"] opt-level = 2` (fast Argon2 in tests). Write `tests/common/mod.rs`. The first test is 2.1 test 1. | `cargo test --test first_open` passes. |
 | 1.4 | Frontend tooling (Vitest only): `npm i -D vitest`. Add `test: {}` to `vite.config.ts` and `"test": "vitest run"` to `package.json`. Write `src/test/fakeInvoke.ts` and `memoryStorage.ts`. The first test checks that `desktopInvoke('app_status', {input:{}})` returns the faked `{state:'ready', …}`. | `npm test` passes. |
@@ -642,8 +642,6 @@ Tests cannot check the real window, native dialogs or Windows behavior. Run `npm
 
 Do not change: `migrations/0001_initial.sql` (add a new `0002_…` file instead if the schema ever changes), the old shop data in `%LOCALAPPDATA%\Safqa-development\`, `utils/print.ts`, or the `index.css` print rules.
 
-`tools/capture_legacy.py` and `tools/compare_legacy.py` were helpers for the old plan. `capture_legacy.py` now points at a schema file that was removed, and nothing in the app uses either. They can be deleted.
-
 ## 9. Risks
 
 - **Lost replies:** never retry under a new reference after an unknown outcome. Look it up first (2.2 tests 6–8, 3.4 tests 4–7).
@@ -655,20 +653,26 @@ Do not change: `migrations/0001_initial.sql` (add a new `0002_…` file instead 
 
 ## 10. Progress log
 
-- [ ] 1.1 source snapshot
+- [x] 1.1 source snapshot
 - [x] 1.2 legacy evidence fixed
-- [ ] 1.3 Rust test tooling
-- [ ] 1.4 frontend test tooling + first test
-- [ ] 2.0 Shop helper + `data_root`
-- [ ] 2.1 first open + login (incl. NEW `close_aborted_fresh`)
-- [ ] 2.5 products (incl. NEW `refresh_product`) · 2.6 settings
-- [ ] 2.2 selling · 2.4 drawer · 2.3 debts
-- [ ] 2.7 history · 2.8 reports · 2.9 staff · 2.10 backup
-- [ ] 2.11 exe name + icon
-- [ ] 3.1 money · 3.2 checkout · 3.3 api client · 3.4 recorder
-- [ ] 3.5 shop settings · 3.6 boot/auth · 3.7 cart · 3.8 product form · 3.9 setup form
-- [ ] 4.1 SalesPage · 4.2 ProductsPage · 4.3 Setup/Recovery
-- [ ] 4.4 thin pages · 4.5 no Django · 4.6 translations
+- [x] 1.3 Rust test tooling
+- [x] 1.4 frontend test tooling + first test
+- [x] 2.0 Shop helper + `data_root`
+- [x] 2.1 first open + login (incl. NEW `close_aborted_fresh`)
+- [x] 2.5 products (incl. NEW `refresh_product`) · 2.6 settings
+- [x] 2.2 selling · 2.4 drawer · 2.3 debts
+- [x] 2.7 history · 2.8 reports · 2.9 staff
+- [x] 2.10 backup
+- [x] 2.11 exe name + icon
+- [x] 3.1 money · 3.2 checkout
+- [x] 3.3 api client · 3.4 recorder
+- [x] 3.5 shop settings functions · 3.7 cart test · 3.8 product form · 3.9 setup form
+- [x] 3.6 boot/auth
+- [x] 4.1 SalesPage
+- [x] 4.3 Setup/Recovery
+- [x] 4.2 ProductsPage
+- [x] 4.4 thin pages (History, Debts, Register, Payments, Reports, Users; Settings and Login are not in this tick)
+- [x] 4.5 no Django · 4.6 translations
 - [ ] 5 click-through
 - [ ] 6 installer + switch-over
 
@@ -677,3 +681,17 @@ Log:
 - 2026-11-21: New plan written. Old plan and notes moved to `old-plan/`.
 - 2026-11-22: Plan rebuilt around function contracts and test-first. Step 1.2 done: `legacy-anomalies.json` copied into the evidence folder, snapshot hard link replaced with a real copy (sha `4ff92a89…` unchanged), byte copy `legacy-original.sqlite3` made (sha `fa24761e…`, same as `backend/db.sqlite3`). The source zip was interrupted and needs redoing.
 - 2026-11-22: The owner removed `backend/`, `docs/`, `old-plan/`, `AGENTS.md`, `run.ps1`, `req.txt` and `user-stories.html`. The Rust crate still compiles (`cargo check --locked` passed), and no app code referenced them. The old shop data survives only in `%LOCALAPPDATA%\Safqa-development\20261116T115315Z\`.
+- 2026-11-22: Step 1.1 done with git (first commit `b2118f3`). Clean-up: removed `tools/`, `.venv/`, the template `frontend/README.md`, the interrupted source zip, and the old-plan `capture-*` / `import-*` run folders in `%LOCALAPPDATA%\Safqa-development\`. Only `20261116T115315Z\` is left there (hashes `fa24761e…` / `4ff92a89…` unchanged). `cargo check --locked` and `npm run build` both pass.
+- 2026-11-22: Step 1.4 done. Vitest 5.1.1 added; `npm test` runs one test (`desktopInvoke('app_status')` through `src/test/fakeInvoke.ts`), `src/test/memoryStorage.ts` written. `npm run build` passes.
+- 2026-11-22: Steps 1.3, 2.0 and 2.1 done. `tempfile` and the optimised test profile added; `tests/common/mod.rs` (`Shop`, all 45 non-dialog commands) and `tests/first_open.rs` (4 tests) written; `cargo test --test first_open` passes with default features. New `maintenance::close_aborted_fresh` (called from `Store::startup`) moves a cut-off setup's files into `aborted-setups/<id>/` and returns the shop to `first_run`. New `data_root` in `lib.rs` (debug builds only honour `SAFQA_DATA_DIR`). Plan 2.1 test 4: `auth_me` takes no session id, so the old session is checked with `settings_get`.
+- 2026-11-22: Steps 2.5 and 2.6 done. `tests/products.rs` (4 tests) and `tests/settings.rs` (1 test) pass, and `cargo test` is green (first_open 4, products 4, settings 1). Tests 2.5-1, 2.5-2 and 2.6-1 were already green; 2.5-3 and 2.5-4 were red until the new `refresh_product` in `catalog.rs` (called by `variant_delete`: product price = first active size, no active size = product off, one activity-log row only when the product changed). New test helper `shop.call_err` returns the error code plus its details. `eslint.config.js` now ignores `src-tauri`, so `npm run lint` runs (0 errors, 2 warnings).
+- 2026-11-22: Steps 2.2, 2.4 and 2.3 done. `tests/selling.rs` (10), `drawer.rs` (2) and `debts.rs` (7) written; `cargo test` is green (first_open 4, products 4, settings 1, selling 10, drawer 2, debts 7) and `cargo check --locked` passes. No test was red, so no app code changed. Checked that 2.3-5 really guards the report: with the `d.sale_id IS NULL` rule removed it fails (80.00 instead of 60.00), then the rule was put back. New test helpers: `shop.debt`, `shop.receive`, `shop.today_report`, plus `sale_input` / `payment_input` for tests that must send the same reference twice.
+- 2026-11-22: Steps 2.7, 2.8 and 2.9 done. `tests/history.rs` (6), `reports.rs` (5) and `staff.rs` (2) written; all were green on the first run, so no app code changed. `cargo test` is green (first_open 4, products 4, settings 1, selling 10, drawer 2, debts 7, history 6, reports 5, staff 2) and `cargo check --locked` passes. Checked that the tests really guard the rules (each break fails the test, then the file was put back): refund counting only one payment and debts left uncancelled both fail 2.7-2; the `d.sale_id IS NULL` rule removed from `payments_history` fails 2.8-5 (a third, mirrored row); cancelled sales counted in the totals fail 2.8-2 (180.00 instead of 150.00).
+- 2026-11-22: Steps 2.10 and 2.11 done. `tests/backup.rs` (2 tests) written; both were green on the first run, so no app code changed. The dialog-based commands now have test helpers in `tests/common/mod.rs`: `shop.backup_to`, `shop.restore_prepare_from` and `shop.import_prepare_from` (the last one is for the hand check of the old shop data, no test uses it). Checked that 2.10-1 really guards the rule: the old session is cleared in two places (`apply_restore` and `Store::install_fresh`), and with both cleared the test fails on `unauthenticated` (the old session still worked), then both files were put back byte for byte. `tauri.conf.json` now has `mainBinaryName: "Safqa"` and `bundle.icon: ["icons/icon.ico"]`; `npm run desktop:check` passes. Importing the old shop data is still a hand check.
+- 2026-11-22: Steps 3.1, 3.2, 3.5 (functions), 3.7 (test), 3.8 and 3.9 done, test-first. New `utils/money.ts`, `utils/checkout.ts`, `utils/productForm.ts`, `utils/setupForm.ts` and `settings/shopSettings.ts`, with tests for money (6), checkout (6), `cartPersistence` (2, the existing code already behaved correctly) and `mergeProtected` (1). Nothing is wired into a screen yet; `saleMath.ts` and `cartStore.ts` are untouched. `cartPersistence`'s strict line schema has no `unavailable` field, so the screen step must allow it there or strip it before saving.
+- 2026-11-22: Steps 3.3, 3.4 and 3.6 done, test-first (`client.test.ts` 1, `recorded.test.ts` 7; `npm test` green). `api/client.ts` is rewritten on `desktopInvoke` (session in memory, `authed`, `apiErrorCode`, `errorMessage`, `onSignedOut`, `parseAuditDetails`, one `api.*` method per command; the 5 recorded commands are left out on purpose). New `api/recorded.ts`, `auth/bootScreen.ts`, placeholder `SetupPage` and `RecoveryPage`; `AuthContext`, `App`, `Layout`, `LoginPage` and the i18n `errors` / `recovery` groups are rewired; `hooks.ts` and `LanguageContext` got the smallest edit to compile. **Broken until step 4 (old api shapes): SalesPage, ProductsPage, HistoryPage, DebtsPage, RegisterPage, PaymentsPage, ReportsPage, SettingsPage, UsersPage.** Everything else type-checks.
+- 2026-11-22: Steps 4.2 and 4.4 (thin pages) done: Products, History, Debts, Register, Payments, Reports and Users are on `api.*`, the recorder and the money functions. New `api/runWithRecovery.ts` (a lost reply → `recorder.resolve()` → saved / recovered / pending), used by Debts and Register. `formatMoney` now takes Rust money text only (via `wireToCents`); new `formatCents` for cents. Payments and Reports now send `preset` to Rust (no browser-date maths). The report shows `collections` and `manual_debts`. History and Reports read the shop name and receipt text from `ShopSettingsProvider`. `npm test` green (24); no type or lint errors in these pages.
+- 2026-11-22: Step 4.1 done, with the Settings page and `BackupPanel` (4.4 rows). `ShopSettingsProvider` (shop name, currency and language now come from it, language by `pickLanguage`), `CartProvider` (one cart per cashier, kept over log out and restart; the sale being paid keeps its reference in the checkout draft), `PendingBanner` (checks once after login and after any unknown outcome) and the new SalesPage are in. Old `cartStore.ts` and `saleMath.ts` are deleted. `cartPersistence` now accepts `unavailable`. `recorded.ts` got `onUnsettled` so the banner sees unknown outcomes from every page. `npm test` green (24), `tsc -b` and `vite build` clean, lint 0 errors. Not clicked through yet (step 5).
+- 2026-11-22: Steps 4.3, 4.5 and 4.6 done. `SetupPage` (new shop, or import: counts, grouped warnings, the old owner's login) and `RecoveryPage` (try again, restore from a backup) are built on three small shared parts: `BootCard`, `CandidateSummary` and `CandidateConfirm`. `BackupPanel` uses `CandidateSummary` too, so its empty counts row is gone. The `/api` proxy is removed from `vite.config.ts`; the 4.5 grep finds only the `safqa_token` clean-up line. New `setup.*` and `candidate.*` texts and the extended `recovery.*` texts are in `ar.ts` and `en.ts`. Debt payments with no drawer now have their own message (`messages.debtCashMissed`). `cartPersistence.load` removes a cart record that fails its schema, so the next save works. `npm test` (24), `tsc -b`, lint (0 errors), `npm run build` and `desktop:check` pass. Not clicked through yet (step 5).
+- 2026-11-22: `SetupPage` now has the third first-open choice, "Restore a backup" (`restorePrepare` → `CandidateSummary` / `CandidateConfirm` with a warning → owner login from the backup → `restoreApply`), sharing one pending-file state with the import choice. Rust already allows restore in `first_run` (`candidate::scope` → `Scope::FirstRun` → `prepare_fresh` / `publish_fresh`), so no Rust change. New `setup.restoreBackup` / `restoreHint` / `restoreWarning` texts in `ar.ts` and `en.ts`.
+- 2026-11-29: Test review follow-up (details in docs/test-coverage.md). Fixed: old-shop import had been refused for every database since migration 0002 (`import.rs` now leaves `sales.cash_received_cents` empty). Still open: no screen shows the daily-backup warning; the successful old-shop import tests (`tests/legacy_import.rs`) are ignored until the old schema is added as a fixture, so step 5 must try a real import with a copy.

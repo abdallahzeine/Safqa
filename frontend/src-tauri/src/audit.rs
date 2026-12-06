@@ -24,21 +24,29 @@ fn project(transaction: &Transaction<'_>, input: &AuditFilter) -> Result<Vec<Aud
     let search = literal_search_term(input.search.as_deref());
     let mut statement = transaction.prepare(
         r"SELECT a.id, a.user_id, u.username, a.action, a.entity_type, a.entity_id,
-                 a.occurred_at, a.details_json
-          FROM audit_log a LEFT JOIN users u ON u.id = a.user_id
+                 a.occurred_at, a.details_json,
+                 COALESCE(target_user.username, product.name, '#' || sale.order_number, debt.customer_name)
+          FROM audit_log a
+          LEFT JOIN users u ON u.id = a.user_id
+          LEFT JOIN users target_user ON a.entity_type = 'user' AND target_user.id = a.entity_id
+          LEFT JOIN products product ON a.entity_type = 'product' AND product.id = a.entity_id
+          LEFT JOIN sales sale ON a.entity_type = 'sale' AND sale.id = a.entity_id
+          LEFT JOIN debts debt ON a.entity_type = 'debt' AND debt.id = a.entity_id
           WHERE (?1 IS NULL OR a.action = ?1)
             AND (?2 IS NULL OR a.entity_type = ?2)
             AND (?3 IS NULL OR a.user_id = ?3)
             AND (?4 IS NULL OR instr(lower(a.action), lower(?4)) > 0
                  OR instr(lower(a.entity_type), lower(?4)) > 0
                  OR instr(lower(u.username), lower(?4)) > 0)
-          ORDER BY a.occurred_at DESC, a.id DESC",
+          ORDER BY a.occurred_at DESC, a.id DESC
+          LIMIT COALESCE(?5, -1)",
     )?;
     let mut rows = statement.query(params![
         input.action,
         input.entity_type,
         input.user.map(Id::value),
-        search
+        search,
+        input.limit,
     ])?;
     let mut entries = Vec::new();
     while let Some(row) = rows.next()? {
@@ -59,6 +67,7 @@ fn project(transaction: &Transaction<'_>, input: &AuditFilter) -> Result<Vec<Aud
                 .map(u64::try_from)
                 .transpose()
                 .map_err(invalid_stored_value)?,
+            entity_label: row.get(8)?,
             occurred_at: UtcMicros::new(row.get(6)?).map_err(invalid_stored_value)?,
             details,
         });

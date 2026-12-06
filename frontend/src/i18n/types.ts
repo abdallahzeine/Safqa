@@ -1,3 +1,9 @@
+import type { ErrorMessages, PosUser } from '../api/client';
+import type { RecordedCommand } from '../api/recorded';
+import type { RecoveryReason } from '../auth/bootScreen';
+import type { CandidateCountKey, CandidateWarningCode } from '../utils/candidate';
+import type { Preset } from '../utils/period';
+
 export type Language = 'ar' | 'en';
 
 export interface Strings {
@@ -8,10 +14,27 @@ export interface Strings {
     history: string;
     register: string;
     debts: string;
-    payments: string;
     reports: string;
     users: string;
     settings: string;
+    failureLog: string;
+  };
+  failureLog: {
+    show: string;
+    hide: string;
+    open: string;
+    refresh: string;
+    empty: string;
+    time: string;
+    problem: string;
+    backupFailed: string;
+    backupPruning: string;
+    messages: {
+      daily_backup_failed: Record<'invalid_backup' | 'database_busy' | 'storage_error' | 'storage_full' | 'internal' | 'validation', string>;
+      daily_backup_pruning: Record<'pruning_warnings', string>;
+      startup_recovery: Record<RecoveryReason, string>;
+      print_failed: Record<'printer_missing' | 'print_failed', string>;
+    };
   };
   common: {
     save: string;
@@ -29,13 +52,31 @@ export interface Strings {
     noResults: string;
     view: string;
   };
+  /**
+   * What an empty list says. `emptyText` (utils/emptyText.ts) picks the key: `noMatch` only when a search or
+   * filter is on, otherwise the list's own "none yet" line.
+   */
+  empty: {
+    noMatch: string;
+    salesNone: string;
+    productsAskOwner: string;
+    productsAddFirst: string;
+    historyNone: string;
+    debtsNone: string;
+    customerDebtsNone: string;
+    customerPaymentsNone: string;
+    usersNone: string;
+    auditNone: string;
+    registerSessionsNone: string;
+    registerMovementsNone: string;
+    topItemsNone: string;
+    dailyCopiesNone: string;
+  };
   shell: {
     menuTitle: string;
-    openMenu: string;
     closeSidebar: string;
     switchToEnglish: string;
     switchToArabic: string;
-    loggedInAsAdmin: string;
   };
   navGroups: Record<NavGroup, string>;
   dashboard: {
@@ -75,12 +116,15 @@ export interface Strings {
     user: string;
     cancelled: string;
   };
-  presets: {
-    today: string;
-    thisWeek: string;
-    thisMonth: string;
-    allTime: string;
-    custom: string;
+  presets: Record<Preset, string>;
+  dateRange: {
+    day: string;
+    month: string;
+    year: string;
+    months: readonly string[];
+    pickBoth: string;
+    incomplete: string;
+    from_after_to: string;
   };
   historyPage: {
     title: string;
@@ -89,10 +133,25 @@ export interface Strings {
     detailsTitle: string;
     itemsInSale: string;
     reprintReceipt: string;
-    noSales: string;
-    allStatuses: string;
     cancelledBanner: string;
     cashier: string;
+    alreadyCancelled: string;
+    cancelNeedsDrawer: string;
+    allKinds: string;
+    kind: {
+      cash: string;
+      card: string;
+      later: string;
+      part: string;
+      other: string;
+    };
+    cancelAsk: string;
+    cancelGiveBackCash: string;
+    cancelGiveBackCashOutside: string;
+    cancelGiveBackCard: string;
+    cancelGiveBack: string;
+    cancelClearsDebt: string;
+    cancelStays: string;
   };
   reports: {
     averageOrder: string;
@@ -109,8 +168,10 @@ export interface Strings {
     noData: string;
     rank: string;
     reportTitle: string;
-    customEmptyNotice: string;
     cancelledNotice: string;
+    payLater: string;
+    collectedFromDebts: string;
+    manualDebts: string;
   };
   forms: {
     name: string;
@@ -138,30 +199,20 @@ export interface Strings {
     deactivateProduct: string;
     activateProduct: string;
     clearCart: string;
-    saveSale: string;
     newSale: string;
-    recordPayment: string;
     payInFull: string;
     cancelSale: string;
     applyFilters: string;
     clearFilters: string;
   };
   messages: {
-    saleSaved: string;
-    productSaved: string;
-    productDeactivated: string;
-    productActivated: string;
     forceDeleted: string;
-    cartEmpty: string;
     deleteProductConfirm: string;
     deleteBlocked: string;
-    paymentRecorded: string;
-    cancelSaleConfirm: string;
-    changesSaved: string;
     invalidPrice: string;
     amountExceeds: string;
     fieldRequired: string;
-    cashMissed: string;
+    debtCashMissed: string;
     saveFailed: string;
     forbidden: string;
   };
@@ -172,81 +223,170 @@ export interface Strings {
     password: string;
     role: string;
     active: string;
-    deactivate: string;
+    turnOff: string;
+    turnOn: string;
+    turnOffConfirm: string;
     resetPassword: string;
     newPassword: string;
+    resetSignedOut: string;
   };
   auth: {
     login: string;
     logout: string;
     username: string;
     password: string;
+    needUsername: string;
+    needPassword: string;
     currentPassword: string;
     newPassword: string;
     confirmPassword: string;
     changePassword: string;
     forceChangeNotice: string;
     loginFailed: string;
-    passwordChanged: string;
     passwordTooShort: string;
     passwordsMismatch: string;
+    /** Shown once on the login screen after a restore. Placeholder: {date} (the backup's date). */
+    restoredTo: string;
   };
   audit: {
     title: string;
-    filterAction: string;
-    filterEntity: string;
-    all: string;
+    time: string;
+    who: string;
+    what: string;
+    entity: {
+      user: string;
+      sale: string;
+      debt: string;
+      product: string;
+      variant: string;
+      register_session: string;
+      register_movement: string;
+      record: string;
+    };
+    changed: string;
+    userAdded: string;
+    userTurnedOn: string;
+    userTurnedOff: string;
+    userRoleChanged: string;
+    passwordReset: string;
+    passwordChanged: string;
+    saleSaved: string;
+    saleCancelled: string;
+    salePayment: string;
+    saleCashMissed: string;
+    forCustomer: string;
+    debtAdded: string;
+    debtUpdated: string;
+    debtDeleted: string;
+    debtCancelled: string;
+    debtPayment: string;
+    debtPaymentFrom: string;
+    debtCashMissed: string;
+    productUpdated: string;
+    productRemoved: string;
+    productTurnedOff: string;
+    variantRemoved: string;
+    variantTurnedOff: string;
+    drawerOpened: string;
+    drawerClosed: string;
+    cashMoved: string;
+    cashAdded: string;
+    cashRemoved: string;
+    formatAmount: (wire: string) => string;
   };
   settingsPage: {
     languageLabel: string;
+    loadFailed: string;
+    /** In the Save bar while something is changed and not saved. */
+    unsaved: string;
+    discard: string;
+    /** The question before a currency change when the shop already has sales. */
+    currencyTitle: string;
+    currencyWarning: string;
+    currencyConfirm: string;
+  };
+  printing: {
+    printer: string;
+    windowsDefault: string;
+    paperWidth: string;
+    width58: string;
+    width80: string;
+    test: string;
+    saveBeforeTest: string;
+    preview: string;
+    printerMissing: string;
+    printFailed: string;
+    saleSaved: string;
+    tryAgain: string;
   };
   products: {
-    showInactive: string;
-    showActiveOnly: string;
-    inactiveOnly: string;
     allCategories: string;
     forceDeleteConfirm: string;
-    empty: string;
     variants: string;
     addVariant: string;
   };
+  /** The product form: field errors and the "sold before" questions. */
+  productForm: {
+    required: string;
+    duplicate_name: string;
+    name_too_long: string;
+    price_required: string;
+    price_not_number: string;
+    price_too_many_decimals: string;
+    price_not_positive: string;
+    price_too_big: string;
+    need_one: string;
+    need_active: string;
+    lastSize: string;
+    sizeOff: string;
+    protectedConfirm: string;
+    protectedDone: string;
+    hideAction: string;
+    productProtectedConfirm: string;
+    productHidden: string;
+  };
   sales: {
-    pickerTitle: string;
+    allProducts: string;
+    payShortcut: string;
     pickerSearch: string;
     cartTitle: string;
     emptyCart: string;
+    cartCleared: string;
+    undoClear: string;
     subtotal: string;
     total: string;
     lastSale: string;
     chooseVariant: string;
     showAll: string;
     showLess: string;
-    newItems: string;
-    noCategory: string;
-    previous: string;
-    next: string;
-    cardHint: string;
+    settingsFailed: string;
+    pricesChanged: string;
+    checking: string;
+    unavailable: string;
+    cashReceived: string;
+    change: string;
+    invalidPaid: string;
+    payBlockedPending: string;
+    outsideShift: string;
+    drawerClosed: string;
+    drawerClosedHint: string;
+    openDrawer: string;
   };
   checkout: {
     title: string;
-    status: string;
-    paid: string;
-    partial: string;
-    debt: string;
+    payLater: string;
+    partNow: string;
+    received: string;
+    short: string;
     amountPaid: string;
-    remaining: string;
+    partNotLess: string;
     customerName: string;
-    customerPlaceholder: string;
     customerRequired: string;
-    confirmSale: string;
-    note: string;
-    notePlaceholder: string;
+    owes: string;
   };
   debts: {
     title: string;
-    outstanding: string;
     totalOwed: string;
-    openCount: string;
     searchPlaceholder: string;
     addDebt: string;
     editDebt: string;
@@ -256,16 +396,18 @@ export interface Strings {
     recordPayment: string;
     paymentAmount: string;
     statement: string;
-    ledger: string;
+    creditHistory: string;
+    paymentHistory: string;
+    manualDebt: string;
     notes: string;
-    noDebts: string;
     saleLink: string;
     saleLinkedAmount: string;
+    checking: string;
+    invalidAmount: string;
+    paymentInterrupted: string;
+    partialPayment: string;
   };
   payments: {
-    title: string;
-    noPayments: string;
-    allMethods: string;
     kindSale: string;
     kindDebt: string;
     related: string;
@@ -285,15 +427,12 @@ export interface Strings {
     debtCash: string;
     currentSession: string;
     noOpenSession: string;
-    openSuccess: string;
     closeSuccess: string;
     alreadyOpen: string;
     receiptTitle: string;
     printClose: string;
     history: string;
     movements: string;
-    emptyHistory: string;
-    emptyMovements: string;
     openNote: string;
     closeNote: string;
     confirmClose: string;
@@ -301,7 +440,6 @@ export interface Strings {
     surplus: string;
     shortage: string;
     balanced: string;
-    movementRecorded: string;
     invalidAmount: string;
     reasonRequired: string;
     session: string;
@@ -312,16 +450,97 @@ export interface Strings {
     expected: string;
     kind: string;
     lastSession: string;
+    checking: string;
+    shouldHave: string;
+    /** Placeholders: {start} {sales} {debts} {cashIn} {cashOut}. */
+    shouldHaveFormula: string;
+    openedBy: string;
+    closedBy: string;
   };
   receipt: {
     title: string;
   };
+  cart: {
+    persistWarning: string;
+  };
+  /** Records from earlier that may or may not have been saved (the banner at the top of every page). */
+  pending: {
+    saved: Record<RecordedCommand, string>;
+    waiting: Record<RecordedCommand, string>;
+    retry: string;
+    discard: string;
+    checkFailed: string;
+    tryAgain: string;
+  };
+  backup: {
+    title: string;
+    hint: string;
+    backupNow: string;
+    saved: string;
+    restore: string;
+    restoreTitle: string;
+    file: string;
+    shopName: string;
+    madeOn: string;
+    unknownDate: string;
+    contains: string;
+    warning: string;
+    confirmRestore: string;
+    /** The automatic daily copies: heading, one line of help, could not load. */
+    dailyCopies: string;
+    dailyCopiesHint: string;
+    dailyCopiesFailed: string;
+  };
   pageDescription: {
     history: string;
     register: string;
-    debts: string;
-    payments: string;
     reports: string;
+  };
+  /** Localized messages for API errors. */
+  errors: ErrorMessages;
+  /** The first-run screen: a new shop, or bringing in the old shop data. */
+  setup: {
+    title: string;
+    intro: string;
+    newShop: string;
+    newShopHint: string;
+    importOld: string;
+    importHint: string;
+    back: string;
+    language: string;
+    ownerUsername: string;
+    createShop: string;
+    importTitle: string;
+    ownerLoginHint: string;
+    emptyPasswordNote: string;
+    importConfirm: string;
+    restoreBackup: string;
+    restoreHint: string;
+    restoreWarning: string;
+    /** One message per problem `validateNewShop` can report. */
+    errors: { required: string; invalid: string; too_short: string; mismatch: string };
+  };
+  /** What a chosen old-data or backup file contains (shared by setup, recovery and the backup panel). */
+  candidate: {
+    countsTitle: string;
+    unknownCount: string;
+    details: string;
+    staff: string;
+    counts: Record<CandidateCountKey, string>;
+    warningsTitle: string;
+    unknownWarning: string;
+    warningsHint: string;
+    warnings: Record<CandidateWarningCode, string>;
+  };
+  /** The Recovery screen. The reason keys are the texts from `recoveryMessageKey`; the rest is the screen itself. */
+  recovery: Record<RecoveryReason, string> & {
+    title: string;
+    generic: string;
+    tryAgain: string;
+    stillBroken: string;
+    restoreUsb: string;
+    ownerHint: string;
+    confirmRestore: string;
   };
 }
 
@@ -331,10 +550,10 @@ export type PageId =
   | 'history'
   | 'register'
   | 'debts'
-  | 'payments'
   | 'reports'
   | 'users'
-  | 'settings';
+  | 'settings'
+  | 'failureLog';
 
 export type NavGroup = 'daily' | 'credit' | 'manage';
 
@@ -344,10 +563,10 @@ export const NAV_GROUPS: Record<PageId, NavGroup> = {
   history: 'daily',
   register: 'daily',
   debts: 'credit',
-  payments: 'credit',
   reports: 'manage',
   users: 'manage',
   settings: 'manage',
+  failureLog: 'manage',
 };
 
 export const NAV_GROUP_ORDER: NavGroup[] = ['daily', 'credit', 'manage'];
@@ -358,8 +577,12 @@ export const PAGE_IDS: PageId[] = [
   'history',
   'register',
   'debts',
-  'payments',
   'reports',
   'users',
   'settings',
+  'failureLog',
 ];
+
+export function canOpenPage(page: PageId, role: PosUser['role']): boolean {
+  return page !== 'users' || role === 'admin';
+}

@@ -7,6 +7,7 @@ use crate::{
     db::{Identity, Paths},
     dto::{self, AppStatus, PublicEnvelope},
     error::{ApiError, Result},
+    settings,
     setup,
     state::{Gate, Generation, Store},
     time::UtcMicros,
@@ -24,6 +25,7 @@ pub struct BackupSelection {
     identity: Identity,
     database_path: PathBuf,
     suggested_basename: String,
+    pub(crate) language: dto::Language,
 }
 
 impl BackupSelection {
@@ -59,6 +61,7 @@ pub fn backup_create_begin(store: &mut Store, body: Value) -> Result<BackupSelec
             shop_time.format("%Y%m%d-%H%M%S"),
             Uuid::new_v4()
         ),
+        language: settings::dialog_language(store, None),
     })
 }
 
@@ -99,17 +102,33 @@ pub fn import_prepare_begin(
     store: &mut Store,
     body: Value,
 ) -> Result<candidate::LegacyImportSelection> {
-    let _input = dto::decode::<PublicEnvelope<dto::Empty>>(body)?.input;
-    candidate::begin_legacy_import_selection(store)
+    let input = dto::decode::<PublicEnvelope<dto::ImportPrepare>>(body)?.input;
+    candidate::begin_legacy_import_selection(store, input.language)
 }
 
-/// Decode the public dual-mode envelope before any scope or authorization work.
+pub fn daily_copies_list(store: &Store, body: Value) -> Result<Vec<dto::DailyCopy>> {
+    let input = dto::decode::<PublicEnvelope<dto::DailyCopiesList>>(body)?.input;
+    candidate::list_daily_copies(store, input.session_id.as_deref())
+}
+
+pub enum RestorePreparation {
+    PickFile(candidate::RestoreSelection),
+    DailyCopy(dto::Candidate),
+}
+
+/// Named copies are prepared under Store without opening a native picker.
 pub fn restore_prepare_begin(
     store: &mut Store,
     body: Value,
-) -> Result<candidate::RestoreSelection> {
+) -> Result<RestorePreparation> {
     let input = dto::decode::<PublicEnvelope<dto::RestorePrepare>>(body)?.input;
-    candidate::begin_restore_selection(store, input.session_id.as_deref())
+    let session_id = input.session_id.as_deref();
+    match input.daily_copy {
+        Some(name) => candidate::prepare_daily_restore(store, session_id, &name)
+            .map(RestorePreparation::DailyCopy),
+        None => candidate::begin_restore_selection(store, session_id, input.language)
+            .map(RestorePreparation::PickFile),
+    }
 }
 
 pub fn setup_create(store: &mut Store, body: Value) -> Result<AppStatus> {

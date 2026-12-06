@@ -1,34 +1,91 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { PointerEvent as ReactPointerEvent } from 'react';
-import { ChevronLeft, ChevronRight, LayoutGrid, Package, Search, Sparkles, Star, Tag, X } from 'lucide-react';
-import { api, apiErrorMessage, activeVariants, variantLabel, type Product, type ProductVariant, type Sale } from '../api/client';
-import ReceiptPreview from '../components/ReceiptPreview';
-import { useToast } from '../components/Toast';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import type { FormEvent } from 'react';
+import { ChevronUp, Search, X } from 'lucide-react';
+import { api, activeVariants, apiErrorCode, errorMessage, variantLabel, type Product, type ProductVariant } from '../api/client';
+import type { CommandOutput, DocumentRequest } from '../api/contracts';
+import { DesktopInvokeError } from '../api/desktopInvoke';
+import type { ResolvedOperation } from '../api/recorded';
+import { useAuth } from '../auth/AuthContext';
+import { useCart } from '../cart/CartProvider';
+import { DocumentPreview } from '../components/DocView';
+import OpenDrawerForm from '../components/OpenDrawerForm';
+import { usePending } from '../components/PendingBanner';
+import PrintWarning from '../components/PrintWarning';
+import { useBanner } from '../components/useBanner';
+import { useDocumentPrint, type PrinterSettingsLink } from '../components/useDocumentPrint';
+import { useEmptyText } from '../components/useEmptyText';
 import { Async, Button, Choice, EmptyBox, Field, Modal, Panel, QtyStepper, Row } from '../components/ui';
-import { useDebounced, useLoad, useShopSettings } from '../hooks';
+import { useDebounced, useLoad } from '../hooks';
 import { useLanguage } from '../i18n/useLanguage';
-import { useCart, type CheckoutStatus, type PayMethod } from '../utils/cartStore';
-import { formatMoney } from '../utils/format';
-import { printAfterPaint } from '../utils/print';
-import { AMOUNT_RE, EPS, isCashMissed, newClientReference, remaining, remainingClamped, toMoneyString } from '../utils/saleMath';
+import { useShopSettings } from '../settings/ShopSettingsProvider';
+import { categoryChips, type CategoryChip } from '../utils/categoryChips';
+import {
+  applyPriceChanges,
+  buildSaleInput,
+  cartTotal,
+  checkoutResult,
+  type CartLine,
+  type CheckoutDraft,
+  type CheckoutResult,
+} from '../utils/checkout';
+import { similarCustomers } from '../utils/customerNames';
+import { localOffsetMinutes } from '../utils/dates';
+import { drawerNotice } from '../utils/drawerNotice';
+import { formatAmount, formatCents, formatMoney } from '../utils/format';
+import { formatWire, lineTotal, wireToCents } from '../utils/money';
+import { changeOrShort, payInput, type PayChoice, type PayForm, type SalePayment } from '../utils/payInput';
 
-type CategoryFilter = string; // 'all' | 'popular' | 'new' | 'none' | `cat:${name}`
+const GRID_LIMIT = 8;
+const UNDO_CLEAR_MS = 5_000;
 
-const CAT_PREFIX = 'cat:';
+/** Keys 1–4 pick these choices in the Pay panel, in the order the buttons show them. */
+const CHOICE_KEYS: PayChoice[] = ['cash', 'card', 'later', 'part'];
 
 /**
- * Single-screen POS layout (browse left, order panel right).
- * Hick's Law, without a wizard:
- * 1. Minimize choices — 3 category cards, 3 payment options, one primary CTA.
- * 2. Chunk — category cards filter the product grid instead of one endless list.
- * 3. Progressive disclosure — grid capped at 8, "show all" on demand, receipt only after save.
- * 4. Highlight recommendation — best-sellers badged, Cash pre-selected.
- * 5. Split decisions spatially — browse vs. checkout panels, one edit location (steppers).
+ * The choice the saved draft was left on. Card is paid + card; Pay later is a debt; Part now is
+ * partial. Paid + cash with nothing typed is the same as no choice yet, so it gives `null`.
  */
-const GRID_LIMIT = 8;
-const NEW_DAYS = 30;
+function choiceFromDraft(draft: CheckoutDraft): PayChoice | null {
+  if (draft.checkoutStatus === 'debt') return 'later';
+  if (draft.checkoutStatus === 'partial') return 'part';
+  if (draft.method === 'card') return 'card';
+  return draft.received !== '' ? 'cash' : null;
+}
 
-const categoryOf = (p: Product) => (p.category ?? '').trim();
+/** Which of 1–4 this key press is (by key position, so an Arabic keyboard works too), or `null`. */
+function choiceKeyIndex(e: KeyboardEvent): number | null {
+  const byPosition = /^(?:Digit|Numpad)([1-4])$/.exec(e.code);
+  if (byPosition) return Number(byPosition[1]) - 1;
+  return /^[1-4]$/.test(e.key) ? Number(e.key) - 1 : null;
+}
+
+const NON_TEXT_INPUTS = new Set(['button', 'checkbox', 'color', 'file', 'image', 'radio', 'range', 'reset', 'submit']);
+
+/** True when typing here should type characters (so a "1" must stay a "1"). */
+function isTextField(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  if (target.isContentEditable) return true;
+  if (target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement) return true;
+  return target instanceof HTMLInputElement && !NON_TEXT_INPUTS.has(target.type);
+}
+
+/** The sizes Rust says have a new price, when `err` is a `price_changed` reply. */
+function priceChangesOf(err: unknown) {
+  if (err instanceof DesktopInvokeError && err.failure.kind === 'backend' && err.failure.error.code === 'price_changed') {
+    return err.failure.error.details.variants;
+  }
+  return null;
+}
+
+/** The sale with this reference, if `resolve()` found it saved. */
+function savedSale(found: ResolvedOperation[], reference: string) {
+  for (const item of found) {
+    if (item.state === 'committed' && item.command === 'sale_create' && item.result.sale.client_reference === reference) {
+      return item.result;
+    }
+  }
+  return null;
+}
 
 // sale-03: direct quantity entry for cart lines. +/- kept, input commits live
 // so line amount + cart total (both derived from cart) stay in sync.
@@ -69,47 +126,65 @@ function QtyInput({ value, onQtyChange, ariaLabel }: { value: number; onQtyChang
       onKeyDown={(e) => {
         if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
       }}
-      className="input input-xs join-item w-14 px-1 text-center font-bold"
+      className="input h-[44px] w-14 px-1 text-center font-bold"
     />
   );
 }
 
-export default function SalesPage() {
-  const { t, lang, dir, currency } = useLanguage();
-  const { pushError, pushWarning, pushSuccess } = useToast();
-  const settings = useShopSettings();
-  const autoPrint = (settings.auto_print ?? '1') !== '0';
-  const money = (v: string | number) => formatMoney(v, lang, currency);
+export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) {
+  const { t, lang, currency } = useLanguage();
+  const { showError, showWarning, clearError } = useBanner();
+  const printing = useDocumentPrint();
+  const emptyMessage = useEmptyText();
+  const { settings, loaded, failed, reload } = useShopSettings();
+  const { recorder } = useAuth();
+  const { lines, draft, add, setQty, setLines, setDraft, clear, persistWarning } = useCart();
+  const { ready: pendingReady, waiting, check } = usePending();
+  const money = (wire: string) => formatMoney(wire, lang, currency);
+  const moneyCents = (cents: number) => formatCents(cents, lang, currency);
 
   const [query, setQuery] = useState('');
   const debouncedQuery = useDebounced(query.trim(), 250);
   const [visibleCount, setVisibleCount] = useState(GRID_LIMIT);
-  const [activeCat, setActiveCat] = useState<CategoryFilter>('all');
-  const carouselRef = useRef<HTMLDivElement>(null);
-  const [popularIds, setPopularIds] = useState<number[]>([]);
-  const {
-    cart,
-    total,
-    cartCount,
-    cartQtyByVariant,
-    cartQtyByProduct,
-    changeQty,
-    removeLine,
-    clearCart,
-    setCart,
-    checkoutDraft,
-    setCheckoutDraft,
-  } = useCart();
-  const { method, checkoutOpen, checkoutStatus, payAmount, customerName, clientReference, note } = checkoutDraft;
+  const [activeCat, setActiveCat] = useState<CategoryChip['key']>('all');
   const [variantPicker, setVariantPicker] = useState<Product | null>(null);
-  const [saving, setSaving] = useState(false);
-  const [lastSale, setLastSale] = useState<Sale | null>(null);
-  // sale-05: Sale has no customer FK by design (customers are debt-only).
-  // Keep the just-typed debt name ephemerally so the screen receipt can echo it.
-  const [receiptCustomer, setReceiptCustomer] = useState('');
-  // sale-06: Confirm only arms auto-print; an effect prints after `lastSale` has rendered.
-  const [pendingAutoPrint, setPendingAutoPrint] = useState(false);
-  const setDraft = (patch: Partial<typeof checkoutDraft>) => setCheckoutDraft((d) => ({ ...d, ...patch }));
+  const [cartOpen, setCartOpen] = useState(false);
+  const [clearedLines, setClearedLines] = useState<CartLine[] | null>(null);
+  // A payment is on its way to Rust (or being looked up after a lost reply).
+  const [busy, setBusy] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const inFlight = useRef(false);
+  const [lastSale, setLastSale] = useState<{ orderNumber: number; receipt: DocumentRequest } | null>(null);
+  // Starts where the saved draft was left, so a reopened window shows the same choice.
+  const [payChoice, setPayChoice] = useState<PayChoice | null>(() => choiceFromDraft(draft));
+  // The cash typed lives in the saved draft, so it also survives closing the window.
+  const received = draft.received;
+  const payFormId = useId();
+  const receivedRef = useRef<HTMLInputElement>(null);
+  const amountRef = useRef<HTMLInputElement>(null);
+  const nameRef = useRef<HTMLInputElement>(null);
+  // Bumped when a choice is picked, so focus moves to its first field even when the choice is the same one.
+  const [focusTick, setFocusTick] = useState(0);
+  const [serverShortCents, setServerShortCents] = useState<number | null>(null);
+  // Any other refusal from Rust, said in the Pay panel's message line (the panel is a dialog, so a page banner would sit behind it).
+  const [serverError, setServerError] = useState<string | null>(null);
+  const [customers, setCustomers] = useState<CommandOutput<'debts_outstanding'>>([]);
+  const showCustomer = payChoice === 'later' || payChoice === 'part';
+  const paymentMessageId = useId();
+  // Is a drawer open? `null` until Rust has answered (or if it could not): then no notice shows.
+  const [drawerOpen, setDrawerOpen] = useState<boolean | null>(null);
+  const [openDrawerDialog, setOpenDrawerDialog] = useState(false);
+  // Bumped to read the drawer again.
+  const [drawerReadTick, setDrawerReadTick] = useState(0);
+
+  useEffect(() => {
+    const wide = window.matchMedia('(min-width: 1100px)');
+    const closeCartOnWide = () => {
+      if (wide.matches) setCartOpen(false);
+    };
+    wide.addEventListener('change', closeCartOnWide);
+    return () => wide.removeEventListener('change', closeCartOnWide);
+  }, []);
 
   // Collapse the grid back to 8 on every new search.
   useEffect(() => {
@@ -117,523 +192,720 @@ export default function SalesPage() {
     setVisibleCount(GRID_LIMIT);
   }, [debouncedQuery]);
 
-  const fetchPicker = useCallback(async () => {
-    // Full list via `next` links so >50 products, categories, and search cover everything.
-    const all = await api.allProducts({ search: debouncedQuery || undefined, ordering: 'name', is_active: true });
-    // Full list only: re-attach cart lines to fresh variants (price changes, deactivated variants).
-    if (!debouncedQuery) {
-      const fresh = new Map<number, { product: Product; variant: ProductVariant }>();
-      for (const p of all) for (const v of activeVariants(p)) fresh.set(v.id, { product: p, variant: v });
-      setCart((prev) => {
-        const next = prev.flatMap((l) => {
-          const f = fresh.get(l.variant.id);
-          return f ? [{ ...l, product: f.product, variant: f.variant }] : [];
-        });
-        return next.length === prev.length && next.every((l, i) => l.variant.price === prev[i].variant.price) ? prev : next;
-      });
-    }
-    return all;
-  }, [debouncedQuery, setCart]);
+  // Prices in the cart stay as the customer saw them. Rust tells us at Pay time if one changed.
+  const fetchPicker = useCallback(
+    () => api.allProducts({ ordering: 'name', is_active: true, ...(debouncedQuery ? { search: debouncedQuery } : {}) }),
+    [debouncedQuery],
+  );
   const { data: products, loading: pickerLoading, error: pickerError, reload: reloadPicker } = useLoad<Product[]>(fetchPicker, []);
 
-  // Recommendation signal: all-time best sellers. Fails silent — picker still works.
+  useEffect(() => {
+    if (clearedLines === null) return;
+    const timer = window.setTimeout(() => setClearedLines(null), UNDO_CLEAR_MS);
+    return () => window.clearTimeout(timer);
+  }, [clearedLines]);
+
+  // Rust says which drawer is open. A sale never opens or closes one, so this runs on load, after
+  // the Open drawer dialog, and when a stored request settles (a lost "open drawer" retried from the banner).
+  const waitingCount = waiting.length;
   useEffect(() => {
     let live = true;
     api
-      .getSalesReport()
-      .then((report) => {
-        if (live) setPopularIds(report.best_sellers.slice(0, 5).map((b) => b.product_id));
+      .getCurrentRegister()
+      .then((current) => {
+        if (live) setDrawerOpen(current.session?.status === 'open');
       })
-      .catch(() => {});
+      .catch(() => {
+        // Unknown: no notice. A cash sale still gets its after-save warning.
+      });
     return () => {
       live = false;
     };
-  }, []);
+  }, [drawerReadTick, waitingCount]);
 
-  // sale-02: while Paid-in-full is active, payAmount follows cart changes so the dialog never desyncs.
   useEffect(() => {
-    if (!checkoutOpen || checkoutStatus !== 'paid') return;
-    const synced = toMoneyString(total);
-    if (payAmount === synced) return;
-    setCheckoutDraft((d) => (d.payAmount === synced ? d : { ...d, payAmount: synced }));
-  }, [total, checkoutOpen, checkoutStatus, payAmount, setCheckoutDraft]);
+    if (!draft.checkoutOpen || !showCustomer) return;
+    let live = true;
+    api.getOutstanding().then((outstanding) => {
+      if (live) setCustomers(outstanding);
+    }).catch(() => {});
+    return () => { live = false; };
+  }, [draft.checkoutOpen, showCustomer]);
 
-  // sale-06: auto-print only after the completed sale has rendered.
-  useEffect(() => {
-    if (!pendingAutoPrint || !lastSale) return;
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    setPendingAutoPrint(false);
-    printAfterPaint();
-  }, [pendingAutoPrint, lastSale]);
-
-  const popularProducts = useMemo(() => {
-    const byId = new Map(products.map((p) => [p.id, p]));
-    return popularIds.map((id) => byId.get(id)).filter((p): p is Product => p !== undefined);
-  }, [popularIds, products]);
-
-  const newProducts = useMemo(() => {
-    // eslint-disable-next-line react-hooks/purity
-    const cutoff = Date.now() - NEW_DAYS * 24 * 60 * 60 * 1000;
-    return products.filter((p) => {
-      const time = new Date(p.created_at).getTime();
-      return Number.isFinite(time) && time >= cutoff;
-    });
-  }, [products]);
-
+  const chips = useMemo(() => categoryChips(products), [products]);
   const filteredProducts = useMemo(() => {
     // A search already narrows the list on the server: never hide matches by category.
     if (debouncedQuery) return products;
-    if (activeCat === 'popular') return popularProducts;
-    if (activeCat === 'new') return newProducts;
-    if (activeCat === 'none') return products.filter((p) => !categoryOf(p));
-    if (activeCat.startsWith(CAT_PREFIX)) return products.filter((p) => categoryOf(p) === activeCat.slice(CAT_PREFIX.length));
-    return products;
-  }, [activeCat, debouncedQuery, popularProducts, newProducts, products]);
+    const selected = chips.find(({ key }) => key === activeCat);
+    if (!selected || selected.key === 'all') return products;
+    return products.filter((product) => product.category.trim() === selected.name);
+  }, [activeCat, chips, debouncedQuery, products]);
   const visibleProducts = filteredProducts.slice(0, visibleCount);
   const hasMore = filteredProducts.length > visibleCount;
 
-  const slides = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const p of products) counts.set(categoryOf(p), (counts.get(categoryOf(p)) ?? 0) + 1);
-    const uncategorized = counts.get('') ?? 0;
-    const names = [...counts.keys()].filter(Boolean).sort((a, b) => a.localeCompare(b, lang));
-    return [
-      { id: 'all', label: t.sales.pickerTitle, count: products.length, Icon: LayoutGrid },
-      { id: 'popular', label: t.reports.bestSellers, count: popularProducts.length, Icon: Star },
-      { id: 'new', label: t.sales.newItems, count: newProducts.length, Icon: Sparkles },
-      ...names.map((name) => ({ id: `${CAT_PREFIX}${name}`, label: name, count: counts.get(name) ?? 0, Icon: Tag })),
-      ...(uncategorized > 0 ? [{ id: 'none', label: t.sales.noCategory, count: uncategorized, Icon: Package }] : []),
-    ];
-  }, [t, lang, products, popularProducts.length, newProducts.length]);
-
   const countText = (n: number) => t.historyPage.itemsCount.replace('{count}', `${n}`);
+
+  // The cart, in cents. This is a preview: Rust's reply is the truth.
+  const totalCents = cartTotal(lines);
+  const cartCount = lines.reduce((sum, line) => sum + line.quantity, 0);
+  const qtyByVariant = new Map<number, number>(lines.map((line) => [line.variant, line.quantity]));
+  const qtyByProduct = new Map<number, number>();
+  for (const line of lines) qtyByProduct.set(line.product, (qtyByProduct.get(line.product) ?? 0) + line.quantity);
+
+  const form: PayForm = {
+    received,
+    amount: draft.payAmount,
+    name: draft.customerName,
+    partMethod: draft.method === 'card' ? 'card' : 'cash',
+  };
+  const payment = payChoice === null ? null : payInput(payChoice, totalCents, form);
+  const paymentProblem = payment && 'error' in payment ? payment.error : null;
+  const cashPreview = payChoice === 'cash' ? changeOrShort(totalCents, received) : null;
+  const shortCents = serverShortCents ?? (cashPreview && 'shortCents' in cashPreview ? cashPreview.shortCents : null);
+  let paymentMessage = '';
+  if (serverError !== null) {
+    paymentMessage = serverError;
+  } else if (shortCents !== null) {
+    paymentMessage = t.checkout.short.replace('{amount}', formatAmount(formatWire(shortCents), lang));
+  } else if (cashPreview && 'changeCents' in cashPreview) {
+    paymentMessage = `${t.sales.change} ${formatAmount(formatWire(cashPreview.changeCents), lang)}`;
+  } else if (paymentProblem === 'need_name') {
+    paymentMessage = t.checkout.customerRequired;
+  } else if (paymentProblem === 'part_not_less') {
+    paymentMessage = t.checkout.partNotLess;
+  } else if (paymentProblem === 'bad_amount') {
+    paymentMessage = payChoice === 'part' ? t.debts.invalidAmount : t.sales.invalidPaid;
+  }
+
+  // The drawer notice: on the page before anything is chosen, and in the Pay panel for cash.
+  // An unknown drawer (not read yet) counts as open, so nothing false is shown.
+  const drawerKnownOpen = drawerOpen !== false;
+  const pageDrawerNotice = drawerNotice(drawerKnownOpen, null);
+  const payDrawerNotice =
+    payChoice === null ? null : drawerNotice(drawerKnownOpen, { choice: payChoice, partMethod: form.partMethod });
+  const drawerAlert = (
+    <div role="status" className="alert alert-warning alert-soft py-2 text-sm">
+      <div className="flex flex-col">
+        <span className="font-bold">{t.sales.drawerClosed}</span>
+        <span>{t.sales.drawerClosedHint}</span>
+      </div>
+      <button type="button" className="btn btn-sm" onClick={() => setOpenDrawerDialog(true)}>
+        {t.sales.openDrawer}
+      </button>
+    </div>
+  );
+
+  const suggestedNames = showCustomer && form.name.trim()
+    ? new Set(similarCustomers(form.name, customers.map((customer) => customer.customer_name)))
+    : null;
+  const suggestions = suggestedNames ? customers.filter((customer) => suggestedNames.has(customer.customer_name)) : [];
+  const choices: { id: PayChoice; label: string }[] = [
+    { id: 'cash', label: t.status.cash },
+    { id: 'card', label: t.status.card },
+    { id: 'later', label: t.checkout.payLater },
+    { id: 'part', label: t.checkout.partNow },
+  ];
+
+  const salePending = waiting.some((item) => item.operation.command === 'sale_create');
+  const checkingSale = checking || (!pendingReady && draft.clientReference !== '');
+  const saleOutstanding = busy || checkingSale || salePending;
+  const showUndo = clearedLines !== null && lines.length === 0;
+  const hasUnavailable = lines.some((line) => line.unavailable === true);
+  const canOpenCheckout = loaded && pendingReady && !busy && !salePending && lines.length > 0;
+  const validPayment = payment && 'ok' in payment && serverShortCents === null ? payment.ok : null;
+
+  // The cashier changed something: what Rust said about the last try no longer applies.
+  function forgetRefusal() {
+    setServerShortCents(null);
+    setServerError(null);
+  }
+
+  function clearCart() {
+    if (saleOutstanding || inFlight.current || lines.length === 0) return;
+    setClearedLines([...lines]);
+    clear();
+  }
+
+  function undoClear() {
+    if (saleOutstanding || inFlight.current || clearedLines === null) return;
+    setLines((current) => current.length === 0 ? clearedLines : current);
+    setClearedLines(null);
+  }
+
+  function addToCart(product: Product, variant: ProductVariant) {
+    add(product, variant);
+    setClearedLines(null);
+  }
+
+  function step(product: Product, variant: ProductVariant, delta: 1 | -1) {
+    if (delta > 0) addToCart(product, variant);
+    else setQty(variant.id, (qtyByVariant.get(variant.id) ?? 0) - 1);
+  }
 
   function handleProductClick(product: Product) {
     const actives = activeVariants(product);
-    if (actives.length === 0) pushError(t.messages.saveFailed);
-    else if (actives.length === 1) changeQty(actives[0], product, 1);
+    if (actives.length === 0) showError(t.messages.saveFailed);
+    else if (actives.length === 1) addToCart(product, actives[0]);
     else setVariantPicker(product);
   }
 
-  function handleSave() {
-    if (cart.length === 0) {
-      pushError(t.messages.cartEmpty);
-      return;
-    }
-    // Paid in full by default. Fresh idempotency key per attempt — reused on retry.
+  function openPay() {
+    if (!canOpenCheckout || inFlight.current) return;
+    setCartOpen(false);
+    // The panel opens as it was left: closed with Esc, or the window closed, keeps the choice and the typed values.
+    // A sale being saved or cancelled empties the draft, so the next customer starts clean.
+    setPayChoice(choiceFromDraft(draft));
+    forgetRefusal();
+    setCustomers([]);
+    setDraft({ checkoutOpen: true, note: '' });
+  }
+
+  function choosePayment(choice: PayChoice) {
+    if (!canOpenCheckout || inFlight.current) return;
+    setPayChoice(choice);
+    setFocusTick((n) => n + 1);
+    forgetRefusal();
     setDraft({
-      checkoutStatus: 'paid',
-      payAmount: toMoneyString(total),
-      customerName: '',
-      clientReference: newClientReference(),
-      checkoutOpen: true,
+      checkoutStatus: choice === 'later' ? 'debt' : choice === 'part' ? 'partial' : 'paid',
+      method: choice === 'part' ? form.partMethod : choice === 'card' ? 'card' : 'cash',
     });
+    if (choice === 'card') {
+      const card = payInput(choice, totalCents, form);
+      if ('ok' in card) void savePayment(card.ok);
+    }
   }
 
-  function handleCheckoutStatusChange(next: CheckoutStatus) {
-    setCheckoutDraft((d) => ({
-      ...d,
-      checkoutStatus: next,
-      payAmount: next === 'paid' ? toMoneyString(total) : next === 'debt' ? '0.00' : d.payAmount,
-    }));
+  function setCustomerName(customerName: string) {
+    forgetRefusal();
+    setDraft({ customerName });
   }
 
-  async function handleConfirmCheckout() {
-    const trimmed = payAmount.trim();
-    if (!AMOUNT_RE.test(trimmed)) {
-      pushError(t.messages.invalidPrice);
+  // The sale is saved (or was found saved): show it, empty the cart, print if the shop wants that.
+  function finishSale(result: CheckoutResult) {
+    const receipt: DocumentRequest = { kind: 'receipt', id: result.sale.id, utc_offset_minutes: localOffsetMinutes() };
+    setLastSale({ orderNumber: result.sale.order_number, receipt });
+    clear();
+    if (result.note === 'outside_shift') showWarning(t.sales.outsideShift);
+    if (result.shouldPrint) void printing.print(receipt);
+  }
+
+  async function handleFailure(err: unknown, reference: string) {
+    const changed = priceChangesOf(err);
+    if (changed !== null) {
+      // Keep the cart with the new prices. The next Pay press is a new request with a new reference.
+      setLines((current) => applyPriceChanges(current, changed));
+      setDraft({ checkoutOpen: false, clientReference: '' });
+      showWarning(t.sales.pricesChanged);
       return;
     }
-    const paid = Number.parseFloat(trimmed);
-    if (!Number.isFinite(paid) || paid < 0 || paid > total + EPS) {
-      pushError(t.messages.amountExceeds);
+
+    const code = apiErrorCode(err);
+    if (code === 'outcome_unknown' || code === 'invalid_response') {
+      // No answer, so we do not know. Ask Rust before anything else; never pay again under a new reference.
+      setDraft({ checkoutOpen: false });
+      setChecking(true);
+      try {
+        const found = await check();
+        const saved = savedSale(found, reference);
+        // Not found: the pending banner now shows it, with Retry and Discard.
+        if (saved !== null) finishSale(checkoutResult(saved, settings, true));
+      } finally {
+        setChecking(false);
+      }
       return;
     }
-    const remainingAmt = remaining(total, paid);
-    if (remainingAmt > 0 && customerName.trim().length === 0) {
-      pushError(t.checkout.customerRequired);
+
+    // Rust said no and nothing was saved.
+    setDraft({ clientReference: '' });
+    if (err instanceof DesktopInvokeError && err.failure.kind === 'backend' && err.failure.error.code === 'cash_short') {
+      setServerShortCents(wireToCents(err.failure.error.details.short_by));
       return;
     }
-    // sale-05: capture before clearCart() resets the checkout draft.
-    const nameForReceipt = remainingAmt > 0 ? customerName.trim() : '';
-    setSaving(true);
-    // Reuse the attempt key on retry so backend idempotency can dedupe clicks.
-    const attemptReference = clientReference || newClientReference();
-    if (!clientReference) setDraft({ clientReference: attemptReference });
+    // The Pay panel is still open, so the refusal is said there.
+    setServerError(errorMessage(err, t));
+  }
+
+  async function savePayment(payment: SalePayment) {
+    if (!canOpenCheckout || hasUnavailable || inFlight.current || recorder === null) return;
+    inFlight.current = true;
+    setBusy(true);
+    clearError();
+    setServerError(null);
+    // A new request: a new reference. The draft keeps it, so after a restart the app knows which sale was being paid.
+    const reference = crypto.randomUUID();
+    setDraft({ clientReference: reference });
     try {
-      const sale = await api.createSale(
-        cart.map((l) => ({ variant: l.variant.id, quantity: l.quantity })),
-        {
-          status: remainingAmt <= 0 ? 'paid' : checkoutStatus === 'debt' ? 'debt' : 'partial',
-          method,
-          amount_paid: toMoneyString(paid),
-          client_reference: attemptReference,
-          ...(remainingAmt > 0 ? { customer_name: customerName.trim() } : {}),
-          ...(note.trim() ? { notes: note.trim() } : {}),
-        },
-      );
-      setLastSale(sale);
-      setReceiptCustomer(nameForReceipt);
-      clearCart();
-      pushSuccess(t.messages.saleSaved.replace('{order}', `${sale.order_number}`));
-      if (isCashMissed(sale.cash_attached)) pushWarning(t.messages.cashMissed);
-      if (autoPrint) setPendingAutoPrint(true);
+      const input = buildSaleInput(lines, payment, reference);
+      finishSale(checkoutResult(await recorder.run('sale_create', input), settings, false));
     } catch (err) {
-      pushError(apiErrorMessage(err, t.messages.saveFailed));
+      await handleFailure(err, reference);
     } finally {
-      setSaving(false);
+      inFlight.current = false;
+      setBusy(false);
     }
+  }
+
+  // Focus goes to the first field of the choice: Received, Amount paid or the customer name.
+  // The panel's own effect has opened the dialog by then (child effects run first).
+  useEffect(() => {
+    if (!draft.checkoutOpen) return;
+    const field = payChoice === 'cash' ? receivedRef : payChoice === 'part' ? amountRef : payChoice === 'later' ? nameRef : null;
+    field?.current?.focus();
+  }, [draft.checkoutOpen, payChoice, focusTick]);
+
+  // F2 opens the Pay panel; 1–4 pick Cash / Card / Pay later / Part now while it is open.
+  // Esc and Enter are the panel's own: Esc closes the dialog, Enter submits its form.
+  // Keys do nothing while a sale is being sent, while the receipt is showing, or under another dialog.
+  useEffect(() => {
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.defaultPrevented || e.repeat || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
+      if (busy || checking || inFlight.current || lastSale !== null || openDrawerDialog || variantPicker !== null) return;
+
+      if (e.key === 'F2') {
+        e.preventDefault();
+        if (!draft.checkoutOpen) openPay();
+        return;
+      }
+
+      const index = choiceKeyIndex(e);
+      if (index === null || !draft.checkoutOpen || isTextField(e.target)) return;
+      const choice = CHOICE_KEYS[index];
+      // Same as tapping the button: a disabled Card button does nothing.
+      if (choice === 'card' && hasUnavailable) return;
+      e.preventDefault();
+      choosePayment(choice);
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  });
+
+  // Enter in a field of the panel. Only a payment that is complete is saved; Card saves from its button only.
+  function handlePaySubmit(e: FormEvent) {
+    e.preventDefault();
+    if (payChoice === null || payChoice === 'card' || !validPayment || hasUnavailable) return;
+    void savePayment(validPayment);
   }
 
   function handleNewSale() {
     // Keep the cart: the next customer's items may already be in it.
     setLastSale(null);
-    setPendingAutoPrint(false);
-    setReceiptCustomer('');
   }
 
-  function scrollCarousel(direction: 1 | -1) {
-    const el = carouselRef.current;
-    if (!el) return;
-    el.scrollBy({ left: direction * Math.round(el.clientWidth * 0.8) * (dir === 'rtl' ? -1 : 1), behavior: 'smooth' });
-  }
-
-  // Mouse drag-to-scroll for the carousel (touch swipes natively).
-  // A real drag swallows the trailing click so cards aren't selected mid-swipe.
-  function onCarouselPointerDown(e: ReactPointerEvent<HTMLDivElement>) {
-    if (e.pointerType !== 'mouse' || e.button !== 0) return;
-    const el = carouselRef.current;
-    if (!el) return;
-    const startX = e.clientX;
-    const startScroll = el.scrollLeft;
-    const factor = dir === 'rtl' ? -1 : 1;
-    let moved = false;
-    const onMove = (ev: PointerEvent) => {
-      const dx = ev.clientX - startX;
-      if (Math.abs(dx) <= 6) return;
-      moved = true;
-      el.scrollLeft = startScroll - dx * factor;
-    };
-    const onUp = () => {
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-      window.removeEventListener('pointercancel', onUp);
-      if (!moved) return;
-      const suppress = (ev: MouseEvent) => {
-        ev.stopPropagation();
-        ev.preventDefault();
-      };
-      window.addEventListener('click', suppress, { capture: true, once: true });
-      window.setTimeout(() => window.removeEventListener('click', suppress, { capture: true }), 0);
-    };
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
-    window.addEventListener('pointercancel', onUp);
-  }
-
-  const [StartChevron, EndChevron] = dir === 'rtl' ? [ChevronRight, ChevronLeft] : [ChevronLeft, ChevronRight];
   const priceRange = (actives: ProductVariant[], fallback: string) => {
     if (actives.length === 0) return money(fallback);
-    const prices = actives.map((v) => Number.parseFloat(v.price));
+    const prices = actives.map((v) => wireToCents(v.price));
     const [low, high] = [Math.min(...prices), Math.max(...prices)];
-    return low === high ? money(low) : `${money(low)} – ${money(high)}`;
+    return low === high ? moneyCents(low) : `${moneyCents(low)} – ${moneyCents(high)}`;
   };
-  const payingPart = checkoutStatus !== 'paid' || (Number.parseFloat(payAmount) || 0) < total;
 
-  return (
-    <div className="grid items-start gap-6 xl:grid-cols-[minmax(0,1fr)_340px]">
-      {/* Browse panel */}
-      <div className="flex min-w-0 flex-col gap-4">
-        <label className="input w-full">
-          <Search aria-hidden="true" className="size-4 opacity-60" />
-          <input
-            type="search"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder={t.sales.pickerSearch}
-            aria-label={t.sales.pickerSearch}
-            className="grow"
-          />
-        </label>
-
-        {/* Category carousel — swipe or arrows, one chunk at a time */}
-        <div className="flex items-center gap-2">
-          <button type="button" aria-label={t.sales.previous} onClick={() => scrollCarousel(-1)} className="btn btn-circle btn-ghost btn-sm">
-            <StartChevron aria-hidden="true" className="size-4" />
-          </button>
-          <div
-            ref={carouselRef}
-            onPointerDown={onCarouselPointerDown}
-            className="carousel carousel-start flex-1 cursor-grab gap-3 rounded-box select-none active:cursor-grabbing"
-          >
-            {slides.map(({ id, label, count, Icon }) => (
-              <div key={id} className="carousel-item w-2/5 sm:w-1/4">
-                <button
-                  type="button"
-                  aria-pressed={activeCat === id}
-                  onClick={() => setActiveCat(id)}
-                  className={`card card-sm w-full text-start transition-colors ${activeCat === id ? 'card-border border-primary bg-primary/5' : 'bg-base-200'}`}
-                >
-                  <div className="card-body">
-                    <Icon aria-hidden="true" className="size-5 opacity-70" />
-                    <span className="truncate font-bold sm:text-base">{label}</span>
-                    <span className="text-xs opacity-60">{countText(count)}</span>
-                  </div>
-                </button>
-              </div>
-            ))}
+  const payButton = (
+    <Button className="btn-primary btn-lg shrink-0" loading={busy} disabled={!canOpenCheckout} aria-keyshortcuts="F2" onClick={openPay}>
+      {t.checkout.title}
+      <kbd aria-hidden="true" className="kbd kbd-sm text-base-content">{t.sales.payShortcut}</kbd>
+    </Button>
+  );
+  const cartContents = (
+    <>
+      <div className="min-h-0 flex-1 space-y-2 overflow-y-auto">
+        {persistWarning && (
+          <div role="status" className="alert alert-warning alert-soft py-2 text-sm">
+            <span>{t.cart.persistWarning}</span>
           </div>
-          <button type="button" aria-label={t.sales.next} onClick={() => scrollCarousel(1)} className="btn btn-circle btn-ghost btn-sm">
-            <EndChevron aria-hidden="true" className="size-4" />
-          </button>
-        </div>
-
-        {/* Product grid with inline steppers */}
-        <Async
-          loading={pickerLoading}
-          error={pickerError}
-          onRetry={() => void reloadPicker()}
-          empty={filteredProducts.length === 0}
-          emptyText={t.common.noResults}
-          rows={4}
-        >
-          <div className="grid grid-cols-2 gap-3 md:grid-cols-3 2xl:grid-cols-4">
-            {visibleProducts.map((product) => {
-              const actives = activeVariants(product);
-              const qty = cartQtyByProduct.get(product.id) ?? 0;
-              const rank = popularIds.indexOf(product.id);
-              const single = actives.length === 1 ? actives[0] : null;
+        )}
+        {!loaded && failed && (
+          <div role="alert" className="alert alert-warning alert-soft py-2 text-sm">
+            <span>{t.sales.settingsFailed}</span>
+            <button type="button" className="btn btn-sm" onClick={() => void reload()}>
+              {t.common.retry}
+            </button>
+          </div>
+        )}
+        {checkingSale && (
+          <div role="status" className="alert alert-info alert-soft py-2 text-sm">
+            <span className="loading loading-spinner loading-xs" />
+            <span>{t.sales.checking}</span>
+          </div>
+        )}
+        {lines.length === 0 ? (
+          <EmptyBox message={t.sales.emptyCart} />
+        ) : (
+          <ul className="list rounded-box bg-base-100">
+            {lines.map((line) => {
+              const label = variantLabel(line.product_name, line.variant_name);
               return (
-                <div
-                  key={product.id}
-                  title={t.sales.cardHint}
-                  onClick={() => handleProductClick(product)}
-                  onContextMenu={(e) => {
-                    e.preventDefault();
-                    // Per-variant decrement only: multi-variant cards use the picker instead.
-                    if (single) changeQty(single, product, -1);
-                  }}
-                  className={`card card-sm cursor-pointer select-none ${qty > 0 ? 'card-border border-primary' : 'bg-base-200'}`}
-                >
-                  <div className="card-body">
-                    <div className="flex min-h-10 flex-col gap-1.5">
-                      {rank !== -1 && <span className="badge badge-primary badge-sm">★ #{rank + 1}</span>}
-                      <p className="line-clamp-2 font-medium leading-tight">{product.name}</p>
-                      {actives.length > 1 && <p className="line-clamp-1 text-xs opacity-60">{actives.map((v) => v.name).join(' · ')}</p>}
+                <li key={line.variant} className="list-row items-center gap-3 p-2 text-sm">
+                  <div className="list-col-grow min-w-0 space-y-1">
+                    <div className="flex items-baseline justify-between gap-2">
+                      <span className="truncate font-medium">{label}</span>
+                      <bdi className="shrink-0 font-bold">{moneyCents(lineTotal(line.expected_unit_price, line.quantity))}</bdi>
                     </div>
-                    <p className="text-base font-bold">{priceRange(actives, product.price)}</p>
-                    <div className="card-actions justify-end">
-                      {actives.length === 0 ? (
-                        <span className="badge badge-ghost badge-sm">{t.common.noResults}</span>
-                      ) : single ? (
-                        <QtyStepper
-                          label={product.name}
-                          value={cartQtyByVariant.get(single.id) ?? 0}
-                          onStep={(d) => changeQty(single, product, d)}
-                        />
-                      ) : (
-                        <button
-                          type="button"
-                          className="btn btn-sm"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setVariantPicker(product);
-                          }}
-                        >
-                          {t.sales.chooseVariant}
-                          <span className="badge badge-sm">{qty}</span>
-                        </button>
-                      )}
-                    </div>
+                    {line.unavailable && <span className="badge badge-warning badge-sm">{t.sales.unavailable}</span>}
+                    <QtyStepper label={label} value={line.quantity} onStep={(d) => setQty(line.variant, line.quantity + d)}>
+                      <QtyInput
+                        value={line.quantity}
+                        ariaLabel={`${t.forms.quantity} ${label}`}
+                        onQtyChange={(next) => setQty(line.variant, next)}
+                      />
+                    </QtyStepper>
                   </div>
-                </div>
+                  <button type="button" aria-label={`${t.common.delete} ${label}`} className="btn btn-square btn-ghost size-[44px]" onClick={() => setQty(line.variant, 0)}>
+                    <X aria-hidden="true" className="size-4" />
+                  </button>
+                </li>
               );
             })}
+          </ul>
+        )}
+      </div>
+      <footer className="grid shrink-0 gap-2">
+        <div className="flex flex-col gap-2 border-t border-dashed border-base-300 pt-3 text-sm">
+          <Row label={t.sales.subtotal}>{moneyCents(totalCents)}</Row>
+          <Row label={t.sales.total} className="text-lg">
+            {moneyCents(totalCents)}
+          </Row>
+        </div>
+        {payButton}
+        {salePending && <p className="text-xs opacity-70">{t.sales.payBlockedPending}</p>}
+        {(lines.length > 0 || showUndo) && (
+          <div className={showUndo ? 'flex items-center justify-center gap-1 rounded-box bg-base-100 text-sm' : undefined}>
+            <span role="status" className={showUndo ? undefined : 'sr-only'}>{showUndo && t.sales.cartCleared}</span>
+            {showUndo && <span aria-hidden="true">·</span>}
+            <button
+              type="button"
+              className={`btn btn-ghost btn-sm ${showUndo ? '' : 'btn-block'}`}
+              disabled={saleOutstanding}
+              onClick={showUndo ? undoClear : clearCart}
+            >
+              {showUndo ? t.sales.undoClear : t.actions.clearCart}
+            </button>
           </div>
-          {(hasMore || visibleCount > GRID_LIMIT) && (
-            <div className="flex items-center justify-between gap-3">
-              <span className="text-xs opacity-60">
-                {visibleProducts.length} / {filteredProducts.length}
-              </span>
-              <button
-                type="button"
-                className="btn btn-ghost btn-sm"
-                onClick={() => setVisibleCount(hasMore ? filteredProducts.length : GRID_LIMIT)}
-              >
-                {hasMore ? t.sales.showAll : t.sales.showLess}
-              </button>
-            </div>
+        )}
+      </footer>
+    </>
+  );
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col gap-4 [&_button]:min-h-[44px]">
+      {printing.failure && <div className="shrink-0"><PrintWarning printing={printing} openPrinterSettings={openPrinterSettings} /></div>}
+      {pageDrawerNotice === 'open_drawer' && <div className="shrink-0">{drawerAlert}</div>}
+
+      <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)] gap-6 min-[1100px]:grid-cols-[minmax(0,1fr)_340px]">
+        <div className="flex min-h-0 min-w-0 flex-col gap-4">
+          {/* Receipt disclosed only after a sale */}
+          {lastSale && (
+            <Panel
+              title={`${t.sales.lastSale} #${lastSale.orderNumber}`}
+              className="min-h-0 max-h-[min(45%,18rem)] shrink-0 [&>.card-body]:min-h-0 [&>.card-body]:p-3"
+            >
+              <div className="min-h-0 overflow-auto">
+                <DocumentPreview input={lastSale.receipt} />
+              </div>
+              <div className="card-actions grid shrink-0 grid-cols-2">
+                <Button className="btn-sm" loading={printing.isPrinting(lastSale.receipt)} onClick={() => void printing.print(lastSale.receipt)}>
+                  {t.common.print}
+                </Button>
+                <button type="button" className="btn btn-primary btn-sm" onClick={handleNewSale}>
+                  {t.actions.newSale}
+                </button>
+              </div>
+            </Panel>
           )}
-        </Async>
+
+          {/* Browse panel */}
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-4 overflow-y-auto [&>*]:shrink-0">
+            <label className="input w-full">
+              <Search aria-hidden="true" className="size-4 opacity-60" />
+              <input
+                type="search"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder={t.sales.pickerSearch}
+                aria-label={t.sales.pickerSearch}
+                className="grow"
+              />
+            </label>
+
+            <div className="flex flex-wrap gap-2">
+              {chips.map((chip) => (
+                <button
+                  key={chip.key}
+                  type="button"
+                  aria-pressed={activeCat === chip.key}
+                  onClick={() => setActiveCat(chip.key)}
+                  className={`btn h-auto max-w-full py-1 text-start whitespace-normal ${activeCat === chip.key ? 'btn-primary btn-soft' : ''}`}
+                >
+                  <span className="min-w-0 wrap-anywhere">{chip.key === 'all' ? t.sales.allProducts : chip.name}</span>
+                  <span className="shrink-0 text-xs opacity-60">{countText(chip.count)}</span>
+                </button>
+              ))}
+            </div>
+
+            {/* Product grid with inline steppers */}
+            <Async
+              loading={pickerLoading}
+              error={pickerError}
+              onRetry={() => void reloadPicker()}
+              empty={filteredProducts.length === 0}
+              emptyText={emptyMessage('sales', debouncedQuery !== '')}
+              rows={4}
+            >
+              <div className="grid grid-cols-2 gap-3 md:grid-cols-3 2xl:grid-cols-4">
+                {visibleProducts.map((product) => {
+                  const actives = activeVariants(product);
+                  const qty = qtyByProduct.get(product.id) ?? 0;
+                  const single = actives.length === 1 ? actives[0] : null;
+                  return (
+                    <div
+                      key={product.id}
+                      title={product.name}
+                      onClick={() => handleProductClick(product)}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        // Per-variant decrement only: multi-variant cards use the picker instead.
+                        if (single) step(product, single, -1);
+                      }}
+                      className={`card card-sm min-h-[44px] min-w-0 cursor-pointer select-none ${qty > 0 ? 'card-border border-primary' : 'bg-base-200'}`}
+                    >
+                      <div className="card-body">
+                        <div className="flex min-h-10 flex-col gap-1.5">
+                          <p className="line-clamp-2 font-medium wrap-anywhere leading-tight">{product.name}</p>
+                          {actives.length > 1 && <p className="line-clamp-1 text-xs opacity-60">{actives.map((v) => v.name).join(' · ')}</p>}
+                        </div>
+                        <p className="text-base font-bold">{priceRange(actives, product.price)}</p>
+                        <div className="card-actions justify-end">
+                          {actives.length === 0 ? (
+                            <span className="badge badge-ghost badge-sm">{t.sales.unavailable}</span>
+                          ) : single ? (
+                            <QtyStepper
+                              label={product.name}
+                              value={qtyByVariant.get(single.id) ?? 0}
+                              onStep={(d) => step(product, single, d)}
+                            />
+                          ) : (
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setVariantPicker(product);
+                              }}
+                            >
+                              {t.sales.chooseVariant}
+                              <span className="badge badge-sm">{qty}</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+              {(hasMore || visibleCount > GRID_LIMIT) && (
+                <div className="flex items-center justify-between gap-3">
+                  <span className="text-xs opacity-60">
+                    {visibleProducts.length} / {filteredProducts.length}
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => setVisibleCount(hasMore ? filteredProducts.length : GRID_LIMIT)}
+                  >
+                    {hasMore ? t.sales.showAll : t.sales.showLess}
+                  </button>
+                </div>
+              )}
+            </Async>
+          </div>
+        </div>
+
+        <aside className="hidden min-h-0 min-w-0 min-[1100px]:flex">
+          {!cartOpen && (
+            <Panel
+              title={t.sales.cartTitle}
+              actions={cartCount > 0 && <span className="badge badge-primary">{cartCount}</span>}
+              className="min-h-0 min-w-0 flex-1 [&>.card-body]:min-h-0"
+            >
+              {cartContents}
+            </Panel>
+          )}
+        </aside>
       </div>
 
-      {/* Order panel */}
-      <aside className="flex min-w-0 flex-col gap-4 xl:sticky xl:top-4">
-        <Panel title={t.sales.cartTitle} actions={cartCount > 0 && <span className="badge badge-primary">{cartCount}</span>}>
-          {cart.length === 0 ? (
-            <EmptyBox message={t.sales.emptyCart} />
-          ) : (
-            <ul className="list max-h-64 overflow-y-auto rounded-box bg-base-100">
-              {cart.map((line) => {
-                const label = variantLabel(line.product.name, line.variant.name);
-                return (
-                  <li key={line.variant.id} className="list-row items-center gap-2 p-2 text-sm">
-                    <div className="list-col-grow min-w-0">
-                      <span className="block truncate font-medium">{label}</span>
-                      <QtyStepper small label={label} value={line.quantity} onStep={(d) => changeQty(line.variant, line.product, d)}>
-                        <QtyInput
-                          value={line.quantity}
-                          ariaLabel={`${t.forms.quantity} ${label}`}
-                          onQtyChange={(next) =>
-                            next <= 0
-                              ? removeLine(line.variant.id)
-                              : setCart((prev) => prev.map((l) => (l.variant.id === line.variant.id ? { ...l, quantity: next } : l)))
-                          }
-                        />
-                      </QtyStepper>
-                    </div>
-                    <span className="font-bold">{money(Number.parseFloat(line.variant.price) * line.quantity)}</span>
-                    <button type="button" aria-label={`${t.common.delete} ${label}`} className="btn btn-square btn-ghost btn-xs" onClick={() => removeLine(line.variant.id)}>
-                      <X aria-hidden="true" className="size-4" />
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
+      <footer className="flex shrink-0 items-center gap-2 rounded-box bg-base-200 p-2 min-[1100px]:hidden">
+        <button
+          type="button"
+          className="btn btn-ghost h-auto min-w-0 flex-1 justify-between gap-2 px-2 text-start"
+          aria-haspopup="dialog"
+          aria-expanded={cartOpen}
+          onClick={() => setCartOpen(true)}
+        >
+          <span className="flex min-w-0 flex-wrap items-center gap-2">
+            <span className="sr-only">{t.sales.cartTitle}</span>
+            <span>{countText(cartCount)}</span>
+            <span aria-hidden="true">·</span>
+            <span className="sr-only">{t.sales.total}</span>
+            <bdi className="text-lg">{moneyCents(totalCents)}</bdi>
+          </span>
+          <ChevronUp aria-hidden="true" className="size-4 shrink-0" />
+        </button>
+        {payButton}
+      </footer>
 
-          <div className="flex flex-col gap-2 border-t border-dashed border-base-300 pt-3 text-sm">
-            <Row label={t.sales.subtotal}>{money(total)}</Row>
-            <Row label={t.sales.total} className="text-lg">
-              {money(total)}
-            </Row>
-          </div>
+      {cartOpen && (
+        <Modal
+          title={t.sales.cartTitle}
+          className="flex max-h-[min(80dvh,36rem)] flex-col gap-2 overflow-hidden"
+          onClose={() => setCartOpen(false)}
+          actions={
+            <form method="dialog" noValidate>
+              <button type="submit" className="btn btn-sm">{t.common.close}</button>
+            </form>
+          }
+        >
+          {cartContents}
+        </Modal>
+      )}
 
-          {/* Payment — 3 options, Cash pre-selected */}
-          <Field label={t.forms.method}>
-            <Choice<PayMethod>
-              value={method}
-              onChange={(id) => setDraft({ method: id })}
-              className="w-full"
-              itemClass="btn-sm flex-1"
-              options={[
-                { id: 'cash', label: t.status.cash },
-                { id: 'card', label: t.status.card },
-                { id: 'other', label: t.status.other },
-              ]}
-            />
-          </Field>
-
-          <div className="card-actions flex-col">
-            <Button className="btn-primary btn-block btn-lg" loading={saving} disabled={cart.length === 0} onClick={handleSave}>
-              {t.actions.saveSale}
-            </Button>
-            {cart.length > 0 && (
-              <button type="button" className="btn btn-ghost btn-sm btn-block" disabled={saving} onClick={() => clearCart()}>
-                {t.actions.clearCart}
-              </button>
-            )}
-          </div>
-        </Panel>
-
-        {/* Receipt disclosed only after a sale */}
-        {lastSale && (
-          <Panel title={`${t.sales.lastSale} #${lastSale.order_number}`}>
-            <ReceiptPreview
-              sale={lastSale}
-              shopName={settings.shop_name || t.appName}
-              header={settings.receipt_header ?? ''}
-              footer={settings.receipt_footer ?? ''}
-              customerName={receiptCustomer}
-            />
-            <div className="card-actions grid grid-cols-2">
-              <button type="button" className="btn btn-sm" onClick={printAfterPaint}>
-                {t.common.print}
-              </button>
-              <button type="button" className="btn btn-primary btn-sm" onClick={handleNewSale}>
-                {t.actions.newSale}
-              </button>
-            </div>
-          </Panel>
-        )}
-      </aside>
-
-      {/* Checkout dialog — Paid / Partial / Debt with method, amount, customer */}
-      {checkoutOpen && (
+      {draft.checkoutOpen && (
         <Modal
           title={t.checkout.title}
           onClose={() => setDraft({ checkoutOpen: false })}
           className="max-w-md"
           actions={
             <>
-              <button type="button" className="btn btn-sm" disabled={saving} onClick={() => setDraft({ checkoutOpen: false })}>
+              <button type="button" className="btn btn-sm" disabled={busy} onClick={() => setDraft({ checkoutOpen: false })}>
                 {t.common.cancel}
               </button>
-              <Button className="btn-primary btn-sm" loading={saving} onClick={() => void handleConfirmCheckout()}>
-                {t.checkout.confirmSale}
-              </Button>
+              {payChoice !== null && payChoice !== 'card' && (
+                // The form's own submit button: Enter in a field presses it, and a disabled one saves nothing.
+                <Button
+                  type="submit"
+                  form={payFormId}
+                  className="btn-primary btn-sm"
+                  loading={busy}
+                  disabled={!canOpenCheckout || hasUnavailable || !validPayment}
+                >
+                  {t.common.save}
+                </Button>
+              )}
             </>
           }
         >
-          <p className="py-2 text-sm opacity-70">
-            {t.sales.total}: <b>{money(total)}</b>
-          </p>
-          <Field label={t.checkout.status}>
-            <Choice<CheckoutStatus>
-              value={checkoutStatus}
-              onChange={handleCheckoutStatusChange}
-              className="w-full"
-              itemClass="btn-sm flex-1"
-              options={[
-                { id: 'paid', label: t.checkout.paid },
-                { id: 'partial', label: t.checkout.partial },
-                { id: 'debt', label: t.checkout.debt },
-              ]}
+          <form id={payFormId} onSubmit={handlePaySubmit} noValidate>
+            <Row label={t.sales.total} className="py-2 text-sm">{moneyCents(totalCents)}</Row>
+            <fieldset disabled={busy} className="space-y-2">
+              <div className="grid grid-cols-2 gap-2">
+                {choices.map(({ id, label }, index) => (
+                  <Button
+                    key={id}
+                    className={`btn-lg ${payChoice === id && id !== 'card' ? 'btn-active' : ''}`}
+                    aria-pressed={id === 'card' ? undefined : payChoice === id}
+                    aria-keyshortcuts={String(index + 1)}
+                    loading={busy && id === 'card' && payChoice === 'card'}
+                    disabled={id === 'card' && hasUnavailable}
+                    onClick={() => choosePayment(id)}
+                  >
+                    {label}
+                    <kbd aria-hidden="true" className="kbd kbd-sm">{index + 1}</kbd>
+                  </Button>
+                ))}
+              </div>
+              {payChoice === 'cash' && (
+                <Field label={t.checkout.received}>
+                  <input
+                    ref={receivedRef}
+                    type="text"
+                    inputMode="decimal"
+                    className="input input-sm w-full"
+                    aria-label={t.checkout.received}
+                    aria-describedby={paymentMessageId}
+                    value={received}
+                    onChange={(e) => {
+                      setDraft({ received: e.target.value });
+                      forgetRefusal();
+                    }}
+                  />
+                </Field>
+              )}
+              {payChoice === 'part' && (
+                <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-3">
+                  <Field label={t.checkout.amountPaid}>
+                    <input
+                      ref={amountRef}
+                      type="text"
+                      inputMode="decimal"
+                      className="input input-sm w-full"
+                      aria-label={t.checkout.amountPaid}
+                      value={form.amount}
+                      onChange={(e) => {
+                        setDraft({ payAmount: e.target.value });
+                        forgetRefusal();
+                      }}
+                    />
+                  </Field>
+                  <Field label={t.forms.method}>
+                    <Choice
+                      value={form.partMethod}
+                      itemClass="btn-sm min-h-[44px]"
+                      onChange={(method) => {
+                        setDraft({ method });
+                        forgetRefusal();
+                      }}
+                      options={[
+                        { id: 'cash', label: t.status.cash },
+                        { id: 'card', label: t.status.card },
+                      ]}
+                    />
+                  </Field>
+                </div>
+              )}
+              {showCustomer && (
+                <Field label={t.checkout.customerName}>
+                  <input
+                    ref={nameRef}
+                    type="text"
+                    className="input input-sm w-full"
+                    aria-label={t.checkout.customerName}
+                    value={form.name}
+                    onChange={(e) => setCustomerName(e.target.value)}
+                  />
+                  <div className="flex h-[44px] flex-wrap content-start gap-1 overflow-y-auto">
+                    {suggestions.map(({ customer_name, total_outstanding }) => (
+                      <Button key={customer_name} className="btn-sm h-auto max-w-full whitespace-normal" onClick={() => setCustomerName(customer_name)}>
+                        <span className="break-words">
+                          <bdi>{customer_name}</bdi> ({t.checkout.owes.replace('{amount}', formatAmount(total_outstanding, lang))})
+                        </span>
+                      </Button>
+                    ))}
+                  </div>
+                </Field>
+              )}
+            </fieldset>
+            <p
+              id={paymentMessageId}
+              aria-live="polite"
+              className={`h-10 overflow-y-auto pt-1 text-sm ${serverError !== null || shortCents !== null || paymentProblem ? 'text-error' : ''}`}
+            >
+              {paymentMessage}
+            </p>
+            {/* Room is kept while the drawer is closed, so the panel does not move between choices. */}
+            {drawerOpen === false && <div className="min-h-16">{payDrawerNotice === 'open_drawer' && drawerAlert}</div>}
+          </form>
+        </Modal>
+      )}
+
+      {/* Same form as the Register page. Sits after the Pay panel so it opens on top of it. */}
+      {openDrawerDialog && (
+        <Modal title={t.sales.openDrawer} onClose={() => setOpenDrawerDialog(false)} className="max-w-lg">
+          <div className="pt-3">
+            <OpenDrawerForm
+              onChanged={() => {
+                setOpenDrawerDialog(false);
+                setDrawerReadTick((n) => n + 1);
+              }}
+              onCancel={() => setOpenDrawerDialog(false)}
             />
-          </Field>
-          <div className="grid grid-cols-2 gap-3">
-            <Field label={t.checkout.amountPaid}>
-              <input
-                type="number"
-                min="0"
-                max={total}
-                step="0.01"
-                className="input input-sm w-full"
-                value={payAmount}
-                disabled={checkoutStatus === 'debt'}
-                readOnly={checkoutStatus === 'paid'}
-                onChange={(e) => setDraft({ payAmount: e.target.value })}
-              />
-            </Field>
-            <Field label={t.checkout.remaining}>
-              <input
-                readOnly
-                tabIndex={-1}
-                className="input input-sm w-full font-bold"
-                value={money(remainingClamped(total, Number.parseFloat(payAmount) || 0))}
-              />
-            </Field>
           </div>
-          {payingPart && (
-            <Field label={t.checkout.customerName}>
-              <input
-                type="text"
-                className="input input-sm w-full"
-                placeholder={t.checkout.customerPlaceholder}
-                value={customerName}
-                onChange={(e) => setDraft({ customerName: e.target.value })}
-              />
-            </Field>
-          )}
-          <Field label={t.checkout.note}>
-            <textarea
-              className="textarea textarea-sm w-full"
-              rows={2}
-              placeholder={t.checkout.notePlaceholder}
-              value={note}
-              onChange={(e) => setDraft({ note: e.target.value })}
-            />
-          </Field>
         </Modal>
       )}
 
@@ -659,8 +931,8 @@ export default function SalesPage() {
                 </div>
                 <QtyStepper
                   label={variant.name}
-                  value={cartQtyByVariant.get(variant.id) ?? 0}
-                  onStep={(d) => changeQty(variant, variantPicker, d)}
+                  value={qtyByVariant.get(variant.id) ?? 0}
+                  onStep={(d) => step(variantPicker, variant, d)}
                 />
               </li>
             ))}

@@ -62,7 +62,7 @@ pub struct OpenFailure {
     pub schema_version: Option<u32>,
 }
 impl OpenFailure {
-    fn new(reason: RecoveryReason) -> Self {
+    pub(crate) fn new(reason: RecoveryReason) -> Self {
         Self {
             reason,
             schema_version: None,
@@ -500,6 +500,16 @@ pub fn inspect(path: &Path) -> std::result::Result<Identity, OpenFailure> {
 }
 
 pub fn open_existing(paths: &Paths) -> std::result::Result<Database, OpenFailure> {
+    open_existing_impl(paths, true)
+}
+
+#[cfg(windows)]
+pub(crate) fn open_for_reconciliation(paths: &Paths) -> std::result::Result<Database, OpenFailure> {
+    // Recovery may still need the exact on-disk bytes to finish writing its receipts.
+    open_existing_impl(paths, false)
+}
+
+fn open_existing_impl(paths: &Paths, upgrade: bool) -> std::result::Result<Database, OpenFailure> {
     // Reject invalid/newer/mismatched databases before any persistent PRAGMA or upgrade.
     let inspected = inspect(&paths.database)?;
     let mut connection = Connection::open_with_flags(
@@ -510,15 +520,20 @@ pub fn open_existing(paths: &Paths) -> std::result::Result<Database, OpenFailure
     if identity != inspected {
         return Err(corrupt(identity.schema_version));
     }
-    if identity.schema_version < SCHEMA_VERSION {
-        // A verified, synced snapshot must exist before the first upgrade write.
-        verified_upgrade_backup(&connection, paths)?;
+    let upgrade = upgrade && identity.schema_version < SCHEMA_VERSION;
+    if upgrade {
+        // A verified, synced snapshot must exist before the first upgrade write. Failing
+        // to make one is a storage problem: no migration has started.
+        verified_upgrade_backup(&connection, paths).map_err(|_| OpenFailure {
+            reason: RecoveryReason::StorageError,
+            schema_version: Some(identity.schema_version),
+        })?;
     }
     configure(&connection).map_err(|_| OpenFailure {
         reason: RecoveryReason::StorageError,
         schema_version: Some(identity.schema_version),
     })?;
-    if identity.schema_version < SCHEMA_VERSION {
+    if upgrade {
         migrate(&mut connection, &identity)?;
     }
     let identity = validate(&connection)?;
@@ -570,28 +585,67 @@ fn verified_upgrade_backup(source: &Connection, paths: &Paths) -> Result<()> {
     let directory = paths.backups.join("pre-upgrade");
     fs::create_dir_all(&directory)?;
     let path = directory.join(format!("pre-upgrade-{}.sqlite3", Uuid::new_v4()));
-    let file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&path)?;
+    // Built under temporary names, so a final name only ever holds a verified copy.
+    let pending = path.with_extension("sqlite3.pending");
+    let hash = path.with_extension("sha256");
+    let pending_hash = path.with_extension("sha256.pending");
+    let published =
+        write_upgrade_backup(&source_snapshot, &source_identity, &pending, &pending_hash).and_then(
+            |()| {
+                move_absent(&pending_hash, &hash)?;
+                // The copy itself goes last: once it has its name, the backup is complete.
+                move_absent(&pending, &path).inspect_err(|_| {
+                    let _ = fs::remove_file(&hash);
+                })
+            },
+        );
+    if published.is_err() {
+        let _ = fs::remove_file(&pending_hash);
+        for suffix in SIDECAR_SUFFIXES {
+            let _ = fs::remove_file(sidecar_path(&pending, suffix));
+        }
+        let _ = fs::remove_file(&pending);
+    }
+    published?;
+    source_snapshot.commit()?;
+    Ok(())
+}
+
+// A move that never replaces an existing file.
+#[cfg(windows)]
+use crate::maintenance::move_absent;
+#[cfg(not(windows))]
+fn move_absent(source: &Path, destination: &Path) -> Result<()> {
+    fs::hard_link(source, destination)?;
+    fs::remove_file(source)?;
+    Ok(())
+}
+
+fn write_upgrade_backup(
+    source_snapshot: &Connection,
+    source_identity: &Identity,
+    path: &Path,
+    hash_path: &Path,
+) -> Result<()> {
+    let file = OpenOptions::new().write(true).create_new(true).open(path)?;
     file.sync_all()?;
     drop(file);
-    let mut destination = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-    rusqlite::backup::Backup::new(&source_snapshot, &mut destination)?.run_to_completion(
+    let mut destination = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    rusqlite::backup::Backup::new(source_snapshot, &mut destination)?.run_to_completion(
         128,
         Duration::from_millis(10),
         None,
     )?;
     if validate(&destination)
         .map_err(|_| ApiError::new("invalid_backup", "Upgrade backup validation failed."))?
-        != source_identity
+        != *source_identity
     {
         return Err(ApiError::new(
             "invalid_backup",
             "Upgrade backup identity differs.",
         ));
     }
-    verify_backup_contents(&source_snapshot, &destination)?;
+    verify_backup_contents(source_snapshot, &destination)?;
     configure(&destination)?;
     let transaction = destination.transaction_with_behavior(TransactionBehavior::Immediate)?;
     transaction.execute("INSERT INTO app_meta(key,value) VALUES('backup_created_at_utc',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",[UtcMicros::now().wire()?])?;
@@ -599,10 +653,10 @@ fn verified_upgrade_backup(source: &Connection, paths: &Paths) -> Result<()> {
         .map_err(|_| ApiError::new("invalid_backup", "Upgrade backup validation failed."))?;
     transaction.commit()?;
     destination.close().map_err(|(_, e)| ApiError::from(e))?;
-    sync_file(&path)?;
-    if inspect(&path)
+    sync_file(path)?;
+    if inspect(path)
         .map_err(|_| ApiError::new("invalid_backup", "Upgrade backup validation failed."))?
-        != source_identity
+        != *source_identity
     {
         return Err(ApiError::new(
             "invalid_backup",
@@ -613,18 +667,17 @@ fn verified_upgrade_backup(source: &Connection, paths: &Paths) -> Result<()> {
     let mut evidence = OpenOptions::new()
         .write(true)
         .create_new(true)
-        .open(path.with_extension("sha256"))?;
-    evidence.write_all(file_sha256(&path)?.as_bytes())?;
+        .open(hash_path)?;
+    evidence.write_all(file_sha256(path)?.as_bytes())?;
     evidence.sync_all()?;
     drop(evidence);
-    let expected_hash = fs::read_to_string(path.with_extension("sha256"))?;
-    if file_sha256(&path)? != expected_hash {
+    let expected_hash = fs::read_to_string(hash_path)?;
+    if file_sha256(path)? != expected_hash {
         return Err(ApiError::new(
             "invalid_backup",
             "Upgrade backup hash differs.",
         ));
     }
-    source_snapshot.commit()?;
     Ok(())
 }
 

@@ -7,11 +7,6 @@ frontend/dist/
 frontend/src-tauri/target/
 frontend/src-tauri/gen/
 
-# Python virtual env (only used by the old tools/ scripts)
-.venv/
-__pycache__/
-*.pyc
-
 # Shop data: databases and backups must never go into git
 *.sqlite
 *.sqlite3
@@ -40,4 +35,3 @@ Desktop.ini
 .DS_Store
 .agents
 docs
-tools

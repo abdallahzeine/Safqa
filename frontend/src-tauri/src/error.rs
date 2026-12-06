@@ -32,13 +32,6 @@ impl ApiError {
     pub fn internal() -> Self {
         Self::new("internal", "The operation could not be completed.")
     }
-
-    pub fn not_implemented() -> Self {
-        Self::new(
-            "not_implemented",
-            "This command is not implemented in this build.",
-        )
-    }
 }
 
 impl fmt::Display for ApiError {

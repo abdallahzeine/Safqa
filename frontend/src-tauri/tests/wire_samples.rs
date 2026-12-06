@@ -1,0 +1,80 @@
+//! Real replies, exactly as the window receives them, kept in a golden file that the client
+//! checks with its own schemas (frontend/src/api/rustContract.test.ts).
+//!
+//! When a reply changes on purpose, run once with `SAFQA_UPDATE_WIRE=1` to rewrite the file,
+//! then run the frontend tests.
+
+mod common;
+
+use common::{Shop, sale_input};
+use serde_json::{Value, json};
+use std::{fs, path::PathBuf};
+
+const NOW: &str = "2026-11-29T09:30:00.123456Z";
+const SALE_REFERENCE: &str = "5f0c2a8e-1b7d-4c3e-9a6f-2d8b7e4c1a90";
+const SHORT_REFERENCE: &str = "a3e1f9c4-6d2b-4e8a-b7c5-0f1d3e5a7b92";
+// Every shop gets a new random dataset id; the sample keeps a fixed one of the same form.
+const DATASET_EPOCH: &str = "0b6f1d2e-3c4a-4b5d-8e9f-a1b2c3d4e5f6";
+
+fn golden_path() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/wire-samples.json")
+}
+
+fn samples() -> Value {
+    let mut shop = Shop::new();
+    shop.freeze_clock(NOW);
+
+    let mut app_status = shop.call("app_status", json!({})).unwrap();
+    assert_eq!(app_status["state"], "ready");
+    assert!(app_status["dataset_epoch"].is_string());
+    app_status["dataset_epoch"] = json!(DATASET_EPOCH);
+
+    let tea = shop.product("Tea", &[("Standard", "2.35")])[0];
+    shop.open_drawer("100.00");
+    let mut sale = sale_input(SALE_REFERENCE, &[(tea, 3, "2.35")], "7.05", "cash", None);
+    sale["cash_received"] = json!("10.00");
+    let sale_create = shop.call("sale_create", sale.clone()).unwrap();
+    let register_current = shop.call("register_current", json!({})).unwrap();
+    let payments_history = shop.call("payments_history", json!({})).unwrap();
+    let operation_lookup = shop.lookup("sale_create", &sale).unwrap();
+
+    let mut short = sale_input(SHORT_REFERENCE, &[(tea, 1, "2.35")], "2.35", "cash", None);
+    short["cash_received"] = json!("1.00");
+    let cash_short = shop.run("sale_create", short).unwrap_err();
+    let cash_short = serde_json::to_value(cash_short).unwrap();
+    assert_eq!(cash_short["code"], "cash_short");
+
+    json!({
+        "outputs": {
+            "app_status": app_status,
+            "sale_create": sale_create,
+            "register_current": register_current,
+            "payments_history": payments_history,
+            "operation_lookup": operation_lookup,
+        },
+        "errors": [cash_short],
+    })
+}
+
+#[test]
+fn real_replies_match_the_golden_file_the_client_checks() {
+    let actual = samples();
+    let path = golden_path();
+    if std::env::var_os("SAFQA_UPDATE_WIRE").is_some_and(|value| value == "1") {
+        let mut text = serde_json::to_string_pretty(&actual).unwrap();
+        text.push('\n');
+        fs::write(&path, text).unwrap();
+        return;
+    }
+    let golden: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap_or_else(|_| {
+        panic!(
+            "{} is missing; run with SAFQA_UPDATE_WIRE=1",
+            path.display()
+        )
+    }))
+    .unwrap();
+    assert_eq!(
+        actual, golden,
+        "a reply changed; if on purpose, run with SAFQA_UPDATE_WIRE=1 and then the frontend tests"
+    );
+}

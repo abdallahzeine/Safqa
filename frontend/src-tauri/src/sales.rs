@@ -4,6 +4,7 @@
 use rusqlite::{Row, Statement, Transaction, TransactionBehavior, params};
 
 use crate::{
+    checkout::check_tender,
     dto::{
         Id, MAX_SAFE_ID, Method, OperationResult, Sale, SaleFilter, SaleItem, SalePayment,
         SaleStatus,
@@ -18,7 +19,7 @@ use crate::{
 
 pub(crate) const SALE_HEADERS: &str = "SELECT s.id, s.order_number, s.occurred_at, s.total_cents,
     s.status, s.method, s.amount_paid_cents, s.remaining_cents, s.created_by, u.username,
-    s.is_cancelled, s.client_reference, s.notes, receipt.response_json
+    s.is_cancelled, s.client_reference, s.notes, receipt.response_json, s.cash_received_cents
     FROM sales s LEFT JOIN users u ON u.id=s.created_by
     LEFT JOIN operation_receipts receipt ON receipt.client_reference=s.client_reference
         AND receipt.command='sale_create'";
@@ -67,7 +68,9 @@ pub fn sales_list(
                AND (?3 IS NULL OR s.status=?3) AND (?4 IS NULL OR s.method=?4)
                AND (?5 IS NULL OR s.is_cancelled=?5)
                AND (?6 IS NULL OR instr(CAST(s.order_number AS TEXT), lower(?6)) > 0
-                               OR instr(lower(u.username), lower(?6)) > 0)
+                               OR instr(lower(u.username), lower(?6)) > 0
+                               OR EXISTS(SELECT 1 FROM debts d WHERE d.sale_id=s.id
+                                         AND instr(lower(d.customer_name), lower(?6)) > 0))
              ORDER BY {order}, s.id ASC"
         ))?;
         let mut rows = statement.query(params![
@@ -136,6 +139,11 @@ impl<'db> SaleProjector<'db> {
             1 => true,
             _ => return Err(storage_error()),
         };
+        let cash_received = header
+            .get::<_, Option<i64>>(14)?
+            .map(Money::from_cents)
+            .transpose()
+            .map_err(|_| storage_error())?;
         let mut sale = Sale {
             id,
             order_number: order_number as u64,
@@ -144,6 +152,8 @@ impl<'db> SaleProjector<'db> {
             status,
             method: method(header, 5)?,
             amount_paid: money(header, 6)?,
+            cash_received,
+            change: None,
             remaining: money(header, 7)?,
             created_by: optional_id(header, 8)?,
             created_by_username: header.get(9)?,
@@ -176,11 +186,17 @@ impl<'db> SaleProjector<'db> {
         }
 
         let mut payments = self.payments.query([id.value()])?;
+        let mut checkout_paid = Money::ZERO;
         while let Some(row) = payments.next()? {
             let payment_id = stored_id(row, 0)?;
             let method = method(row, 3)?;
             let mirror = optional_id(row, 6)?;
             let attached: bool = row.get(7)?;
+            let amount = money(row, 2)?.positive().map_err(|_| storage_error())?;
+            // Debt collections increase the sale's amount_paid, but checkout change is fixed.
+            if cash_received.is_some() && mirror.is_none() {
+                checkout_paid = amount;
+            }
             let cash_attached = if method != Method::Cash {
                 None
             } else if attached {
@@ -193,13 +209,19 @@ impl<'db> SaleProjector<'db> {
             sale.payments.push(SalePayment {
                 id: payment_id,
                 sale: stored_id(row, 1)?,
-                amount: money(row, 2)?.positive().map_err(|_| storage_error())?,
+                amount,
                 method,
                 occurred_at: instant(row, 4)?,
                 recorded_by: optional_id(row, 5)?,
                 cash_attached,
             });
         }
+        // With nothing paid at checkout no cash changed hands, even if an old row has a tender.
+        sale.change = if checkout_paid == Money::ZERO {
+            None
+        } else {
+            check_tender(sale.method, checkout_paid, cash_received).map_err(|_| storage_error())?
+        };
         Ok(sale)
     }
 }

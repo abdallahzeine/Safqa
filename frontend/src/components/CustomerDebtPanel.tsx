@@ -1,0 +1,152 @@
+import { useSyncExternalStore, type ReactNode } from 'react';
+import { variantLabel } from '../api/client';
+import type { CustomerLedger, LedgerEntry, Sale } from '../api/contracts';
+import { useLanguage } from '../i18n/useLanguage';
+import { formatDateTime, localOffsetMinutes } from '../utils/dates';
+import { formatMoney } from '../utils/format';
+import { wireToCents } from '../utils/money';
+import type { DebtEditAction } from './DebtEditor';
+import { useEmptyText } from './useEmptyText';
+import { Async, Badge, Button, EmptyBox, Modal, Panel, Row } from './ui';
+
+const widePanel = '(min-width: 1100px)';
+const isWide = () => window.matchMedia(widePanel).matches;
+
+function onWidthChange(listener: () => void) {
+  const media = window.matchMedia(widePanel);
+  media.addEventListener('change', listener);
+  return () => media.removeEventListener('change', listener);
+}
+
+type CustomerDebtPanelProps = {
+  customer: string;
+  history: CustomerLedger | undefined;
+  saleItems: ReadonlyMap<number, Sale['items']> | undefined;
+  loading: boolean;
+  error: string | null;
+  busy: boolean;
+  canWrite: boolean;
+  onClose: () => void;
+  onReload: () => void;
+  onReceive: () => void;
+  onStatement: () => void;
+  statement: ReactNode;
+  onEdit?: (action: DebtEditAction) => void;
+  editing: boolean;
+  notices: ReactNode;
+  payment: ReactNode;
+};
+
+export default function CustomerDebtPanel({
+  customer, history, saleItems, loading, error, busy, canWrite, onClose, onReload, onReceive, onStatement, statement, onEdit, editing, notices, payment,
+}: CustomerDebtPanelProps) {
+  const { t, lang, currency } = useLanguage();
+  const offsetMinutes = localOffsetMinutes();
+  const emptyMessage = useEmptyText();
+  const wide = useSyncExternalStore(onWidthChange, isWide);
+  if (!wide && editing) return null;
+  const title = <bdi className="min-w-0 break-words">{customer}</bdi>;
+  const close = <Button className="btn-ghost btn-sm" disabled={busy} onClick={onClose}>{t.common.close}</Button>;
+  const money = (wire: string) => formatMoney(wire, lang, currency);
+  const content = (
+    <div className="flex min-w-0 flex-col gap-4">
+      {!wide && notices}
+      <Async loading={loading && !history} error={error} onRetry={onReload} rows={3}>
+        {history && (
+          <>
+            <Row label={t.tables.balance}>
+              <bdi className="text-xl font-bold tabular-nums">{money(history.total_remaining)}</bdi>
+            </Row>
+            <div className="flex flex-wrap gap-2">
+              <Button className="btn-primary btn-sm" disabled={!canWrite || wireToCents(history.total_remaining) <= 0 || !!payment} onClick={onReceive}>
+                {t.debts.recordPayment}
+              </Button>
+              <Button className="btn-outline btn-sm" aria-expanded={!!statement} disabled={busy || history.entries.length === 0} onClick={onStatement}>
+                {t.debts.statement}
+              </Button>
+              {onEdit && (
+                <Button className="btn-sm" disabled={!canWrite} onClick={() => onEdit({ kind: 'add', customer })}>
+                  {t.debts.addDebt}
+                </Button>
+              )}
+            </div>
+            {statement}
+            {payment}
+            <section className="flex flex-col gap-1">
+              <h4 className="font-semibold">{t.debts.creditHistory}</h4>
+              {history.debt_count === 0 ? <EmptyBox message={emptyMessage('customerDebts', false)} /> : (
+                <ul className="list rounded-box bg-base-100">
+                  {history.entries.filter((entry) => entry.kind === 'debt').map((entry) => (
+                    <li key={entry.id} className="border-b border-base-300 p-3 last:border-b-0">
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="font-medium">
+                            {entry.order_number === null ? t.debts.manualDebt : (
+                              <>{t.debts.saleLink} <bdi className="font-mono">#{entry.order_number}</bdi></>
+                            )}
+                          </p>
+                          <p className="text-xs opacity-70"><bdi dir="ltr">{formatDateTime(entry.occurred_at, offsetMinutes)}</bdi></p>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Badge code={entry.status}>{debtStatusLabel(entry.status, t.status)}</Badge>
+                          <bdi className="font-semibold tabular-nums">{money(entry.amount)}</bdi>
+                        </div>
+                      </div>
+                      {entry.sale_id !== null && saleItems?.get(entry.sale_id)?.map((item) => (
+                        <p key={item.id} className="mt-1 break-words text-sm">
+                          <bdi>{variantLabel(item.product_name, item.variant_name)}</bdi> × <bdi>{item.quantity}</bdi>
+                        </p>
+                      ))}
+                      {entry.notes.trim() && <p className="mt-2 break-words text-sm">{entry.notes}</p>}
+                      {onEdit && (
+                        <div className="mt-2 flex flex-wrap gap-2">
+                          <Button className="btn-outline btn-xs" disabled={!canWrite} onClick={() => onEdit({ kind: 'edit', customer, entry })}>
+                            {t.common.edit}
+                          </Button>
+                          <Button className="btn-ghost btn-xs text-error" disabled={!canWrite} onClick={() => onEdit({ kind: 'delete', customer, entry })}>
+                            {t.common.delete}
+                          </Button>
+                        </div>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+            <section className="flex flex-col gap-1">
+              <h4 className="font-semibold">{t.debts.paymentHistory}</h4>
+              {history.payment_count === 0 ? <EmptyBox message={emptyMessage('customerPayments', false)} /> : (
+                <ul className="list rounded-box bg-base-100">
+                  {history.entries.filter((entry) => entry.kind === 'payment').map((entry) => (
+                    <li key={entry.id} className="list-row items-center py-2 text-sm">
+                      <Badge code={entry.method} className="badge-xs">{t.status[entry.method]}</Badge>
+                      <bdi dir="ltr" className="text-xs opacity-70">{formatDateTime(entry.occurred_at, offsetMinutes)}</bdi>
+                      <bdi className="font-bold tabular-nums">{money(entry.amount)}</bdi>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+          </>
+        )}
+      </Async>
+    </div>
+  );
+
+  return wide ? (
+    <Panel title={title} actions={close} className="min-w-0">
+      {content}
+    </Panel>
+  ) : (
+    <Modal title={<>{title}{close}</>} onClose={onClose} className="max-w-xl">
+      <div className="mt-4">{content}</div>
+    </Modal>
+  );
+}
+
+function debtStatusLabel(
+  status: Extract<LedgerEntry, { kind: 'debt' }>['status'],
+  labels: { open: string; settled: string; cancelled: string },
+) {
+  return labels[status === 'paid' ? 'settled' : status];
+}

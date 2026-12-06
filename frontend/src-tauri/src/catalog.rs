@@ -129,11 +129,28 @@ fn trimmed_name<'a>(value: &'a str, field: &str, max: usize, blank: bool) -> Res
     Ok(value)
 }
 
+fn name_key(name: &str) -> String {
+    name.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
 /// Replace the full catalog form atomically, preserving every historical variant link.
 pub fn product_save(store: &Store, session_id: &str, input: &ProductSave) -> Result<Product> {
+    const MAX_NAME_LENGTH: usize = 80;
+
     let (transaction, _) =
         store.authorized_transaction(session_id, TransactionBehavior::Immediate, Gate::Admin)?;
-    let name = trimmed_name(&input.name, "name", 255, false)?;
+    let name = input.name.trim();
+    if name.is_empty() {
+        return Err(ApiError::validation("name", "Invalid name length."));
+    }
+    if name.chars().count() > MAX_NAME_LENGTH {
+        let mut error = ApiError::new("name_too_long", "Product name is too long.");
+        error.details = Some(serde_json::json!({ "max": MAX_NAME_LENGTH }));
+        return Err(error);
+    }
     let category = trimmed_name(&input.category, "category", 100, true)?;
     let first = input
         .variants
@@ -162,16 +179,19 @@ pub fn product_save(store: &Store, session_id: &str, input: &ProductSave) -> Res
             }
         }
     }
+    let key = name_key(name);
+    let mut name_changed = true;
     let mut existing = BTreeMap::new();
     if let Some(id) = input.id {
-        let exists: bool = transaction.query_row(
-            "SELECT EXISTS(SELECT 1 FROM products WHERE id=?1)",
-            [id.value()],
-            |row| row.get(0),
-        )?;
-        if !exists {
-            return Err(ApiError::new("not_found", "Product was not found."));
-        }
+        let previous_name: String = transaction
+            .query_row(
+                "SELECT name FROM products WHERE id=?1",
+                [id.value()],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| ApiError::new("not_found", "Product was not found."))?;
+        name_changed = name_key(&previous_name) != key;
         let mut statement = transaction.prepare(
             "SELECT v.id,EXISTS(SELECT 1 FROM sale_items i WHERE i.variant_id=v.id) \
              FROM product_variants v WHERE v.product_id=?1 ORDER BY v.id",
@@ -197,6 +217,22 @@ pub fn product_save(store: &Store, session_id: &str, input: &ProductSave) -> Res
         let mut error = ApiError::new("protected_history", "Retain variants used in sale history.");
         error.details = Some(serde_json::json!({ "variant_ids": protected }));
         return Err(error);
+    }
+
+    // Imports can contain duplicates. A save that keeps the same key is still allowed.
+    if name_changed {
+        let mut statement = transaction
+            .prepare("SELECT name FROM products WHERE (?1 IS NULL OR id != ?1) ORDER BY id")?;
+        let mut rows = statement.query([input.id.map(Id::value)])?;
+        while let Some(row) = rows.next()? {
+            let stored_name: String = row.get(0)?;
+            if name_key(&stored_name) == key {
+                let mut error =
+                    ApiError::new("duplicate_name", "A product with this name already exists.");
+                error.details = Some(serde_json::json!({ "name": stored_name }));
+                return Err(error);
+            }
+        }
     }
 
     let now = UtcMicros::now();
@@ -370,12 +406,12 @@ pub fn variant_delete(
     let (transaction, actor_id) =
         store.authorized_transaction(session_id, TransactionBehavior::Immediate, Gate::Admin)?;
     let id = input.id.value();
-    let (name, is_active, has_history): (String, bool, bool) = transaction
+    let (name, is_active, has_history, product_id): (String, bool, bool, i64) = transaction
         .query_row(
-            "SELECT name,is_active,EXISTS(SELECT 1 FROM sale_items WHERE variant_id=?1) \
+            "SELECT name,is_active,EXISTS(SELECT 1 FROM sale_items WHERE variant_id=?1),product_id \
              FROM product_variants WHERE id=?1",
             [id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )
         .optional()?
         .ok_or_else(|| ApiError::new("not_found", "Variant was not found."))?;
@@ -417,8 +453,65 @@ pub fn variant_delete(
             ],
         )?;
     }
+    // The size is gone or hidden, so the product may need a new price or switching off.
+    refresh_product(
+        &transaction,
+        product_id,
+        actor_id,
+        UtcMicros::now().value(),
+    )?;
     transaction.commit()?;
     Ok(result)
+}
+
+/// Keep a product in step with its sizes after one was deleted or hidden.
+/// The product's price is the price of its first active size (same rule as `product_save`).
+/// With no active size left, the product is switched off so the sales screen does not
+/// offer it. Its old price stays: the table does not allow a price of zero, and a
+/// switched-off product is not sold anyway.
+/// Writes one activity-log row only when the product really changed.
+fn refresh_product(
+    transaction: &Transaction<'_>,
+    product_id: i64,
+    actor_id: Id,
+    now: i64,
+) -> Result<()> {
+    let (old_price, old_active): (i64, bool) = transaction.query_row(
+        "SELECT price_cents,is_active FROM products WHERE id=?1",
+        [product_id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    // The first active size, in the order the owner sees the sizes.
+    let first_active_price: Option<i64> = transaction
+        .query_row(
+            "SELECT price_cents FROM product_variants WHERE product_id=?1 AND is_active=1 \
+             ORDER BY sort_order ASC,id ASC LIMIT 1",
+            [product_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let (new_price, new_active) = match first_active_price {
+        Some(price) => (price, old_active),
+        None => (old_price, false),
+    };
+    if new_price == old_price && new_active == old_active {
+        return Ok(());
+    }
+    transaction.execute(
+        "UPDATE products SET price_cents=?1,is_active=?2,updated_at=?3 WHERE id=?4",
+        params![new_price, new_active, now, product_id],
+    )?;
+    let details = serde_json::json!({
+        "reason": "variant_removed",
+        "price": Money::from_cents(new_price)?,
+        "is_active": new_active,
+    });
+    transaction.execute(
+        "INSERT INTO audit_log(user_id,action,entity_type,entity_id,occurred_at,details_json) \
+         VALUES(?1,'update','product',?2,?3,?4)",
+        params![actor_id.value(), product_id, now, details.to_string()],
+    )?;
+    Ok(())
 }
 
 fn project_product(transaction: &Transaction<'_>, id: Id) -> Result<Product> {

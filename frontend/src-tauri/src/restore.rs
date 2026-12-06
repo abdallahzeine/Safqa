@@ -2,13 +2,16 @@
 //! Caller owns eligibility, Store/single-instance exclusion and directory ACLs.
 
 #[cfg(windows)]
+pub(crate) use windows::daily_copy_sources;
+#[cfg(windows)]
 pub use windows::{PreparedRestore, build_staging};
 
 #[cfg(windows)]
 mod windows {
     use crate::{
+        daily_backup::daily_filename,
         db::{self, Identity, Paths},
-        dto::RecoveryReason,
+        dto::{DailyCopy, RecoveryReason},
         error::{ApiError, Result},
         migrations::SCHEMA_VERSION,
         time::UtcMicros,
@@ -63,7 +66,7 @@ mod windows {
     }
     fn validation_error(failure: db::OpenFailure) -> ApiError {
         if matches!(failure.reason, RecoveryReason::NewerSchema)
-            || failure.schema_version.is_some_and(|v| v != SCHEMA_VERSION)
+            || failure.schema_version.is_some_and(|v| !(1..=SCHEMA_VERSION).contains(&v))
         {
             unsupported()
         } else {
@@ -264,13 +267,8 @@ mod windows {
         file.seek(SeekFrom::Start(0))?;
         Ok(())
     }
-    fn inspect_current(connection: &Connection) -> Result<(Identity, Option<UtcMicros>)> {
+    fn inspect_backup(connection: &Connection) -> Result<(Identity, Option<UtcMicros>)> {
         let identity = db::validate(connection).map_err(validation_error)?;
-        // There is no older supported inventory today. Never synthesize a v0
-        // upgrade or silently acquire future migration behavior in this builder.
-        if identity.schema_version != SCHEMA_VERSION {
-            return Err(unsupported());
-        }
         let timestamp: Option<String> = connection
             .query_row(
                 "SELECT value FROM app_meta WHERE key='backup_created_at_utc'",
@@ -286,6 +284,104 @@ mod windows {
                 .transpose()
                 .map_err(|_| invalid())?,
         ))
+    }
+
+    pub(crate) struct DailyCopySource {
+        pub copy: DailyCopy,
+        pub path: PathBuf,
+    }
+
+    pub(crate) fn daily_copy_sources(
+        paths: &Paths,
+        name: Option<&str>,
+    ) -> Result<Vec<DailyCopySource>> {
+        if name.is_some_and(|name| !daily_filename(name)) {
+            return Err(ApiError::validation(
+                "daily_copy",
+                "Choose a daily copy name.",
+            ));
+        }
+        if !exists(&paths.root)? {
+            return Ok(Vec::new());
+        }
+        let mut pins = Vec::new();
+        pin_ancestry(&paths.root, &mut pins)?;
+        let backups = paths.root.join("backups");
+        let daily = backups.join("daily");
+        for directory in [&backups, &daily] {
+            if !exists(directory)? {
+                return Ok(Vec::new());
+            }
+            pin_directory(directory, &mut pins)?;
+        }
+
+        let mut copies = Vec::new();
+        for database in uuid_directories(fs::read_dir(daily)?) {
+            let mut database_pins = Vec::new();
+            if pin_directory(&database, &mut database_pins).is_err() {
+                continue;
+            }
+            let Ok(epochs) = fs::read_dir(database) else {
+                continue;
+            };
+            for epoch in uuid_directories(epochs) {
+                if let Ok(found) = daily_copies_in_epoch(&epoch, name) {
+                    copies.extend(found);
+                }
+            }
+        }
+        copies.sort_unstable_by(|a, b| {
+            b.copy
+                .created_at
+                .cmp(&a.copy.created_at)
+                .then_with(|| a.path.cmp(&b.path))
+        });
+        Ok(copies)
+    }
+
+    fn uuid_directories(entries: fs::ReadDir) -> impl Iterator<Item = PathBuf> {
+        entries.flatten().filter_map(|entry| {
+            Uuid::parse_str(entry.file_name().to_str()?).ok()?;
+            Some(entry.path())
+        })
+    }
+
+    fn daily_copies_in_epoch(epoch: &Path, name: Option<&str>) -> Result<Vec<DailyCopySource>> {
+        let mut pins = Vec::new();
+        pin_directory(epoch, &mut pins)?;
+        Ok(fs::read_dir(epoch)?
+            .flatten()
+            .filter_map(|entry| {
+                let filename = entry.file_name();
+                let filename = filename.to_str()?;
+                if name.is_some_and(|name| filename != name) || !daily_filename(filename) {
+                    return None;
+                }
+                let path = entry.path();
+                let created_at = daily_copy_date(&path).ok()?;
+                let copy = DailyCopy {
+                    name: filename.to_owned(),
+                    created_at,
+                };
+                Some(DailyCopySource { copy, path })
+            })
+            .collect())
+    }
+
+    fn daily_copy_date(path: &Path) -> Result<UtcMicros> {
+        let mut frozen = regular(path)?;
+        no_sidecars(path)?;
+        closed_header(&mut frozen)?;
+        let connection = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        let inspected = inspect_backup(&connection);
+        let closed = connection.close().map_err(|(_, error)| ApiError::from(error));
+        let (_, created_at) = inspected?;
+        closed?;
+        no_sidecars(path)?;
+        created_at.ok_or_else(invalid)
     }
 
     /// Prepare a new closed staging image from a Rust-held native selection.
@@ -317,7 +413,7 @@ mod windows {
         )?;
         // No source PRAGMA writes, configuration, checkpoint or SQLite recovery.
         let prepared = (|| {
-            let (identity, backup_created_at) = inspect_current(&source)?;
+            let (identity, backup_created_at) = inspect_backup(&source)?;
             no_sidecars(selected_backup)?;
             match fs::create_dir(&owned.staging) {
                 Ok(()) => pin_directory(&owned.staging, &mut pins)?,
@@ -353,7 +449,7 @@ mod windows {
             )?;
             let checked = (|| {
                 db::configure(&copy)?;
-                if inspect_current(&copy)? != (identity.clone(), backup_created_at) {
+                if inspect_backup(&copy)? != (identity.clone(), backup_created_at) {
                     return Err(invalid());
                 }
                 db::verify_backup_contents(&source, &copy).map_err(|_| invalid())
@@ -373,7 +469,7 @@ mod windows {
                 &path,
                 OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
             )?;
-            let inspected = inspect_current(&reopened);
+            let inspected = inspect_backup(&reopened);
             let closed = reopened.close().map_err(|(_, e)| ApiError::from(e));
             let inspected = inspected?;
             closed?;
@@ -390,7 +486,7 @@ mod windows {
                 || after.modified()? != original_metadata.modified()?
                 || db::file_sha256(selected_backup)? != original_hash
                 || sha256 != original_hash
-                || inspect_current(&source)? != (identity.clone(), backup_created_at)
+                || inspect_backup(&source)? != (identity.clone(), backup_created_at)
             {
                 return Err(invalid());
             }

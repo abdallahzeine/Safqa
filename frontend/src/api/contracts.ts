@@ -118,6 +118,7 @@ const auditEntry = z.strictObject({
   action: text,
   entity_type: text,
   entity_id: count.nullable(),
+  entity_label: nullableText,
   occurred_at: utcMicrosSchema,
   details: auditDetails,
 })
@@ -151,6 +152,8 @@ const sale = z.strictObject({
   status: saleStatus,
   method,
   amount_paid: storedMoney,
+  cash_received: storedMoney.nullish(),
+  change: storedMoney.nullish(),
   remaining: storedMoney,
   created_by: nullableId,
   created_by_username: nullableText,
@@ -216,6 +219,7 @@ const paymentHistoryRow = z.strictObject({
   occurred_at: utcMicrosSchema,
   customer_name: text,
   recorded_by: nullableId,
+  cancelled: flag,
 })
 
 function paymentHistoryId(kind: 'sale' | 'debt') {
@@ -250,7 +254,9 @@ const registerSession = z.strictObject({
   expected_total: signedMoneySchema.nullable(),
   difference: signedMoneySchema.nullable(),
   opened_by: nullableId,
+  opened_by_username: nullableText,
   closed_by: nullableId,
+  closed_by_username: nullableText,
   opening_note: text,
   closing_note: text,
 })
@@ -312,7 +318,12 @@ const salesReport = z.strictObject({
     quantity_sold: count,
     revenue: wireMoneySchema,
   }).array(),
-  by_method: z.partialRecord(method, wireMoneySchema),
+  split: z.strictObject({
+    cash: wireMoneySchema,
+    card: wireMoneySchema,
+    other: wireMoneySchema,
+    pay_later: wireMoneySchema,
+  }),
   by_status: z.partialRecord(saleStatus, wireMoneySchema),
   collections: z.strictObject({
     debt_payments: wireMoneySchema,
@@ -322,12 +333,31 @@ const salesReport = z.strictObject({
   manual_debts: countAndTotal,
 })
 
+// A document is a list of lines that Rust builds; the screen and the printer draw the same list.
+const docLine = z.discriminatedUnion('type', [
+  z.strictObject({
+    type: z.literal('text'),
+    text,
+    align: z.enum(['start', 'center', 'end']),
+    size: z.enum(['normal', 'large']),
+    bold: flag,
+  }),
+  z.strictObject({ type: z.literal('row'), label: text, value: text, bold: flag }),
+  z.strictObject({ type: z.literal('rule') }),
+  z.strictObject({ type: z.literal('gap') }),
+])
+const doc = z.strictObject({ lines: docLine.array() })
+const printerInfo = z.strictObject({ name: text, is_default: flag })
+const printed = z.strictObject({ printed: z.literal(true) })
+
 const candidate = z.strictObject({
   candidate_id: candidateId,
   kind: z.enum(['legacy_import', 'backup_restore']),
   source_filename: text,
   schema_version: uint32,
   backup_created_at: utcMicrosSchema.nullable(),
+  // A backup always has the shop's name; an old-database import has none (null).
+  shop_name: text.nullable(),
   counts: z.record(text, count),
   anomalies: z.strictObject({ code: text, entity: text, id: nullableId }).array(),
   report_path: text,
@@ -339,6 +369,10 @@ const backupResult = z.strictObject({
   schema_version: uint32,
   created_at: utcMicrosSchema,
 }).nullable()
+const dailyCopies = z.strictObject({
+  name: text,
+  created_at: utcMicrosSchema,
+}).array().max(14)
 
 function committedOperation<const Name extends string, Shape extends z.ZodRawShape>(
   command: Name,
@@ -353,6 +387,7 @@ function committedOperation<const Name extends string, Shape extends z.ZodRawSha
 
 export const operationLookupSchema = z.discriminatedUnion('state', [
   z.strictObject({ state: z.literal('absent') }),
+  z.strictObject({ state: z.literal('mismatch') }),
   z.discriminatedUnion('command', [
     committedOperation('sale_create', saleCreated),
     committedOperation('debt_create', debtCreated),
@@ -373,6 +408,22 @@ export const apiErrorSchema = z.discriminatedUnion('code', [
     details: z.strictObject({ variants: variant.array().min(1) }),
   }),
   errorFields.extend({
+    code: z.literal('cash_short'),
+    details: z.strictObject({ short_by: storedMoney }),
+  }),
+  errorFields.extend({
+    code: z.literal('duplicate_name'),
+    details: z.strictObject({ name: text }),
+  }),
+  errorFields.extend({
+    code: z.literal('name_too_long'),
+    details: z.strictObject({ max: z.literal(80) }),
+  }),
+  errorFields.extend({
+    code: z.literal('validation'),
+    details: z.strictObject({ field: z.literal('cash_received') }).optional(),
+  }),
+  errorFields.extend({
     code: z.literal('legacy_reference_unverifiable'),
     details: z.strictObject({ sale_id: idSchema }),
   }),
@@ -383,7 +434,7 @@ export const apiErrorSchema = z.discriminatedUnion('code', [
   errorFields.extend({
     code: z.enum([
       'unauthenticated', 'stale_session', 'forbidden', 'must_change_password',
-      'validation', 'not_found', 'database_busy', 'storage_full', 'storage_error',
+      'not_found', 'database_busy', 'storage_full', 'storage_error',
       'recovery_required', 'maintenance_in_progress', 'internal',
       'reference_conflict', 'outcome_unknown',
       'invalid_backup', 'unsupported_schema', 'import_invalid', 'candidate_expired',
@@ -391,6 +442,7 @@ export const apiErrorSchema = z.discriminatedUnion('code', [
       'username_taken', 'self_deactivation', 'last_admin', 'not_sellable',
       'overpayment', 'register_required', 'cancelled', 'linked_amount_immutable',
       'below_paid', 'inconsistent_balance', 'register_already_open', 'register_closed',
+      'printer_missing', 'print_failed', 'print_unsupported',
     ]),
     details: z.never().optional(),
   }),
@@ -431,6 +483,9 @@ const settingsSave = z.strictObject({
     receipt_header: text.optional(),
     receipt_footer: text.optional(),
     auto_print: z.enum(['0', '1']).optional(),
+    // Empty means the Windows default printer. The paper is 58 or 80 mm wide.
+    printer_name: text.optional(),
+    paper_width: z.enum(['58', '80']).optional(),
   }),
 })
 const auditFilter = z.strictObject({
@@ -438,6 +493,7 @@ const auditFilter = z.strictObject({
   entity_type: text.optional(),
   user: idSchema.optional(),
   search: text.optional(),
+  limit: uint32.optional(),
 })
 
 // Rust resolves bounds against the shop calendar and checks ordering and DST.
@@ -450,6 +506,17 @@ const period = z.strictObject({
     || (value.from_date === undefined && value.to_date === undefined),
   { message: 'Use a preset or explicit bounds.' },
 )
+// A receipt takes a sale `id`, a close-out a drawer `id`, a statement the `customer`, and a
+// report a period. A test print only needs `utc_offset_minutes`, the PC clock's distance east of UTC.
+const documentGet = z.strictObject({
+  kind: z.enum(['receipt', 'closeout', 'statement', 'report', 'test']),
+  id: idSchema.optional(),
+  customer: text.optional(),
+  preset: preset.optional(),
+  from_date: text.optional(),
+  to_date: text.optional(),
+  utc_offset_minutes: z.int().min(-840).max(840),
+})
 const saleFilter = period.safeExtend({
   search: text.optional(),
   ordering: z.enum(['occurred_at', '-occurred_at', 'order_number', '-order_number', 'total', '-total']).optional(),
@@ -470,6 +537,7 @@ const saleCreate = z.strictObject({
   ),
   method,
   amount_paid: moneyInputSchema,
+  cash_received: moneyInputSchema.optional(),
   customer_name: text.optional(),
   notes: text.optional(),
 })
@@ -516,15 +584,38 @@ const cashMovementCreate = z.strictObject({
 })
 const paymentFilter = period.safeExtend({ method: method.or(z.literal('all')).optional() })
 // A lookup also accepts historical reference strings.
-const operationReference = z.strictObject({ client_reference: text })
+// `command` and `request` are the pending write: only that exact request counts as saved.
+const operationReference = z.strictObject({
+  client_reference: text,
+  command: z.enum(['sale_create', 'debt_create', 'debt_payment_create', 'register_open', 'cash_movement_create']),
+  request: z.record(text, z.unknown()),
+})
 
 const setupCreate = login.extend(setupValues.shape)
 const candidateById = z.strictObject({ candidate_id: text })
 const importApply = candidateById.extend(login.shape)
+const importPrepare = z.strictObject({ language: language.optional() })
 // Rust's authorization gate requires session_id only in Ready, and candidate
 // credentials on recovery apply. The adapter decodes these as optional fields.
-const restorePrepare = z.strictObject({ session_id: text.optional() })
-const candidateDiscard = candidateById.extend(restorePrepare.shape)
+const maintenanceSession = z.strictObject({ session_id: text.optional() })
+const failureLogList = maintenanceSession.extend({ limit: z.number().int().nonnegative().optional() })
+const failureLogEntry = z.strictObject({
+  at_utc: utcMicrosSchema,
+  kind: text,
+  code: text,
+  detail: text,
+})
+export const dailyBackupWarningSchema = z.union([
+  z.strictObject({ code: text }),
+  z.strictObject({
+    unrecognized: z.number().int().nonnegative(),
+    unverifiable: z.number().int().nonnegative(),
+    delete_failed: z.number().int().nonnegative(),
+    scan_failed: z.boolean(),
+  }),
+])
+const restorePrepare = maintenanceSession.extend({ daily_copy: text.optional(), ...importPrepare.shape })
+const candidateDiscard = candidateById.extend(maintenanceSession.shape)
 const restoreApply = candidateDiscard.extend(login.partial().shape)
 
 function publicCommand<
@@ -586,13 +677,18 @@ export const commandSchemas = {
   register_receipt: authenticatedCommand(byId, receipt),
   payments_history: authenticatedCommand(paymentFilter, unifiedPayment.array()),
   sales_report: authenticatedCommand(period, salesReport),
+  document_get: authenticatedCommand(documentGet, doc),
+  printers_list: authenticatedCommand(empty, printerInfo.array()),
+  print_document: authenticatedCommand(documentGet, printed),
   operation_lookup: authenticatedCommand(operationReference, operationLookupSchema),
   app_status: publicCommand('public', empty, appStatusSchema),
   recovery_retry: publicCommand('public', empty, appStatusSchema),
   setup_create: publicCommand('public', setupCreate, appStatusSchema),
-  import_prepare: publicCommand('public', empty, candidate),
+  import_prepare: publicCommand('public', importPrepare, candidate),
   import_apply: publicCommand('public', importApply, appStatusSchema),
   backup_create: authenticatedCommand(empty, backupResult),
+  daily_copies_list: publicCommand('dual-mode', maintenanceSession, dailyCopies),
+  failure_log_list: publicCommand('dual-mode', failureLogList, failureLogEntry.array()),
   restore_prepare: publicCommand('dual-mode', restorePrepare, candidate),
   restore_apply: publicCommand('dual-mode', restoreApply, appStatusSchema),
   candidate_discard: publicCommand('dual-mode', candidateDiscard, unitResult),
@@ -640,5 +736,9 @@ export type RegisterSession = z.infer<typeof registerSession>
 export type RegisterSummary = z.infer<typeof registerSummary>
 export type RegisterMovement = z.infer<typeof registerMovement>
 export type SalesReport = z.infer<typeof salesReport>
+export type Doc = z.infer<typeof doc>
+export type DocLine = z.infer<typeof docLine>
+export type DocumentRequest = z.infer<typeof documentGet>
+export type PrinterInfo = z.infer<typeof printerInfo>
 export type AuditEntry = z.infer<typeof auditEntry>
 export type Setting = z.infer<typeof setting>

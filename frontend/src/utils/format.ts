@@ -1,4 +1,5 @@
 import type { Language } from '../i18n/types';
+import { formatWire, wireToCents } from './money';
 
 let shopCurrency = 'SYP';
 
@@ -21,14 +22,17 @@ const ARABIC_CURRENCY_SYMBOLS: Record<string, string> = {
   QAR: 'ر.ق',
 };
 
-/** Format money in the configured shop currency. No currency conversion — display only. */
-export function formatMoney(value: number | string, lang: Language, currency?: string): string {
-  const amount = typeof value === 'string' ? Number.parseFloat(value) : value;
-  const formatted = new Intl.NumberFormat(lang === 'ar' ? 'ar-SY' : 'en-US', {
+/** Format validated wire money with grouping and two decimals, without converting to a float. */
+export function formatAmount(wire: string, lang: Language): string {
+  return new Intl.NumberFormat(lang === 'ar' ? 'ar-SY' : 'en-US', {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
-  }).format(Number.isNaN(amount) ? 0 : amount);
+  }).format(wire as `${number}`);
+}
 
+/** Whole cents displayed in the configured shop currency. */
+export function formatCents(cents: number, lang: Language, currency?: string): string {
+  const formatted = formatAmount(formatWire(cents), lang);
   const curr = (currency || shopCurrency || 'SYP').trim().toUpperCase();
   if (lang === 'ar') {
     const symbol = ARABIC_CURRENCY_SYMBOLS[curr] || curr;
@@ -37,19 +41,7 @@ export function formatMoney(value: number | string, lang: Language, currency?: s
   return `${formatted} ${curr}`;
 }
 
-/**
- * Format an ISO timestamp in the *device* timezone (Intl default).
- * The backend stores UTC; rendering stays local to the till device.
- */
-export function formatDateTime(iso: string, lang: Language): string {
-  return new Intl.DateTimeFormat(lang === 'ar' ? 'ar-SY' : 'en-GB', {
-    dateStyle: 'medium',
-    timeStyle: 'short',
-  }).format(new Date(iso));
-}
-
-export function formatDate(iso: string, lang: Language): string {
-  return new Intl.DateTimeFormat(lang === 'ar' ? 'ar-SY' : 'en-GB', {
-    dateStyle: 'medium',
-  }).format(new Date(iso));
+/** Rust's money text ("125.50", "-5.00") in the shop currency. */
+export function formatMoney(wire: string, lang: Language, currency?: string): string {
+  return formatCents(wireToCents(wire), lang, currency);
 }

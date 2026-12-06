@@ -1,0 +1,67 @@
+// Money is always whole cents (a safe integer) inside React. Rust sends and
+// receives strings such as "125.50". Nothing here uses floating-point maths.
+
+// 9 999 999 999.99, the largest amount the app accepts.
+const MAX_CENTS = 999_999_999_999
+
+// What a person types: digits, then optionally "." and up to two more digits.
+const TYPED_AMOUNT = /^(\d*)(?:\.(\d{0,2}))?$/
+// What Rust sends: an optional "-", digits, ".", exactly two decimals.
+const WIRE_AMOUNT = /^(-?)(\d+)\.(\d{2})$/
+
+function toSafeCents(whole: string, fraction: string): number {
+  return parseInt(whole, 10) * 100 + parseInt(fraction, 10)
+}
+
+/** Typed text to cents, or null when it is not a valid, non-negative amount in range. */
+export function parseMoney(text: string): number | null {
+  const match = TYPED_AMOUNT.exec(text.trim())
+  if (match === null) return null
+
+  const whole = match[1]
+  const fraction = match[2] ?? ''
+  if (whole === '' && fraction === '') return null
+
+  // Ten whole digits is already above the maximum, and this keeps parseInt exact.
+  const wholeDigits = whole.replace(/^0+/, '') || '0'
+  if (wholeDigits.length > 10) return null
+
+  const cents = toSafeCents(wholeDigits, fraction.padEnd(2, '0'))
+  return cents <= MAX_CENTS ? cents : null
+}
+
+/** Rust's money text ("125.50", "-5.00") to cents. Anything else is a bug, so it throws. */
+export function wireToCents(wire: string): number {
+  const match = WIRE_AMOUNT.exec(wire)
+  if (match === null) throw new Error(`Not a money value from Rust: "${wire}"`)
+
+  const cents = toSafeCents(match[2], match[3])
+  if (!Number.isSafeInteger(cents)) throw new Error(`Money value is too large: "${wire}"`)
+  return match[1] === '-' && cents !== 0 ? -cents : cents
+}
+
+/** Cents to Rust's money text: 1250 gives "12.50" and -500 gives "-5.00". */
+export function formatWire(cents: number): string {
+  if (!Number.isSafeInteger(cents)) throw new Error(`Cents must be a whole number: ${cents}`)
+
+  const absolute = Math.abs(cents)
+  const whole = Math.floor(absolute / 100)
+  const fraction = String(absolute % 100).padStart(2, '0')
+  return `${cents < 0 ? '-' : ''}${whole}.${fraction}`
+}
+
+/** A wire price times a whole quantity, in cents. */
+export function lineTotal(priceWire: string, quantity: number): number {
+  if (!Number.isInteger(quantity)) throw new Error(`Quantity must be a whole number: ${quantity}`)
+
+  const total = wireToCents(priceWire) * quantity
+  if (!Number.isSafeInteger(total)) throw new Error('Line total is too large')
+  return total
+}
+
+/** Adds a list of cents. */
+export function sumCents(list: readonly number[]): number {
+  const total = list.reduce((sum, cents) => sum + cents, 0)
+  if (!Number.isSafeInteger(total)) throw new Error('Total is too large')
+  return total
+}

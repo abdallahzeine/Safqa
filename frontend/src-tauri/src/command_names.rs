@@ -14,9 +14,11 @@ macro_rules! with_commands {
             implemented [register_current, register_sessions, register_movements, register_open, register_close, cash_movement_create, register_receipt],
             implemented [payments_history],
             implemented [sales_report],
+            implemented [document_get],
+            implemented [printers_list, print_document],
             implemented [operation_lookup],
             implemented [app_status, recovery_retry, setup_create, import_prepare, import_apply],
-            implemented [backup_create],
+            implemented [backup_create, daily_copies_list, failure_log_list],
             implemented [restore_prepare, restore_apply, candidate_discard],
         }
     };

@@ -253,6 +253,8 @@ pub struct Sale {
     pub status: SaleStatus,
     pub method: Method,
     pub amount_paid: Money,
+    pub cash_received: Option<Money>,
+    pub change: Option<Money>,
     pub remaining: Money,
     pub created_by: Option<Id>,
     pub created_by_username: Option<String>,
@@ -363,6 +365,8 @@ pub struct UnifiedPayment {
     pub customer_name: String,
     pub order_number: Option<u64>,
     pub recorded_by: Option<Id>,
+    /// The sale (or the hand-written debt) this payment belongs to is cancelled.
+    pub cancelled: bool,
 }
 #[derive(Debug, Serialize, Deserialize)]
 pub struct RegisterSession {
@@ -375,7 +379,10 @@ pub struct RegisterSession {
     pub expected_total: Option<String>,
     pub difference: Option<String>,
     pub opened_by: Option<Id>,
+    /// The opener's user name, so cashiers (who cannot list users) can still see who it was.
+    pub opened_by_username: Option<String>,
     pub closed_by: Option<Id>,
+    pub closed_by_username: Option<String>,
     pub opening_note: String,
     pub closing_note: String,
 }
@@ -450,11 +457,22 @@ pub struct BestSeller {
     pub quantity_sold: u64,
     pub revenue: String,
 }
+// Money collected from debts in the period. `sale_payments` is collected on debts that
+// came from a sale; `debt_payments` on manual debts. What a sale paid at checkout is not here.
 #[derive(Debug, Serialize)]
 pub struct Collections {
     pub debt_payments: String,
     pub sale_payments: String,
     pub total: String,
+}
+// What the active sales of the period took at checkout. cash + card + other + pay_later
+// is the total of those sales. Debt collections are never in here.
+#[derive(Debug, Serialize)]
+pub struct CheckoutSplit {
+    pub cash: String,
+    pub card: String,
+    pub other: String,
+    pub pay_later: String,
 }
 #[derive(Debug, Serialize)]
 pub struct ManualDebts {
@@ -469,7 +487,7 @@ pub struct SalesReport {
     pub summary: SalesSummary,
     pub cancelled: CancelledTotals,
     pub best_sellers: Vec<BestSeller>,
-    pub by_method: BTreeMap<Method, String>,
+    pub split: CheckoutSplit,
     pub by_status: BTreeMap<SaleStatus, String>,
     pub collections: Collections,
     pub manual_debts: ManualDebts,
@@ -488,6 +506,7 @@ pub struct AuditEntry {
     pub action: String,
     pub entity_type: String,
     pub entity_id: Option<u64>,
+    pub entity_label: Option<String>,
     pub occurred_at: UtcMicros,
     // JSON text preserves number tokens through the webview's transport decoder.
     pub details: String,
@@ -496,6 +515,17 @@ pub struct AuditEntry {
 pub struct Receipt {
     pub receipt: String,
     pub width: u32,
+    pub printed: bool,
+}
+/// One printer the PC knows about, as `printers_list` replies.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PrinterInfo {
+    pub name: String,
+    pub is_default: bool,
+}
+/// The reply of `print_document`: the paper was sent to the printer.
+#[derive(Debug, Serialize)]
+pub struct Printed {
     pub printed: bool,
 }
 #[derive(Debug, Serialize)]
@@ -528,6 +558,8 @@ pub struct Candidate {
     pub source_filename: String,
     pub schema_version: u32,
     pub backup_created_at: Option<UtcMicros>,
+    /// The shop's name stored in the backup. A legacy import has none yet (null).
+    pub shop_name: Option<String>,
     pub counts: BTreeMap<String, u64>,
     pub anomalies: Vec<Anomaly>,
     pub report_path: String,
@@ -538,6 +570,11 @@ pub struct BackupResult {
     pub path: String,
     pub sha256: String,
     pub schema_version: u32,
+    pub created_at: UtcMicros,
+}
+#[derive(Debug, Serialize)]
+pub struct DailyCopy {
+    pub name: String,
     pub created_at: UtcMicros,
 }
 #[derive(Debug, Serialize)]
@@ -553,6 +590,8 @@ pub enum OperationResult {
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum OperationLookup {
     Absent,
+    /// The reference was saved for another person, command or request.
+    Mismatch,
     Committed {
         command: String,
         result: OperationResult,
@@ -677,6 +716,8 @@ pub struct AuditFilter {
     pub user: Option<Id>,
     #[serde(default, deserialize_with = "present")]
     pub search: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    pub limit: Option<u32>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -698,6 +739,8 @@ pub struct SaleCreate {
     pub lines: Vec<SaleLine>,
     pub method: Method,
     pub amount_paid: Money,
+    #[serde(default, deserialize_with = "present")]
+    pub cash_received: Option<Money>,
     #[serde(default)]
     pub customer_name: String,
     #[serde(default)]
@@ -789,6 +832,9 @@ pub struct CashMovementCreate {
 #[serde(deny_unknown_fields)]
 pub struct Reference {
     pub client_reference: String,
+    /// The pending write being asked about: only that exact request counts as saved.
+    pub command: String,
+    pub request: serde_json::Value,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -801,6 +847,12 @@ pub struct SetupCreate {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct ImportPrepare {
+    #[serde(default, deserialize_with = "present")]
+    pub language: Option<Language>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ImportApply {
     pub candidate_id: String,
     pub username: String,
@@ -808,9 +860,19 @@ pub struct ImportApply {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct DailyCopiesList {
+    #[serde(default, deserialize_with = "present")]
+    pub session_id: Option<String>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RestorePrepare {
     #[serde(default, deserialize_with = "present")]
     pub session_id: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    pub daily_copy: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    pub language: Option<Language>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -849,6 +911,35 @@ pub struct SaleFilter {
     pub method: Option<Method>,
     #[serde(default, deserialize_with = "present")]
     pub is_cancelled: Option<bool>,
+}
+/// Which document `document_get` builds.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DocumentKind {
+    Receipt,
+    Closeout,
+    Statement,
+    Report,
+    Test,
+}
+/// What a document needs: a receipt takes a sale `id`, a close-out a drawer `id`, a statement
+/// the `customer`, and a report a period (`preset` or the two dates). A test print only needs
+/// `utc_offset_minutes`, the PC clock's distance east of UTC.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DocumentGet {
+    pub kind: DocumentKind,
+    #[serde(default, deserialize_with = "present")]
+    pub id: Option<Id>,
+    #[serde(default, deserialize_with = "present")]
+    pub customer: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    pub preset: Option<Preset>,
+    #[serde(default, deserialize_with = "present")]
+    pub from_date: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    pub to_date: Option<String>,
+    pub utc_offset_minutes: i32,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

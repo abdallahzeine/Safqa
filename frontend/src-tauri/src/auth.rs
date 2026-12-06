@@ -56,7 +56,7 @@ fn ready(store: &Store) -> Result<()> {
 /// writes storage; commit must succeed before publishing the memory session.
 pub fn login(store: &mut Store, input: &Login) -> Result<AuthSession> {
     ready(store)?;
-    if store.session.is_some() {
+    if store.session.get().is_some() {
         return Err(ApiError::new(
             "already_authenticated",
             "Sign out before signing in again.",
@@ -116,10 +116,10 @@ pub fn login(store: &mut Store, input: &Login) -> Result<AuthSession> {
     }
     transaction.commit()?;
     let generation = Uuid::new_v4();
-    store.session = Some(Session {
+    store.session.set(Some(Session {
         user_id: user.id,
         generation,
-    });
+    }));
     Ok(AuthSession {
         session_id: generation.to_string(),
         user,
@@ -131,7 +131,7 @@ pub fn me(store: &mut Store) -> Result<AuthSession> {
     ready(store)?;
     let session_id = store
         .session
-        .as_ref()
+        .get()
         .ok_or_else(|| ApiError::new("unauthenticated", "Sign in to continue."))?
         .generation
         .to_string();
@@ -191,10 +191,10 @@ pub fn change_password(
     transaction.commit()?;
     user.must_change_password = false;
     let generation = Uuid::new_v4();
-    store.session = Some(Session {
+    store.session.set(Some(Session {
         user_id: user.id,
         generation,
-    });
+    }));
     Ok(AuthSession {
         session_id: generation.to_string(),
         user,
@@ -280,7 +280,7 @@ pub fn reset_password(
     transaction.commit()?;
     let reauthenticate = actor.id == user.id;
     if reauthenticate {
-        store.session = None;
+        store.session.set(None);
     }
     Ok(PasswordReset {
         user,
@@ -291,11 +291,11 @@ pub fn reset_password(
 /// Clear only the caller's current, freshly authorized session generation.
 /// Repetition after the session is already absent succeeds without storage work.
 pub fn logout(store: &mut Store, session_id: &str) -> Result<()> {
-    if store.session.is_none() {
+    if store.session.get().is_none() {
         return Ok(());
     }
     ready(store)?;
     store.generation(session_id)?;
-    store.session = None;
+    store.session.set(None);
     Ok(())
 }

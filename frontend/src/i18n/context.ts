@@ -8,7 +8,6 @@ export interface LanguageContextValue {
   currency: string;
   setLanguage: (lang: Language) => void;
   toggleLanguage: () => void;
-  setCurrency: (currency: string) => void;
 }
 
 export const LanguageContext = createContext<LanguageContextValue | null>(null);
