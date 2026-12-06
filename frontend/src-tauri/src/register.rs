@@ -161,6 +161,7 @@ pub fn open(
 pub(crate) enum ReasonKind {
     /// Cash given back when a sale is cancelled. The argument is the order number.
     CancelRefund,
+    ReturnRefund,
     /// Cash received on a debt. The argument is the customer's name.
     DebtCollection,
 }
@@ -174,6 +175,8 @@ pub(crate) fn system_reason(
     match (kind, language) {
         (ReasonKind::CancelRefund, "en") => format!("Cancelled sale #{arg}"),
         (ReasonKind::CancelRefund, _) => format!("إلغاء البيع #{arg}"),
+        (ReasonKind::ReturnRefund, "en") => format!("Returned items from sale #{arg}"),
+        (ReasonKind::ReturnRefund, _) => format!("مرتجع من البيع #{arg}"),
         (ReasonKind::DebtCollection, "en") => format!("Debt collection: {arg}"),
         (ReasonKind::DebtCollection, _) => format!("تحصيل دين: {arg}"),
     }

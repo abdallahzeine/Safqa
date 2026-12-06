@@ -15,6 +15,8 @@ const report: SalesReport = parseCommandOutput('sales_report', {
     total_remaining: '5249.75',
   },
   cancelled: { count: 1, total: '4000.00' },
+  returns: { count: 1, total: '4000.00', debt_reduced: '0.00', cash: '4000.00', card: '0.00', other: '0.00' },
+  net_sales: '10500.00',
   best_sellers: [],
   split: { cash: '5250.25', card: '4000.00', other: '0.00', pay_later: '5249.75' },
   by_status: { paid: '8000.00', partial: '4000.00', debt: '2500.00' },

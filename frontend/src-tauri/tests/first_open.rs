@@ -38,6 +38,7 @@ fn relocated_completed_setup_opens_and_upgrades() {
 
     // Recreate the v1 database and bind the completed setup receipts to that image.
     let connection = Connection::open(&shop.paths.database).expect("open the test shop");
+    common::remove_return_schema(&connection);
     connection
         .execute_batch(
             "ALTER TABLE sales DROP COLUMN cash_received_cents;

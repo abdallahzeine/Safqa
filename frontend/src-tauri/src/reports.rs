@@ -7,8 +7,8 @@ use std::{cmp::Reverse, collections::BTreeMap};
 use crate::{
     dto::{
         BestSeller, CancelledTotals, CheckoutSplit, Collections, Id, ManualDebts, Method,
-        PaymentFilter, PaymentKind, PaymentsFilter, SaleStatus, SalesReport, SalesSummary,
-        UnifiedPayment,
+        PaymentFilter, PaymentKind, PaymentsFilter, ReturnTotals, SaleStatus, SalesReport,
+        SalesSummary, UnifiedPayment,
     },
     error::{ApiError, Result},
     money::{Money, average_cents, format_cents},
@@ -130,6 +130,7 @@ pub(crate) fn project_sales_report(
     bounds: DateBounds,
 ) -> Result<SalesReport> {
     let sales = sale_totals(transaction, &bounds)?;
+    let returns = return_totals(transaction, &bounds)?;
     let (total_items_sold, best_sellers) = sale_items(transaction, &bounds)?;
     // Only the money collected on a sale's debt. What the sale took at checkout is a sale
     // (see `checkout_split`), not a collection.
@@ -138,7 +139,8 @@ pub(crate) fn project_sales_report(
         &bounds,
         "SELECT p.amount_cents
          FROM sale_payments p JOIN sales s ON s.id=p.sale_id
-         WHERE s.is_cancelled=0 AND p.debt_payment_id IS NOT NULL
+         WHERE (s.is_cancelled=0 OR EXISTS(SELECT 1 FROM sale_returns r WHERE r.sale_id=s.id AND r.is_cancel=1))
+           AND p.debt_payment_id IS NOT NULL
            AND (?1 IS NULL OR p.occurred_at >= ?1) AND (?2 IS NULL OR p.occurred_at < ?2)",
     )?;
     let debt_payments = collection_cents(
@@ -168,8 +170,17 @@ pub(crate) fn project_sales_report(
             total_remaining: format_cents(sales.remaining),
         },
         cancelled: CancelledTotals {
-            count: sales.cancelled_count,
-            total: format_cents(sales.cancelled_total),
+            count: sales.cancelled_count + returns.cancelled_count,
+            total: format_cents(sales.cancelled_total + returns.cancelled_total),
+        },
+        net_sales: format_cents(sales.total - returns.total),
+        returns: ReturnTotals {
+            count: returns.count,
+            total: format_cents(returns.total),
+            debt_reduced: format_cents(returns.debt),
+            cash: format_cents(returns.cash),
+            card: format_cents(returns.card),
+            other: format_cents(returns.other),
         },
         best_sellers,
         split: CheckoutSplit {
@@ -186,6 +197,42 @@ pub(crate) fn project_sales_report(
         },
         manual_debts,
     })
+}
+
+#[derive(Default)]
+struct ReturnCents {
+    count: u64,
+    total: i128,
+    debt: i128,
+    cash: i128,
+    card: i128,
+    other: i128,
+    cancelled_count: u64,
+    cancelled_total: i128,
+}
+
+fn return_totals(transaction: &Transaction<'_>, bounds: &DateBounds) -> Result<ReturnCents> {
+    let mut statement = transaction.prepare(
+        "SELECT is_cancel, value_cents, debt_reduced_cents, cash_cents, card_cents, other_cents
+         FROM sale_returns
+         WHERE (?1 IS NULL OR occurred_at >= ?1) AND (?2 IS NULL OR occurred_at < ?2)",
+    )?;
+    let mut rows = statement.query(params![bounds.from_inclusive, bounds.to_exclusive])?;
+    let mut totals = ReturnCents::default();
+    while let Some(row) = rows.next()? {
+        let value = read_cents(row, 1)?;
+        add_count(&mut totals.count, 1)?;
+        add_cents(&mut totals.total, value)?;
+        add_cents(&mut totals.debt, read_cents(row, 2)?)?;
+        add_cents(&mut totals.cash, read_cents(row, 3)?)?;
+        add_cents(&mut totals.card, read_cents(row, 4)?)?;
+        add_cents(&mut totals.other, read_cents(row, 5)?)?;
+        if row.get::<_, bool>(0)? {
+            add_count(&mut totals.cancelled_count, 1)?;
+            add_cents(&mut totals.cancelled_total, value)?;
+        }
+    }
+    Ok(totals)
 }
 
 #[derive(Default)]
@@ -239,7 +286,8 @@ fn sale_totals(transaction: &Transaction<'_>, bounds: &DateBounds) -> Result<Sal
     // `amount_paid_cents` grows when a debt is collected, so the checkout part is what is
     // left after taking every collection on that sale away.
     let mut statement = transaction.prepare(
-        "SELECT is_cancelled, total_cents, amount_paid_cents, remaining_cents, method, status,
+        "SELECT is_cancelled AND NOT EXISTS(SELECT 1 FROM sale_returns r WHERE r.sale_id=sales.id AND r.is_cancel=1),
+                total_cents, amount_paid_cents, remaining_cents, method, status,
                 (SELECT COALESCE(SUM(p.amount_cents), 0) FROM sale_payments p
                  WHERE p.sale_id=sales.id AND p.debt_payment_id IS NOT NULL)
          FROM sales
@@ -304,12 +352,18 @@ fn sale_items(
         "SELECT i.product_id, i.variant_id, i.product_name, i.variant_name,
                 i.quantity, i.line_total_cents
          FROM sale_items i JOIN sales s ON s.id=i.sale_id
-         WHERE s.is_cancelled=0
-           AND (?1 IS NULL OR s.occurred_at >= ?1) AND (?2 IS NULL OR s.occurred_at < ?2)",
+         WHERE (s.is_cancelled=0 OR EXISTS(SELECT 1 FROM sale_returns r WHERE r.sale_id=s.id AND r.is_cancel=1))
+           AND (?1 IS NULL OR s.occurred_at >= ?1) AND (?2 IS NULL OR s.occurred_at < ?2)
+         UNION ALL
+         SELECT i.product_id, i.variant_id, i.product_name, i.variant_name,
+                -l.quantity, l.value_cents
+         FROM sale_return_lines l JOIN sale_returns r ON r.id=l.return_id
+              JOIN sale_items i ON i.id=l.item_id
+         WHERE (?1 IS NULL OR r.occurred_at >= ?1) AND (?2 IS NULL OR r.occurred_at < ?2)",
     )?;
     let mut rows = statement.query(params![bounds.from_inclusive, bounds.to_exclusive])?;
     let mut total_quantity = 0;
-    let mut groups = BTreeMap::<ItemSnapshot, (u64, i128)>::new();
+    let mut groups = BTreeMap::<ItemSnapshot, (i64, i128)>::new();
     while let Some(row) = rows.next()? {
         let snapshot = ItemSnapshot {
             product_id: Id::new(row.get(0)?)?.value(),
@@ -322,14 +376,17 @@ fn sale_items(
             variant_name: row.get(3)?,
         };
         let quantity: i64 = row.get(4)?;
-        if !(1..=100_000).contains(&quantity) {
+        if quantity == 0 || !(-100_000..=100_000).contains(&quantity) {
             return Err(storage_error());
         }
-        let quantity = quantity as u64;
         let (group_quantity, revenue) = groups.entry(snapshot).or_default();
-        add_count(&mut total_quantity, quantity)?;
-        add_count(group_quantity, quantity)?;
-        add_cents(revenue, read_cents(row, 5)?)?;
+        if quantity > 0 {
+            add_count(&mut total_quantity, quantity as u64)?;
+        }
+        *group_quantity = group_quantity
+            .checked_add(quantity)
+            .ok_or_else(storage_error)?;
+        add_cents(revenue, read_cents(row, 5)? * i128::from(quantity.signum()))?;
     }
 
     let mut ranked: Vec<_> = groups.into_iter().collect();
@@ -338,6 +395,7 @@ fn sale_items(
     });
     let best_sellers = ranked
         .into_iter()
+        .filter(|(_, (quantity, revenue))| *quantity != 0 || *revenue != 0)
         .take(10)
         .map(|(snapshot, (quantity_sold, revenue))| {
             Ok(BestSeller {

@@ -183,7 +183,7 @@ fn reopening_the_shop_preserves_the_cash_movement_and_the_exact_closeout() {
 //   debt paid back cash                                                         5.00
 //   cash out             40.00 (refund) + 3.00 (bags)                       =  43.00
 //   drawer should hold   100.00 + 67.50 + 5.00 - 43.00                      = 129.50
-//   report total         7.50 + 14.50 + 40.00 + 47.25 (cancelled one left out) = 109.25
+//   net sales            7.50 + 14.50 + 40.00 + 47.25 = 109.25
 #[test]
 fn a_full_shift_with_every_way_of_paying_closes_to_the_same_money_the_report_shows() {
     let mut shop = Shop::new();
@@ -227,8 +227,7 @@ fn a_full_shift_with_every_way_of_paying_closes_to_the_same_money_the_report_sho
         .unwrap();
     assert_eq!(mistake["sale"]["order_number"], 5);
     shop.login(OWNER, OWNER_PASSWORD);
-    shop.call("sale_cancel", json!({"id": mistake["sale"]["id"]}))
-        .unwrap();
+    shop.cancel(&json!(mistake["sale"]["id"])).unwrap();
     shop.login("sara", "password2");
     // أحمد pays 5.00 back, and 3.00 leaves the drawer for bags.
     let debts = shop.call("debts_list", json!({})).unwrap();
@@ -279,14 +278,16 @@ fn a_full_shift_with_every_way_of_paying_closes_to_the_same_money_the_report_sho
     assert_eq!(
         report["summary"],
         json!({
-            "total_sales": "109.25", "order_count": 4, "average_order": "27.31",
-            "total_items_sold": 8, "total_paid": "87.00", "total_remaining": "22.25"
+            "total_sales": "149.25", "order_count": 5, "average_order": "29.85",
+            "total_items_sold": 9, "total_paid": "127.00", "total_remaining": "22.25"
         })
     );
     assert_eq!(report["cancelled"], json!({"count": 1, "total": "40.00"}));
+    assert_eq!(report["net_sales"], "109.25");
+    assert_eq!(report["returns"]["cash"], "40.00");
     assert_eq!(
         report["split"],
-        json!({"cash": "27.50", "card": "14.50", "other": "40.00", "pay_later": "27.25"})
+        json!({"cash": "67.50", "card": "14.50", "other": "40.00", "pay_later": "27.25"})
     );
     assert_eq!(
         report["collections"],
@@ -324,14 +325,21 @@ fn a_full_shift_with_every_way_of_paying_closes_to_the_same_money_the_report_sho
     assert_eq!(
         rows(&printed_report),
         expected(&[
-            ("إجمالي المبيعات", "109.25"),
-            ("عدد الطلبات", "4"),
-            ("متوسط الطلب", "27.31"),
-            ("نقدي", "27.50"),
+            ("إجمالي المبيعات", "149.25"),
+            ("عدد الطلبات", "5"),
+            ("متوسط الطلب", "29.85"),
+            ("نقدي", "67.50"),
             ("بطاقة", "14.50"),
             ("أخرى", "40.00"),
             ("دفع لاحقاً", "27.25"),
             ("المحصّل من الديون", "5.00"),
+            ("المرتجعات", "1"),
+            ("قيمة المرتجعات", "40.00"),
+            ("تخفيض الدين", "0.00"),
+            ("المبالغ المستردة نقداً", "40.00"),
+            ("المبالغ المستردة بالبطاقة", "0.00"),
+            ("الطلبات الملغاة", "1 (40.00)"),
+            ("صافي المبيعات", "109.25"),
             ("حليب (علبة) × 3", "21.75"),
             ("خبز (ربطة) × 3", "7.50"),
             ("زيت (ليتر) × 2", "80.00"),

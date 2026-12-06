@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 
 pub const MAX_SAFE_ID: i64 = 9_007_199_254_740_991;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Id(i64);
 impl Id {
     pub fn new(value: i64) -> Result<Self> {
@@ -263,6 +263,8 @@ pub struct Sale {
     pub notes: String,
     pub items: Vec<SaleItem>,
     pub payments: Vec<SalePayment>,
+    #[serde(default)]
+    pub returns: Vec<SaleReturn>,
 }
 #[derive(Debug, Serialize, Deserialize)]
 pub struct SaleCreated {
@@ -270,11 +272,35 @@ pub struct SaleCreated {
     pub cash_attached: Option<bool>,
     pub duplicate: bool,
 }
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct SaleCancelled {
     pub sale: Sale,
+    pub return_entry: Option<SaleReturn>,
     pub duplicate: bool,
 }
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SaleReturn {
+    pub id: Id,
+    pub is_cancel: bool,
+    pub total: Money,
+    pub debt_reduced: Money,
+    pub refund_cash: Money,
+    pub refund_card: Money,
+    pub refund_other: Money,
+    pub drawer_cash: Money,
+    pub reason: String,
+    pub actor: Id,
+    pub occurred_at: UtcMicros,
+    pub client_reference: String,
+    pub lines: Vec<ReturnedLine>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReturnedLine {
+    pub item_id: Id,
+    pub quantity: u32,
+    pub value: Money,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct DebtPayment {
     pub id: Id,
@@ -458,12 +484,22 @@ pub struct CancelledTotals {
     pub total: String,
 }
 #[derive(Debug, Serialize)]
+pub struct ReturnTotals {
+    pub count: u64,
+    pub total: String,
+    pub debt_reduced: String,
+    pub cash: String,
+    pub card: String,
+    pub other: String,
+}
+
+#[derive(Debug, Serialize)]
 pub struct BestSeller {
     pub product_id: Id,
     pub product_name: String,
     pub variant_id: Option<Id>,
     pub variant_name: String,
-    pub quantity_sold: u64,
+    pub quantity_sold: i64,
     pub revenue: String,
 }
 // Money collected from debts in the period. `sale_payments` is collected on debts that
@@ -495,6 +531,8 @@ pub struct SalesReport {
     pub to_date: String,
     pub summary: SalesSummary,
     pub cancelled: CancelledTotals,
+    pub returns: ReturnTotals,
+    pub net_sales: String,
     pub best_sellers: Vec<BestSeller>,
     pub split: CheckoutSplit,
     pub by_status: BTreeMap<SaleStatus, String>,
@@ -590,6 +628,7 @@ pub struct DailyCopy {
 #[serde(untagged)]
 pub enum OperationResult {
     Sale(SaleCreated),
+    Return(Box<SaleCancelled>),
     Debt(DebtCreated),
     Payment(DebtPaymentCreated),
     Register(RegisterOpened),
@@ -608,6 +647,32 @@ pub enum OperationLookup {
 }
 
 // Typed future command inputs. All adapters fail explicitly until their phase lands.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SaleReturnInput {
+    pub id: Id,
+    pub lines: Vec<ReturnQuantity>,
+    pub reason: String,
+    pub client_reference: String,
+    #[serde(default, deserialize_with = "present")]
+    pub refund_cash: Option<Money>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SaleCancelInput {
+    pub id: Id,
+    pub reason: String,
+    pub client_reference: String,
+    #[serde(default, deserialize_with = "present")]
+    pub refund_cash: Option<Money>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReturnQuantity {
+    pub item_id: Id,
+    pub quantity: u32,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Login {
@@ -926,6 +991,8 @@ pub struct SaleFilter {
 #[serde(rename_all = "lowercase")]
 pub enum DocumentKind {
     Receipt,
+    #[serde(rename = "return_receipt")]
+    ReturnReceipt,
     Closeout,
     Statement,
     Report,

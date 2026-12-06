@@ -20,7 +20,7 @@ const datasetEpoch = z.string()
 const newReference = uuidV4.refine(value => value === value.toLowerCase()).brand<'ClientReference'>()
 
 // A stored amount can contain at most 10 significant whole digits. Aggregates
-// have a wider range, and only cash expectations and differences are signed.
+// have a wider range. Balances and net report figures can be signed.
 export const moneyInputSchema = z.string()
   .regex(/^0*\d{1,10}(?:\.\d{1,2})?$/)
   .brand<'MoneyInput'>()
@@ -144,6 +144,22 @@ const storedPayment = z.strictObject({
 })
 const salePayment = storedPayment.extend({ sale: idSchema })
 const debtPayment = storedPayment.extend({ debt: idSchema })
+const returnQuantity = z.strictObject({ item_id: idSchema, quantity })
+const saleReturnEntry = z.strictObject({
+  id: idSchema,
+  is_cancel: flag,
+  total: storedMoney,
+  debt_reduced: storedMoney,
+  refund_cash: storedMoney,
+  refund_card: storedMoney,
+  refund_other: storedMoney,
+  drawer_cash: storedMoney,
+  reason: text,
+  actor: idSchema,
+  occurred_at: utcMicrosSchema,
+  client_reference: text,
+  lines: returnQuantity.extend({ value: storedMoney }).array(),
+})
 const sale = z.strictObject({
   id: idSchema,
   order_number: orderNumber,
@@ -162,9 +178,12 @@ const sale = z.strictObject({
   notes: text,
   items: saleItem.array(),
   payments: salePayment.array(),
+  returns: saleReturnEntry.array(),
 })
-const saleCancelled = z.strictObject({ sale, duplicate: flag })
-const saleCreated = saleCancelled.extend({ cash_attached: nullableCashAttachment })
+const saleWriteResult = z.strictObject({ sale, duplicate: flag })
+const saleCancelled = saleWriteResult.extend({ return_entry: saleReturnEntry.nullable() })
+const saleReturned = saleWriteResult.extend({ return_entry: saleReturnEntry })
+const saleCreated = saleWriteResult.extend({ cash_attached: nullableCashAttachment })
 
 const debt = z.strictObject({
   id: idSchema,
@@ -312,13 +331,20 @@ const salesReport = z.strictObject({
     total_remaining: wireMoneySchema,
   }),
   cancelled: countAndTotal,
+  returns: countAndTotal.extend({
+    debt_reduced: wireMoneySchema,
+    cash: wireMoneySchema,
+    card: wireMoneySchema,
+    other: wireMoneySchema,
+  }),
+  net_sales: signedMoneySchema,
   best_sellers: z.strictObject({
     product_id: idSchema,
     product_name: text,
     variant_id: nullableId,
     variant_name: text,
-    quantity_sold: count,
-    revenue: wireMoneySchema,
+    quantity_sold: z.int(),
+    revenue: signedMoneySchema,
   }).array(),
   split: z.strictObject({
     cash: wireMoneySchema,
@@ -392,6 +418,8 @@ export const operationLookupSchema = z.discriminatedUnion('state', [
   z.strictObject({ state: z.literal('mismatch') }),
   z.discriminatedUnion('command', [
     committedOperation('sale_create', saleCreated),
+    committedOperation('sale_cancel', saleCancelled),
+    committedOperation('sale_return', saleReturned),
     committedOperation('debt_create', debtCreated),
     committedOperation('debt_payment_create', debtPaymentCreated),
     committedOperation('register_open', registerOpened),
@@ -511,7 +539,7 @@ const period = z.strictObject({
 // A receipt takes a sale `id`, a close-out a drawer `id`, a statement the `customer`, and a
 // report a period. A test print only needs `utc_offset_minutes`, the PC clock's distance east of UTC.
 const documentGet = z.strictObject({
-  kind: z.enum(['receipt', 'closeout', 'statement', 'report', 'test']),
+  kind: z.enum(['receipt', 'return_receipt', 'closeout', 'statement', 'report', 'test']),
   id: idSchema.optional(),
   customer: text.optional(),
   preset: preset.optional(),
@@ -542,6 +570,18 @@ const saleCreate = z.strictObject({
   cash_received: moneyInputSchema.optional(),
   customer_name: text.optional(),
   notes: text.optional(),
+})
+
+const saleCancel = byId.extend({
+  client_reference: newReference,
+  reason: z.string().trim().min(1).refine(reason => [...reason].length <= 120 && !reason.includes('\0')),
+  refund_cash: moneyInputSchema.optional(),
+})
+const saleReturn = saleCancel.extend({
+  lines: returnQuantity.array().min(1).refine(
+    lines => new Set(lines.map(line => line.item_id)).size === lines.length,
+    { message: 'Use each sale line once.' },
+  ),
 })
 
 const debtFilter = z.strictObject({
@@ -589,7 +629,7 @@ const paymentFilter = period.safeExtend({ method: method.or(z.literal('all')).op
 // `command` and `request` are the pending write: only that exact request counts as saved.
 const operationReference = z.strictObject({
   client_reference: text,
-  command: z.enum(['sale_create', 'debt_create', 'debt_payment_create', 'register_open', 'cash_movement_create']),
+  command: z.enum(['sale_create', 'sale_cancel', 'sale_return', 'debt_create', 'debt_payment_create', 'register_open', 'cash_movement_create']),
   request: z.record(text, z.unknown()),
 })
 
@@ -660,7 +700,8 @@ export const commandSchemas = {
   audit_list: authenticatedCommand(auditFilter, auditEntry.array()),
   sales_list: authenticatedCommand(saleFilter, sale.array()),
   sale_create: authenticatedCommand(saleCreate, saleCreated),
-  sale_cancel: authenticatedCommand(byId, saleCancelled),
+  sale_cancel: authenticatedCommand(saleCancel, saleCancelled),
+  sale_return: authenticatedCommand(saleReturn, saleReturned),
   debts_list: authenticatedCommand(debtFilter, debt.array()),
   debt_get: authenticatedCommand(byId, debt),
   debt_create: authenticatedCommand(debtCreate, debtCreated),

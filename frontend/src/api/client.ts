@@ -177,8 +177,8 @@ async function dualMode<Name extends DualModeName>(
 
 // ---------------------------------------------------------------- the api
 
-// `sale_create`, `debt_create`, `debt_payment_create`, `register_open` and
-// `cash_movement_create` are not here: pages send them through the recorder (recorded.ts).
+// Sales, returns, cancellations and other writes with operation references go
+// through the recorder (recorded.ts).
 export const api = {
   // Start-up and maintenance (no session needed)
   appStatus: () => desktopInvoke('app_status', { input: {} }).then(observeDataset),
@@ -226,7 +226,6 @@ export const api = {
 
   // Sales (creating one goes through the recorder)
   allSales: (params: CommandInput<'sales_list'> = {}) => authed('sales_list', params),
-  cancelSale: (id: number) => authed('sale_cancel', { id }),
 
   // Debts and customer payments (creating them goes through the recorder)
   allDebts: (params: CommandInput<'debts_list'> = {}) => authed('debts_list', params),

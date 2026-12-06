@@ -282,6 +282,26 @@ pub async fn sale_cancel(
 }
 
 #[tauri::command]
+pub async fn sale_return(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<SaleCancelled> {
+    let body = json_body(&request)?;
+    let (result, warning) = state
+        .blocking(move |store| {
+            let mut warning = None;
+            let result = sales_commands::sale_return(store, body, &mut warning);
+            Ok((result, warning))
+        })
+        .await?;
+    if let Some(warning) = warning {
+        let _ = app.emit("safqa:daily-backup-warning", &warning);
+    }
+    result
+}
+
+#[tauri::command]
 pub async fn debts_list(
     state: tauri::State<'_, AppState>,
     request: tauri::ipc::Request<'_>,

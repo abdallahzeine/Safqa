@@ -13,6 +13,7 @@ fn stopped_v1_shop() -> Shop {
     let mut shop = Shop::new();
     shop.stop();
     let connection = Connection::open(&shop.paths.database).expect("open the test shop");
+    common::remove_return_schema(&connection);
     connection
         .execute_batch(
             "ALTER TABLE sales DROP COLUMN cash_received_cents;

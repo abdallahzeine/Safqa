@@ -194,6 +194,9 @@ function amountOf(operation: PendingOperation): string | null {
       if (prices.some(price => price === null)) return null
       return formatWire(sumCents(prices.map((price, i) => (price ?? 0) * operation.input.lines[i].quantity)))
     }
+    case 'sale_return':
+    case 'sale_cancel':
+      return null
     case 'debt_create':
       return normalized(operation.input.original_amount)
     case 'debt_payment_create':

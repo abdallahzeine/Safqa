@@ -13,7 +13,7 @@ use crate::{
     money::Money,
     register::{receipt_settings, session_with_summary, shop_language},
     reports::project_sales_report,
-    sales::{SALE_HEADERS, SaleProjector},
+    sales::read_sale,
     settings,
     state::{Gate, Store},
     time::{self, Period, UtcMicros},
@@ -25,6 +25,7 @@ use crate::{
 fn gate(kind: DocumentKind) -> Gate {
     match kind {
         DocumentKind::Receipt
+        | DocumentKind::ReturnReceipt
         | DocumentKind::Closeout
         | DocumentKind::Statement
         | DocumentKind::Report => Gate::Staff,
@@ -76,6 +77,25 @@ pub fn document_with<T>(
             };
             documents::receipt_doc(&receipt, &shop, language, offset)?
         }
+        DocumentKind::ReturnReceipt => {
+            let id = required_id(input)?;
+            let missing = || ApiError::new("not_found", "Return was not found.");
+            let sale_id = transaction
+                .query_row(
+                    "SELECT sale_id FROM sale_returns WHERE id=?1",
+                    [id.value()],
+                    |row| row.get(0),
+                )
+                .optional()?
+                .ok_or_else(missing)?;
+            let sale = read_sale(&transaction, Id::new(sale_id)?)?;
+            let entry = sale
+                .returns
+                .iter()
+                .find(|entry| entry.id == id)
+                .ok_or_else(missing)?;
+            documents::return_doc(&sale, entry, &shop, language, offset)?
+        }
         DocumentKind::Closeout => {
             let (session, summary) = session_with_summary(&transaction, required_id(input)?)?
                 .ok_or_else(|| ApiError::new("not_found", "Cash session was not found."))?;
@@ -116,17 +136,6 @@ fn required_id(input: &DocumentGet) -> Result<Id> {
     input
         .id
         .ok_or_else(|| ApiError::validation("id", "Choose what to show."))
-}
-
-// The sale as History shows it: items, payments, cash received and change.
-fn read_sale(transaction: &Transaction<'_>, id: Id) -> Result<Sale> {
-    let mut statement = transaction.prepare(&format!("{SALE_HEADERS} WHERE s.id=?1"))?;
-    let mut rows = statement.query([id.value()])?;
-    let mut projector = SaleProjector::prepare(transaction)?;
-    let header = rows
-        .next()?
-        .ok_or_else(|| ApiError::new("not_found", "Sale was not found."))?;
-    projector.project(header)
 }
 
 // What the receipt needs that the sale does not carry: what was paid at checkout (the sale's

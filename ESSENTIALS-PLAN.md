@@ -73,3 +73,57 @@ Cash sales, cash part-payments and cash debt payments now require an open drawer
 Updated the closed-drawer sale expectation, historic cancellation and refund cases, the drawer API fixture and tests, cash debt fixtures, and catalogue and backup fixtures. The v1 restore, setup and upgrade tests now build actual v1 fixtures from the current schema. Migration 3 leaves older opening differences empty and pins SQL line endings for stable checksums.
 
 Rust passed 188 tests with 2 manual printer tests ignored and 0 failures. Vitest passed 155, including noRawKeys. TypeScript passed. ESLint and Clippy passed with their existing warnings. Clippy's 19 warnings matched the baseline.
+
+Committed as b7aec84.
+
+## Phase 2: Returns
+
+Required behavior:
+
+1. **Return part of a sale.**
+   - From History, the owner can return one or more items of a sale.
+   - Each returned quantity can be at most what was sold minus what was already returned.
+   - Returning everything that is left has the same money effect as cancelling.
+   - Whole-sale **Cancel** stays.
+   - Only the owner can return or cancel, as today.
+2. **Value.** A returned line is worth the unit price saved at sale time × the returned quantity, in integer cents.
+3. **Money order.**
+   - The returned value first lowers any unpaid debt left on that sale.
+   - Only the rest is refunded.
+   - The owner picks the refund method among the methods that paid for the sale (cash or card). A method can't refund more than it paid for this sale, minus earlier refunds.
+   - A cash refund follows Phase 1: it needs an open drawer with enough cash.
+   - A card refund is only recorded; the card machine does the real refund.
+4. **Reason.** Every return and every cancel needs a short reason. The reason is saved, shown in History and written to the audit log.
+5. **Counted on the day it happens.**
+   - A return or cancel no longer changes the figures of the sale's original day.
+   - Reports for the return day show returns: count and value, split by refund method.
+   - Reports also show net sales = sales − returns.
+   - Best sellers use net quantity.
+   - This applies to whole-sale cancels too, including cancels made from now on for older sales. Choose and document how already-cancelled sales from before this change are reported.
+6. **History and receipts.**
+   - A sale shows its returned items, the remaining items and each return's reason.
+   - Each return has a printable return receipt that can be reprinted later.
+   - A fully returned sale reads clearly as such.
+7. **Safety.** A return uses an operation reference like checkout does. A retried return is counted once.
+8. Update the spec: section "Look back at old sales and cancel one", and the report section.
+
+### Function contracts
+
+| Function / command | Input | Exact output or error |
+|---|---|---|
+| `sale_return` | Owner session, sale `id`, nonempty `lines` with unique `item_id` and positive integer `quantity`, trimmed `reason` (1–120 characters), `client_reference`, optional `refund_cash` | Returns `{sale, return_entry, duplicate}`. Each line is valued at its saved unit price. The sale’s open debt is reduced first. The refund uses the specified cash amount and puts the balance on card within both paid limits. Omitted cash allocates up to the available cash, then card. Legacy other payments can cover a remainder unavailable on cash or card. Historical cash refunds consume drawer-attached cash first and only that portion needs a drawer. Invalid reasons, lines or allocations return `validation`, unknown sale `not_found`, cancelled sale `cancelled`, non-owner `forbidden`, or the Phase 1 drawer errors. |
+| `sale_cancel` | Same as return without `lines` | Applies the same calculation to all remaining items and marks the sale and linked debts cancelled. An already cancelled sale returns `duplicate: true` and its existing cancellation entry, or null for a historical cancellation. A fully returned sale has no further refund available. |
+| `operation_lookup`, return/cancel retry | Original command, actor, reference and input | Matching references replay the saved sale and event with `duplicate: true`. Lookup returns `committed`, `mismatch` or `absent`. Reusing a reference for different contents returns `reference_conflict`. |
+| `sales_list` | Existing sale filters | Adds each return/cancel with item IDs, quantities, saved values, reason, time, actor and refund/debt totals. The remaining debt reflects reductions. |
+| `sales_report` | Existing date period | Includes original sales and collections on their own dates. Adds return count, value, debt reduction, cash/card/legacy other refunds and signed net sales. New cancellations are included in returns and shown separately as a subset on their own date. Pre-Phase-2 cancellations retain their original date and exclusion from gross sales, with no inferred return. Best sellers use signed net quantities and revenue in the report period. |
+| `document_get`, `print_document` | Existing document request with `kind: return_receipt` and return ID, or existing report request | Return receipt shows the original order, returned lines, reason and money breakdown. Report includes return, refund, cancellation and net totals. Unknown return ID returns `not_found`. |
+
+### Done
+
+Owners can return quantities from a sale or cancel everything still left. Both actions require a reason and lower the sale's debt before refunding the rest. Cash and card refunds stay within the amounts paid by each method. Drawer cash requires an open drawer with enough cash. Retrying a saved request uses the original result. History shows the reasons, returned quantities, remaining items and receipts in English and Arabic.
+
+Reports and printouts use the day the return or cancellation happened, with refund totals by method, net sales and net item quantities. Historical cancellations stay on the original day and outside gross sales. Historical cash paid outside the drawer is refunded outside it, and historical other payments can cover amounts unavailable on cash or card. The local product spec and shared wire samples were updated.
+
+Added four Rust return workflows and one Vitest refund calculation. Updated the existing History, Selling, Reports, Report Split, Documents, Drawer, Drawer Reasons, Cancelled Sale Debts and Restore Preview tests for the cancellation input or new totals. Updated the Cash Tender, First Open and Upgrade Backup fixtures to recreate the original operation schema. Updated the recorded client, checkout, report-line and Rust wire contract tests for the new replies.
+
+Rust passed 192 tests, with 2 manual printer tests ignored and 0 failures. Vitest passed 156. TypeScript passed. ESLint passed with its existing warning and Clippy passed with its 19 existing warnings.

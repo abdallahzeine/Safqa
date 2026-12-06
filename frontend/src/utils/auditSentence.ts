@@ -65,6 +65,8 @@ export function auditSentence(entry: SentenceEntry, t: Strings): string {
     }
     case 'create/sale':
       return named(audit.saleSaved);
+    case 'return/sale':
+      return named(audit.saleReturned);
     case 'cancel/sale':
       return named(audit.saleCancelled);
     case 'payment/sale':

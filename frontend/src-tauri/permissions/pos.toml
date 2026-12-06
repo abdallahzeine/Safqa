@@ -22,6 +22,7 @@ commands.allow = [
   "sales_list",
   "sale_create",
   "sale_cancel",
+  "sale_return",
   "debts_list",
   "debt_get",
   "debt_create",

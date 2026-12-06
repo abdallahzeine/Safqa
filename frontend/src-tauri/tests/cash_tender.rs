@@ -133,6 +133,7 @@ fn backup_from_before_cash_tender_restores_an_old_sale() {
 
     // Recreate the v1 schema and receipts in the disposable backup only.
     let connection = Connection::open(&backup_file).expect("open backup fixture");
+    common::remove_return_schema(&connection);
     connection
         .execute_batch(
             "BEGIN;

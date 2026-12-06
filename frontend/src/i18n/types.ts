@@ -153,6 +153,23 @@ export interface Strings {
     cancelClearsDebt: string;
     cancelStays: string;
   };
+  returns: {
+    action: string;
+    title: string;
+    quantity: string;
+    remaining: string;
+    reason: string;
+    receipt: string;
+    fullyReturned: string;
+    count: string;
+    value: string;
+    debtReduced: string;
+    cash: string;
+    card: string;
+    other: string;
+    cardTerminal: string;
+    netSales: string;
+  };
   reports: {
     averageOrder: string;
     bestSellers: string;
@@ -271,6 +288,7 @@ export interface Strings {
     passwordReset: string;
     passwordChanged: string;
     saleSaved: string;
+    saleReturned: string;
     saleCancelled: string;
     salePayment: string;
     saleCashMissed: string;

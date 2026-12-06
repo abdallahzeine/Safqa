@@ -44,6 +44,15 @@ function ReportBody({ report }: { report: SalesReport }) {
         ))}
       </Panel>
 
+      <Panel title={`${t.returns.count} (${report.returns.count})`}>
+        <Row label={t.returns.value}>{money(report.returns.total)}</Row>
+        <Row label={t.returns.debtReduced}>{money(report.returns.debt_reduced)}</Row>
+        <Row label={t.returns.cash}>{money(report.returns.cash)}</Row>
+        <Row label={t.returns.card}>{money(report.returns.card)}</Row>
+        {wireToCents(report.returns.other) > 0 && <Row label={t.returns.other}>{money(report.returns.other)}</Row>}
+        <Row label={t.returns.netSales}>{money(report.net_sales)}</Row>
+      </Panel>
+
       <Panel title={t.reports.bestSellers}>
         {report.best_sellers.length === 0 ? (
           <p className="text-sm opacity-60">{emptyMessage('topItems', false)}</p>
@@ -76,7 +85,6 @@ function ReportBody({ report }: { report: SalesReport }) {
       </Panel>
 
       <Panel title={<span className="text-error">{t.reports.cancelledOrders}</span>}>
-        <p className="text-xs leading-relaxed opacity-70">{t.reports.cancelledNotice}</p>
         <Stats>
           <Stat title={t.reports.totalOrders} value={report.cancelled.count} />
           <Stat title={t.reports.totalRevenue} value={money(report.cancelled.total)} tone="text-error" />
@@ -110,7 +118,8 @@ export default function ReportsPage({ openPrinterSettings }: PrinterSettingsLink
   // A day with only debt payments or hand-made debts still has something to show.
   const hasData =
     !!report &&
-    (report.summary.order_count > 0 || wireToCents(report.collections.total) > 0 || report.manual_debts.count > 0);
+    (report.summary.order_count > 0 || report.returns.count > 0 || report.cancelled.count > 0 ||
+      wireToCents(report.collections.total) > 0 || report.manual_debts.count > 0);
 
   return (
     <div className="flex flex-col gap-6">

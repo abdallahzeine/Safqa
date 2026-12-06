@@ -329,7 +329,7 @@ fn the_report_shows_the_split_and_what_was_collected_from_debts() {
     shop.sell(&[(water, 1, "2500.00")], "0.00", "cash", Some("محمد")); // C
     shop.sell(&[(soap, 1, "4000.00")], "1250.25", "cash", Some("Sara")); // D
     let sold = shop.sell(&[(soap, 1, "4000.00")], "4000.00", "cash", None); // E
-    shop.call("sale_cancel", json!({"id": sold["sale"]["id"]}))
+    shop.cancel(&json!(sold["sale"]["id"]))
         .expect("cancel sale E");
     let debts = shop.call("debts_list", json!({})).expect("debts_list");
     let sara = debts
@@ -347,17 +347,24 @@ fn the_report_shows_the_split_and_what_was_collected_from_debts() {
         )
         .expect("document_get report");
 
-    // No "Other" row (it is 0.00), and the cancelled sale E is in no figure.
+    // Gross includes sale E. The return section accounts for its refund.
     assert_eq!(
         rows(&doc),
         [
-            row("Total sales", "14,500.00", true),
-            row("Orders", "4", false),
-            row("Average order", "3,625.00", false),
-            row("Cash", "5,250.25", false),
+            row("Total sales", "18,500.00", true),
+            row("Orders", "5", false),
+            row("Average order", "3,700.00", false),
+            row("Cash", "9,250.25", false),
             row("Card", "4,000.00", false),
             row("Pay later", "5,249.75", false),
             row("Collected from debts", "250.25", false),
+            row("Returns", "1", false),
+            row("Returned value", "4,000.00", false),
+            row("Debt reduction", "0.00", false),
+            row("Cash refunds", "4,000.00", false),
+            row("Card refunds", "0.00", false),
+            row("Cancelled orders", "1 (4,000.00)", false),
+            row("Net sales", "14,500.00", true),
             row("Soap (Bar) × 3", "12,000.00", false),
             row("Water (Bottle) × 1", "2,500.00", false),
         ]

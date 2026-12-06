@@ -44,10 +44,39 @@ fn samples() -> Value {
     let cash_short = serde_json::to_value(cash_short).unwrap();
     assert_eq!(cash_short["code"], "cash_short");
 
+    let sale_return = shop
+        .call(
+            "sale_return",
+            json!({
+                "id": sale_create["sale"]["id"],
+                "lines": [{"item_id": sale_create["sale"]["items"][0]["id"], "quantity": 1}],
+                "reason": "Wrong size",
+                "client_reference": "87fbc380-3900-41dd-b543-61f89e3511b8"
+            }),
+        )
+        .unwrap();
+    let sale_cancel = shop
+        .call(
+            "sale_cancel",
+            json!({
+                "id": sale_create["sale"]["id"], "reason": "Customer returned the rest",
+                "client_reference": "d7439977-f045-49ff-b314-52000b9d1967"
+            }),
+        )
+        .unwrap();
+    let sales_report = shop.today_report();
+    let document_get = shop.call("document_get", json!({
+        "kind": "return_receipt", "id": sale_return["return_entry"]["id"], "utc_offset_minutes": 180
+    })).unwrap();
+
     json!({
         "outputs": {
             "app_status": app_status,
             "sale_create": sale_create,
+            "sale_return": sale_return,
+            "sale_cancel": sale_cancel,
+            "sales_report": sales_report,
+            "document_get": document_get,
             "register_current": register_current,
             "payments_history": payments_history,
             "operation_lookup": operation_lookup,

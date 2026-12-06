@@ -169,7 +169,13 @@ fn prepare_collection(
         .map_err(|_| storage_error())?;
     let sale = sale
         .map(|sale| {
-            if sale.total.cents() != sale.amount_paid.cents() + sale.remaining.cents()
+            let debt_reduced = sale
+                .returns
+                .iter()
+                .map(|entry| entry.debt_reduced.cents())
+                .sum::<i64>();
+            let gross_remaining = sale.remaining.cents() + debt_reduced;
+            if sale.total.cents() != sale.amount_paid.cents() + gross_remaining
                 || amount > sale.remaining
             {
                 return Err(ApiError::new(
@@ -183,7 +189,7 @@ fn prepare_collection(
                     .amount_paid
                     .checked_add(amount)
                     .map_err(|_| storage_error())?,
-                remaining: Money::from_cents(sale.remaining.cents() - amount.cents())
+                remaining: Money::from_cents(gross_remaining - amount.cents())
                     .map_err(|_| storage_error())?,
             })
         })

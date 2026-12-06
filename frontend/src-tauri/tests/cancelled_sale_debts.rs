@@ -13,7 +13,7 @@ fn shop_with_a_leftover_debt() -> (Shop, i64) {
     let tea = shop.product("Tea", &[("Standard", "7.00")])[0];
     shop.debt("Ali", "3.00");
     let sold = shop.sell(&[(tea, 1, "7.00")], "7.00", "card", None);
-    shop.call("sale_cancel", json!({"id": sold["sale"]["id"]}))
+    shop.cancel(&json!(sold["sale"]["id"]))
         .expect("sale_cancel");
 
     let database = Connection::open(&shop.paths.database).expect("open the test shop");

@@ -33,6 +33,18 @@ pub fn sale_cancel(
     backup_warning: &mut Option<RegisterBackupWarning>,
 ) -> Result<crate::dto::SaleCancelled> {
     *backup_warning = None;
-    let request = dto::decode::<AuthEnvelope<crate::dto::ById>>(body)?.request;
-    crate::cancellation::sale_cancel(store, &request.session_id, &request.input, backup_warning)
+    let request = dto::decode::<AuthEnvelope<dto::SaleCancelInput>>(body)?.request;
+    let input = crate::cancellation::Adjustment::cancelled(&request.input);
+    crate::cancellation::adjust(store, &request.session_id, &input, backup_warning)
+}
+
+pub fn sale_return(
+    store: &Store,
+    body: Value,
+    backup_warning: &mut Option<RegisterBackupWarning>,
+) -> Result<dto::SaleCancelled> {
+    *backup_warning = None;
+    let request = dto::decode::<AuthEnvelope<dto::SaleReturnInput>>(body)?.request;
+    let input = crate::cancellation::Adjustment::returned(&request.input)?;
+    crate::cancellation::adjust(store, &request.session_id, &input, backup_warning)
 }

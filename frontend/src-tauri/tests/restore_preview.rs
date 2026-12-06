@@ -33,7 +33,7 @@ fn backup_of_the_shop() -> (TempDir, PathBuf, Value) {
 
     // Not counted: a pay-later sale that is cancelled (its debt is cancelled too) ...
     let later = shop.sell(&[(water, 1, "50.00")], "0.00", "cash", Some("Sara"));
-    shop.call("sale_cancel", json!({"id": later["sale"]["id"]}))
+    shop.cancel(&json!(later["sale"]["id"]))
         .expect("sale_cancel");
     // ... and a manual debt that is paid in full.
     let ali = shop.debt("Ali", "50.00");
@@ -144,8 +144,9 @@ fn recovery_restore_shows_the_same_date_name_and_counts() {
     let report = shop
         .call("sales_report", json!({"preset": "allTime"}))
         .unwrap();
-    assert_eq!(report["summary"]["order_count"], 3);
-    assert_eq!(report["summary"]["total_sales"], "250.00");
+    assert_eq!(report["summary"]["order_count"], 4);
+    assert_eq!(report["summary"]["total_sales"], "300.00");
+    assert_eq!(report["net_sales"], "250.00");
     assert_eq!(report["cancelled"], json!({"count": 1, "total": "50.00"}));
     assert_eq!(
         shop.call("debts_outstanding", json!({})).unwrap(),

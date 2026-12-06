@@ -14,6 +14,8 @@ import {
 
 export type RecordedCommand =
   | 'sale_create'
+  | 'sale_return'
+  | 'sale_cancel'
   | 'debt_create'
   | 'debt_payment_create'
   | 'register_open'

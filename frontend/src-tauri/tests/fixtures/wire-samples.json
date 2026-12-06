@@ -12,8 +12,79 @@
     "app_status": {
       "dataset_epoch": "0b6f1d2e-3c4a-4b5d-8e9f-a1b2c3d4e5f6",
       "reason": null,
-      "schema_version": 3,
+      "schema_version": 4,
       "state": "ready"
+    },
+    "document_get": {
+      "lines": [
+        {
+          "align": "center",
+          "bold": true,
+          "size": "large",
+          "text": "Test",
+          "type": "text"
+        },
+        {
+          "align": "center",
+          "bold": true,
+          "size": "normal",
+          "text": "إيصال مرتجع",
+          "type": "text"
+        },
+        {
+          "bold": false,
+          "label": "الطلب",
+          "type": "row",
+          "value": "#1"
+        },
+        {
+          "bold": false,
+          "label": "التاريخ",
+          "type": "row",
+          "value": "29/11/2026 12:30"
+        },
+        {
+          "align": "center",
+          "bold": false,
+          "size": "normal",
+          "text": "Wrong size",
+          "type": "text"
+        },
+        {
+          "type": "rule"
+        },
+        {
+          "bold": false,
+          "label": "Tea (Standard) × 1",
+          "type": "row",
+          "value": "2.35"
+        },
+        {
+          "type": "rule"
+        },
+        {
+          "bold": true,
+          "label": "قيمة المرتجعات",
+          "type": "row",
+          "value": "2.35"
+        },
+        {
+          "bold": false,
+          "label": "المبالغ المستردة نقداً",
+          "type": "row",
+          "value": "2.35"
+        },
+        {
+          "type": "rule"
+        },
+        {
+          "align": "center",
+          "bold": false,
+          "size": "normal",
+          "text": "شكراً لكم",
+          "type": "text"
+        }
+      ]
     },
     "operation_lookup": {
       "command": "sale_create",
@@ -58,6 +129,7 @@
             }
           ],
           "remaining": "0.00",
+          "returns": [],
           "status": "paid",
           "total": "7.05"
         }
@@ -111,6 +183,115 @@
         "sales_cash_total": "7.05"
       }
     },
+    "sale_cancel": {
+      "duplicate": false,
+      "return_entry": {
+        "actor": 1,
+        "client_reference": "d7439977-f045-49ff-b314-52000b9d1967",
+        "debt_reduced": "0.00",
+        "drawer_cash": "4.70",
+        "id": 2,
+        "is_cancel": true,
+        "lines": [
+          {
+            "item_id": 1,
+            "quantity": 2,
+            "value": "4.70"
+          }
+        ],
+        "occurred_at": "2026-11-29T09:30:00.123456Z",
+        "reason": "Customer returned the rest",
+        "refund_card": "0.00",
+        "refund_cash": "4.70",
+        "refund_other": "0.00",
+        "total": "4.70"
+      },
+      "sale": {
+        "amount_paid": "7.05",
+        "cash_received": "10.00",
+        "change": "2.95",
+        "client_reference": "5f0c2a8e-1b7d-4c3e-9a6f-2d8b7e4c1a90",
+        "created_by": 1,
+        "created_by_username": "owner",
+        "id": 1,
+        "is_cancelled": true,
+        "items": [
+          {
+            "id": 1,
+            "line_total": "7.05",
+            "product": 1,
+            "product_name": "Tea",
+            "quantity": 3,
+            "sale": 1,
+            "unit_price": "2.35",
+            "variant": 1,
+            "variant_name": "Standard"
+          }
+        ],
+        "method": "cash",
+        "notes": "",
+        "occurred_at": "2026-11-29T09:30:00.123456Z",
+        "order_number": 1,
+        "payments": [
+          {
+            "amount": "7.05",
+            "cash_attached": true,
+            "id": 1,
+            "method": "cash",
+            "occurred_at": "2026-11-29T09:30:00.123456Z",
+            "recorded_by": 1,
+            "sale": 1
+          }
+        ],
+        "remaining": "0.00",
+        "returns": [
+          {
+            "actor": 1,
+            "client_reference": "87fbc380-3900-41dd-b543-61f89e3511b8",
+            "debt_reduced": "0.00",
+            "drawer_cash": "2.35",
+            "id": 1,
+            "is_cancel": false,
+            "lines": [
+              {
+                "item_id": 1,
+                "quantity": 1,
+                "value": "2.35"
+              }
+            ],
+            "occurred_at": "2026-11-29T09:30:00.123456Z",
+            "reason": "Wrong size",
+            "refund_card": "0.00",
+            "refund_cash": "2.35",
+            "refund_other": "0.00",
+            "total": "2.35"
+          },
+          {
+            "actor": 1,
+            "client_reference": "d7439977-f045-49ff-b314-52000b9d1967",
+            "debt_reduced": "0.00",
+            "drawer_cash": "4.70",
+            "id": 2,
+            "is_cancel": true,
+            "lines": [
+              {
+                "item_id": 1,
+                "quantity": 2,
+                "value": "4.70"
+              }
+            ],
+            "occurred_at": "2026-11-29T09:30:00.123456Z",
+            "reason": "Customer returned the rest",
+            "refund_card": "0.00",
+            "refund_cash": "4.70",
+            "refund_other": "0.00",
+            "total": "4.70"
+          }
+        ],
+        "status": "paid",
+        "total": "7.05"
+      }
+    },
     "sale_create": {
       "cash_attached": true,
       "duplicate": false,
@@ -152,9 +333,143 @@
           }
         ],
         "remaining": "0.00",
+        "returns": [],
         "status": "paid",
         "total": "7.05"
       }
+    },
+    "sale_return": {
+      "duplicate": false,
+      "return_entry": {
+        "actor": 1,
+        "client_reference": "87fbc380-3900-41dd-b543-61f89e3511b8",
+        "debt_reduced": "0.00",
+        "drawer_cash": "2.35",
+        "id": 1,
+        "is_cancel": false,
+        "lines": [
+          {
+            "item_id": 1,
+            "quantity": 1,
+            "value": "2.35"
+          }
+        ],
+        "occurred_at": "2026-11-29T09:30:00.123456Z",
+        "reason": "Wrong size",
+        "refund_card": "0.00",
+        "refund_cash": "2.35",
+        "refund_other": "0.00",
+        "total": "2.35"
+      },
+      "sale": {
+        "amount_paid": "7.05",
+        "cash_received": "10.00",
+        "change": "2.95",
+        "client_reference": "5f0c2a8e-1b7d-4c3e-9a6f-2d8b7e4c1a90",
+        "created_by": 1,
+        "created_by_username": "owner",
+        "id": 1,
+        "is_cancelled": false,
+        "items": [
+          {
+            "id": 1,
+            "line_total": "7.05",
+            "product": 1,
+            "product_name": "Tea",
+            "quantity": 3,
+            "sale": 1,
+            "unit_price": "2.35",
+            "variant": 1,
+            "variant_name": "Standard"
+          }
+        ],
+        "method": "cash",
+        "notes": "",
+        "occurred_at": "2026-11-29T09:30:00.123456Z",
+        "order_number": 1,
+        "payments": [
+          {
+            "amount": "7.05",
+            "cash_attached": true,
+            "id": 1,
+            "method": "cash",
+            "occurred_at": "2026-11-29T09:30:00.123456Z",
+            "recorded_by": 1,
+            "sale": 1
+          }
+        ],
+        "remaining": "0.00",
+        "returns": [
+          {
+            "actor": 1,
+            "client_reference": "87fbc380-3900-41dd-b543-61f89e3511b8",
+            "debt_reduced": "0.00",
+            "drawer_cash": "2.35",
+            "id": 1,
+            "is_cancel": false,
+            "lines": [
+              {
+                "item_id": 1,
+                "quantity": 1,
+                "value": "2.35"
+              }
+            ],
+            "occurred_at": "2026-11-29T09:30:00.123456Z",
+            "reason": "Wrong size",
+            "refund_card": "0.00",
+            "refund_cash": "2.35",
+            "refund_other": "0.00",
+            "total": "2.35"
+          }
+        ],
+        "status": "paid",
+        "total": "7.05"
+      }
+    },
+    "sales_report": {
+      "best_sellers": [],
+      "by_status": {
+        "paid": "7.05"
+      },
+      "cancelled": {
+        "count": 1,
+        "total": "4.70"
+      },
+      "collections": {
+        "debt_payments": "0.00",
+        "sale_payments": "0.00",
+        "total": "0.00"
+      },
+      "from_date": "2026-11-28T21:00:00.000000Z",
+      "manual_debts": {
+        "count": 0,
+        "total": "0.00"
+      },
+      "net_sales": "0.00",
+      "period_label": "today",
+      "returns": {
+        "card": "0.00",
+        "cash": "7.05",
+        "count": 2,
+        "debt_reduced": "0.00",
+        "other": "0.00",
+        "total": "7.05"
+      },
+      "split": {
+        "card": "0.00",
+        "cash": "7.05",
+        "other": "0.00",
+        "pay_later": "0.00"
+      },
+      "summary": {
+        "average_order": "7.05",
+        "order_count": 1,
+        "total_items_sold": 3,
+        "total_paid": "7.05",
+        "total_remaining": "0.00",
+        "total_sales": "7.05"
+      },
+      "to_date": "2026-11-29T20:59:59.999999Z"
     }
   }
 }

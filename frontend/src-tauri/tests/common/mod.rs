@@ -28,6 +28,28 @@ use std::sync::Arc;
 use tempfile::TempDir;
 use uuid::Uuid;
 
+pub fn cancel_input(id: &Value) -> Value {
+    json!({"id": id, "reason": "Wrong order", "client_reference": Uuid::new_v4().to_string()})
+}
+
+pub fn remove_return_schema(connection: &rusqlite::Connection) {
+    let migration = safqa::migrations::MIGRATIONS[0].sql;
+    let start = migration.find("CREATE TABLE operation_receipts").unwrap();
+    let table = migration[start..].split_once("STRICT;").unwrap().0;
+    connection
+        .execute_batch(&format!(
+            "DROP TABLE sale_return_lines;
+         DROP TABLE sale_returns;
+         ALTER TABLE operation_receipts RENAME TO adjusted_operation_receipts;
+         {table}STRICT;
+         INSERT INTO operation_receipts SELECT * FROM adjusted_operation_receipts;
+         DROP TABLE adjusted_operation_receipts;
+         UPDATE operation_receipts SET response_json=json_remove(response_json, '$.sale.returns')
+         WHERE command IN ('sale_create', 'debt_payment_create');"
+        ))
+        .expect("restore the old operation schema");
+}
+
 // Commands that need no login: they are sent as {"input": ...}.
 const PUBLIC: &[&str] = &[
     "auth_login",
@@ -228,6 +250,7 @@ impl Shop {
             "audit_list" => reply(audit_commands::audit_list(store, body)),
             "sales_list" => reply(sales_commands::sales_list(store, body)),
             "sale_create" => reply(sales_commands::sale_create(store, body, &mut warning)),
+            "sale_return" => reply(sales_commands::sale_return(store, body, &mut warning)),
             "sale_cancel" => reply(sales_commands::sale_cancel(store, body, &mut warning)),
             "debts_list" => reply(debt_commands::debts_list(store, body)),
             "debt_get" => reply(debt_commands::debt_get(store, body)),
@@ -431,6 +454,10 @@ impl Shop {
                 "request": request,
             }),
         )
+    }
+
+    pub fn cancel(&mut self, id: &Value) -> Result<Value, String> {
+        self.call("sale_cancel", cancel_input(id))
     }
 
     /// The sales report for today.

@@ -94,6 +94,7 @@ pub fn sales_list(
 
 /// Reuse the indexed child statements with headers selected from `SALE_HEADERS`.
 pub(crate) struct SaleProjector<'db> {
+    returns: crate::cancellation::ReturnProjector<'db>,
     items: Statement<'db>,
     payments: Statement<'db>,
 }
@@ -101,6 +102,7 @@ pub(crate) struct SaleProjector<'db> {
 impl<'db> SaleProjector<'db> {
     pub(crate) fn prepare(transaction: &'db Transaction<'_>) -> Result<Self> {
         Ok(Self {
+            returns: crate::cancellation::ReturnProjector::prepare(transaction)?,
             items: transaction.prepare(
                 "SELECT id, sale_id, product_id, product_name, variant_id, variant_name,
                     unit_price_cents, quantity, line_total_cents
@@ -162,6 +164,7 @@ impl<'db> SaleProjector<'db> {
             notes: header.get(12)?,
             items: Vec::new(),
             payments: Vec::new(),
+            returns: self.returns.read(id)?,
         };
         let receipt: Option<String> = header.get(13)?;
         let checkout_payment = checkout_payment_id(&sale, receipt.as_deref())?;
@@ -222,8 +225,24 @@ impl<'db> SaleProjector<'db> {
         } else {
             check_tender(sale.method, checkout_paid, cash_received).map_err(|_| storage_error())?
         };
+        let debt_reduced = sale
+            .returns
+            .iter()
+            .map(|entry| entry.debt_reduced.cents())
+            .sum::<i64>();
+        sale.remaining = Money::from_cents(sale.remaining.cents() - debt_reduced)
+            .map_err(|_| storage_error())?;
         Ok(sale)
     }
+}
+
+pub(crate) fn read_sale(transaction: &Transaction<'_>, id: Id) -> Result<Sale> {
+    let mut statement = transaction.prepare(&format!("{SALE_HEADERS} WHERE s.id=?1"))?;
+    let mut rows = statement.query([id.value()])?;
+    let row = rows
+        .next()?
+        .ok_or_else(|| ApiError::new("not_found", "Sale was not found."))?;
+    SaleProjector::prepare(transaction)?.project(row)
 }
 
 fn checkout_payment_id(sale: &Sale, receipt: Option<&str>) -> Result<Option<Id>> {

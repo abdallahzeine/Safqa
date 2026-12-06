@@ -13,7 +13,7 @@ use crate::{
     document_texts::{Texts, texts},
     dto::{
         CustomerLedger, DebtStatus, Language, LedgerEntry, Method, RegisterSession, RegisterStatus,
-        RegisterSummary, Sale, SalesReport,
+        RegisterSummary, Sale, SaleReturn, SalesReport,
     },
     error::Result,
     money::{Money, format_cents},
@@ -355,6 +355,52 @@ fn report_period(label: &str, period: &Period, t: &Texts) -> String {
     }
 }
 
+pub fn return_doc(
+    sale: &Sale,
+    entry: &SaleReturn,
+    shop: &ShopText,
+    language: Language,
+    offset: i32,
+) -> Result<Doc> {
+    let t = texts(language);
+    let mut b = Builder::new();
+    b.head(shop);
+    b.text(t.return_receipt, Align::Center, Size::Normal, true);
+    if entry.is_cancel {
+        b.text(t.cancelled, Align::Center, Size::Normal, true);
+    }
+    b.row(t.order, format!("#{}", sale.order_number), false);
+    b.row(t.date, time_text(entry.occurred_at, offset)?, false);
+    b.centered(&entry.reason, false);
+    b.rule();
+    for line in &entry.lines {
+        let item = sale
+            .items
+            .iter()
+            .find(|item| item.id == line.item_id)
+            .ok_or_else(crate::error::ApiError::internal)?;
+        b.row(
+            quantity_label(&item.product_name, &item.variant_name, line.quantity),
+            money_text(&line.value.to_string()),
+            false,
+        );
+    }
+    b.rule();
+    b.row(t.return_value, money_text(&entry.total.to_string()), true);
+    for (label, amount) in [
+        (t.debt_reduced, entry.debt_reduced),
+        (t.refund_cash, entry.refund_cash),
+        (t.refund_card, entry.refund_card),
+        (t.refund_other, entry.refund_other),
+    ] {
+        if amount != Money::ZERO {
+            b.row(label, money_text(&amount.to_string()), false);
+        }
+    }
+    b.foot(shop);
+    Ok(b.finish())
+}
+
 pub fn report_doc(
     report: &SalesReport,
     period: &Period,
@@ -393,6 +439,29 @@ pub fn report_doc(
         money_text(&report.collections.total),
         false,
     );
+    b.rule();
+    b.row(t.return_count, report.returns.count.to_string(), false);
+    b.row(t.return_value, money_text(&report.returns.total), false);
+    b.row(
+        t.debt_reduced,
+        money_text(&report.returns.debt_reduced),
+        false,
+    );
+    b.row(t.refund_cash, money_text(&report.returns.cash), false);
+    b.row(t.refund_card, money_text(&report.returns.card), false);
+    if report.returns.other != "0.00" {
+        b.row(t.refund_other, money_text(&report.returns.other), false);
+    }
+    b.row(
+        t.cancelled_orders,
+        format!(
+            "{} ({})",
+            report.cancelled.count,
+            money_text(&report.cancelled.total)
+        ),
+        false,
+    );
+    b.row(t.net_sales, money_text(&report.net_sales), true);
     if !report.best_sellers.is_empty() {
         b.rule();
         b.text(t.top_items, Align::Center, Size::Normal, true);

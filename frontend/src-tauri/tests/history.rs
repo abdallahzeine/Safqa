@@ -41,8 +41,7 @@ fn cash_outs(movements: &[Value]) -> Vec<&Value> {
 
 // The owner cancels a sale. Returns the whole `sale_cancel` reply.
 fn cancel(shop: &mut Shop, sale: i64) -> Value {
-    shop.call("sale_cancel", json!({"id": sale}))
-        .expect("sale_cancel")
+    shop.cancel(&json!(sale)).expect("sale_cancel")
 }
 
 // 1. Cancelling a cash sale gives the cash back out of the drawer, and the sale stays in history.
@@ -88,7 +87,8 @@ fn cancelling_refunds_all_the_cash_taken_in_the_drawer_open_now() {
     .expect("register_close");
     let drawer_b = shop.open_drawer("59.99");
     assert_eq!(
-        shop.call_err("sale_cancel", json!({"id": sale})).0,
+        shop.call_err("sale_cancel", common::cancel_input(&json!(sale)))
+            .0,
         "insufficient_drawer_cash"
     );
     assert_eq!(sale_in_history(&mut shop, sale)["is_cancelled"], false);
@@ -128,7 +128,8 @@ fn cancelling_refunds_all_the_cash_taken_in_the_drawer_open_now() {
     assert_eq!(in_history["is_cancelled"], true);
     assert_eq!(in_history["total"], "100.00");
     assert_eq!(in_history["amount_paid"], "60.00");
-    assert_eq!(in_history["remaining"], "40.00");
+    assert_eq!(in_history["remaining"], "0.00");
+    assert_eq!(in_history["returns"][0]["debt_reduced"], "40.00");
 }
 
 // 3. A card sale never touched the drawer, so cancelling it does not either.
@@ -181,7 +182,7 @@ fn a_cash_sale_cannot_be_cancelled_with_no_drawer_open() {
     )
     .expect("register_close");
 
-    let (code, _details) = shop.call_err("sale_cancel", json!({"id": sale}));
+    let (code, _details) = shop.call_err("sale_cancel", common::cancel_input(&json!(sale)));
 
     assert_eq!(code, "register_required");
     assert_eq!(sale_in_history(&mut shop, sale)["is_cancelled"], false);
@@ -198,7 +199,7 @@ fn a_cashier_cannot_cancel_a_sale() {
     let sale = sale_id(&sold);
 
     shop.login("sara", "password2");
-    let (code, _details) = shop.call_err("sale_cancel", json!({"id": sale}));
+    let (code, _details) = shop.call_err("sale_cancel", common::cancel_input(&json!(sale)));
     shop.login(common::OWNER, common::OWNER_PASSWORD);
 
     assert_eq!(code, "forbidden");

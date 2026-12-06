@@ -42,24 +42,23 @@ fn todays_report_adds_up_sales_and_splits_them_by_method() {
     assert_eq!(report["split"]["card"], "50.00");
 }
 
-// 2. A cancelled sale is counted on its own, not in the sales totals.
 #[test]
-fn a_cancelled_sale_is_left_out_of_the_totals_and_counted_separately() {
+fn a_cancelled_sale_stays_in_gross_sales_and_is_subtracted_from_net_sales() {
     let (mut shop, tea, cake) = shop_with_two_products();
     let juice = shop.product("Juice", &[("Standard", "30.00")])[0];
     sell_tea_for_cash_and_cake_by_card(&mut shop, tea, cake);
     // A 30.00 cash sale, cancelled (the drawer is open, so the refund works).
     let sold = shop.sell(&[(juice, 1, "30.00")], "30.00", "cash", None);
     let sale = sold["sale"]["id"].as_i64().expect("sale id");
-    shop.call("sale_cancel", json!({"id": sale}))
-        .expect("sale_cancel");
+    shop.cancel(&json!(sale)).expect("sale_cancel");
 
     let report = shop.today_report();
 
-    // Same as test 1: the cancelled 30.00 is not in here.
-    assert_eq!(report["summary"]["total_sales"], "150.00");
-    assert_eq!(report["summary"]["order_count"], 2);
-    assert_eq!(report["summary"]["average_order"], "75.00");
+    assert_eq!(report["summary"]["total_sales"], "180.00");
+    assert_eq!(report["summary"]["order_count"], 3);
+    assert_eq!(report["summary"]["average_order"], "60.00");
+    assert_eq!(report["net_sales"], "150.00");
+    assert_eq!(report["returns"]["cash"], "30.00");
     assert_eq!(report["cancelled"]["count"], 1);
     assert_eq!(report["cancelled"]["total"], "30.00");
 }
@@ -209,7 +208,7 @@ fn the_payment_list_marks_the_payments_of_cancelled_sales_and_debts() {
         .expect("debt id");
     shop.receive(kept, "5.00", "cash");
     shop.receive(dropped, "6.00", "cash");
-    shop.call("sale_cancel", json!({"id": undone["sale"]["id"]}))
+    shop.cancel(&json!(undone["sale"]["id"]))
         .expect("sale_cancel");
     shop.stop();
     let database = Connection::open(&shop.paths.database).expect("open the test shop");

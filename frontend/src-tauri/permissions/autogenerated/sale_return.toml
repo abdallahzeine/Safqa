@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-sale-return"
+description = "Enables the sale_return command without any pre-configured scope."
+commands.allow = ["sale_return"]
+
+[[permission]]
+identifier = "deny-sale-return"
+description = "Denies the sale_return command without any pre-configured scope."
+commands.deny = ["sale_return"]

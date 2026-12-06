@@ -35,6 +35,7 @@ function reply(duplicate: boolean, cashAttached: boolean | null) {
       notes: '',
       items: [],
       payments: [],
+      returns: [],
     },
     duplicate,
     cash_attached: cashAttached,

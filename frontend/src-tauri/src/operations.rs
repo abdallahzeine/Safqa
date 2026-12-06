@@ -13,6 +13,8 @@ use crate::{
     time::UtcMicros,
 };
 
+pub(crate) const SALE_CANCEL: &str = "sale_cancel";
+pub(crate) const SALE_RETURN: &str = "sale_return";
 pub(crate) const SALE_CREATE: &str = "sale_create";
 pub(crate) const DEBT_CREATE: &str = "debt_create";
 pub(crate) const DEBT_PAYMENT_CREATE: &str = "debt_payment_create";
@@ -133,6 +135,12 @@ fn canonical_request(input: &Reference, actor: Id) -> Option<String> {
         return None;
     }
     match input.command.as_str() {
+        SALE_RETURN => crate::cancellation::Adjustment::returned(&decode(request)?)
+            .ok()?
+            .canonical(actor),
+        SALE_CANCEL => {
+            crate::cancellation::Adjustment::cancelled(&decode(request)?).canonical(actor)
+        }
         SALE_CREATE => checkout::canonical_request(&decode(request)?, actor),
         DEBT_CREATE => debt_writes::canonical_request(&decode(request)?, actor),
         DEBT_PAYMENT_CREATE => debt_payments::canonical_request(&decode(request)?, actor),
@@ -177,6 +185,7 @@ fn require_owner(actor: &PosUser, owner: Option<i64>) -> Result<()> {
 fn decode_result(command: &str, response: &str) -> Result<OperationResult> {
     let mut result = decode_saved_result(command, response)?;
     let duplicate = match &mut result {
+        OperationResult::Return(result) => &mut result.duplicate,
         OperationResult::Sale(result) => &mut result.duplicate,
         OperationResult::Debt(result) => &mut result.duplicate,
         OperationResult::Payment(result) => &mut result.duplicate,
@@ -189,6 +198,9 @@ fn decode_result(command: &str, response: &str) -> Result<OperationResult> {
 
 pub(crate) fn decode_saved_result(command: &str, response: &str) -> Result<OperationResult> {
     let result = match command {
+        SALE_RETURN | SALE_CANCEL => {
+            serde_json::from_str::<Box<_>>(response).map(OperationResult::Return)
+        }
         SALE_CREATE => serde_json::from_str(response).map(OperationResult::Sale),
         DEBT_CREATE => serde_json::from_str(response).map(OperationResult::Debt),
         DEBT_PAYMENT_CREATE => serde_json::from_str(response).map(OperationResult::Payment),
@@ -208,6 +220,11 @@ pub(crate) fn decode_saved_result(command: &str, response: &str) -> Result<Opera
     {
         sale.insert("cash_received".into(), Value::Null);
         sale.insert("change".into(), Value::Null);
+    }
+    if matches!(command, SALE_CREATE | DEBT_PAYMENT_CREATE)
+        && let Some(sale) = saved.get_mut("sale").and_then(Value::as_object_mut)
+    {
+        sale.entry("returns").or_insert_with(|| json!([]));
     }
     if serde_json::to_value(&result).map_err(|_| storage_error())? != saved {
         return Err(storage_error());

@@ -15,7 +15,7 @@ fn sell_twenty_and_cancel_the_last(shop: &mut Shop) -> i64 {
         last = shop.sell(&[(tea, 1, "10.00")], "10.00", "cash", None);
     }
     assert_eq!(last["sale"]["order_number"], 20);
-    shop.call("sale_cancel", json!({"id": last["sale"]["id"]}))
+    shop.cancel(&json!(last["sale"]["id"]))
         .expect("sale_cancel");
     drawer
 }

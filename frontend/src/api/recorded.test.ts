@@ -60,6 +60,7 @@ function savedSale() {
       quantity: 1,
       line_total: '10.00',
     }],
+    returns: [],
     payments: [{
       id: 90,
       sale: 41,
@@ -261,7 +262,9 @@ test('client contract: history cancellation and the day report send the order an
       total_paid: '0.00', total_remaining: '0.00',
     },
     cancelled: { count: 1, total: '10.00' },
-    best_sellers: [],
+    returns: { count: 1, total: '10.00', debt_reduced: '0.00', cash: '10.00', card: '0.00', other: '0.00' },
+    net_sales: '-10.00',
+    best_sellers: [{ product_id: 5, product_name: 'Tea', variant_id: 3, variant_name: 'Large', quantity_sold: -1, revenue: '-10.00' }],
     split: { cash: '0.00', card: '0.00', other: '0.00', pay_later: '0.00' },
     by_status: {},
     collections: { debt_payments: '0.00', sale_payments: '0.00', total: '0.00' },
@@ -270,7 +273,9 @@ test('client contract: history cancellation and the day report send the order an
   const date = { from_date: '2026-11-22', to_date: '2026-11-22' }
   fake.reply('operation_lookup', { state: 'committed', command: 'sale_create', result: foundAgain })
   fake.reply('sales_list', [sale])
-  fake.reply('sale_cancel', { sale: cancelled, duplicate: false })
+  const cancelInput = { id: 41, reason: 'Wrong size', client_reference: REFERENCE }
+  const cancelResult = { sale: cancelled, return_entry: null, duplicate: true }
+  fake.reply('sale_cancel', cancelResult)
   fake.reply('sales_report', report)
 
   await expect(api.operationLookup('sale_create', saleInput)).resolves.toEqual({
@@ -280,8 +285,8 @@ test('client contract: history cancellation and the day report send the order an
   expect(fake.calls('sales_list')).toEqual([{
     request: { session_id: SESSION, input: { ...date, search: '12' } },
   }])
-  await expect(api.cancelSale(41)).resolves.toEqual({ sale: cancelled, duplicate: false })
-  expect(fake.calls('sale_cancel')).toEqual([{ request: { session_id: SESSION, input: { id: 41 } } }])
+  await expect(createRecorder(owner, memoryStorage()).run('sale_cancel', cancelInput)).resolves.toEqual(cancelResult)
+  expect(fake.calls('sale_cancel')).toEqual([{ request: { session_id: SESSION, input: cancelInput } }])
   await expect(api.getSalesReport(date)).resolves.toEqual(report)
   expect(fake.calls('sales_report')).toEqual([{ request: { session_id: SESSION, input: date } }])
 })
