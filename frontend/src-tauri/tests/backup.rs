@@ -50,6 +50,7 @@ fn restoring_a_backup_removes_what_was_sold_after_it() {
     assert!(backup_file.exists(), "the backup file was written");
 
     // Sell Tea once, after the backup.
+    shop.open_drawer("0.00");
     shop.sell(&[(tea, 1, "100.00")], "100.00", "cash", None);
     assert_eq!(sales_count(&mut shop), 1);
 

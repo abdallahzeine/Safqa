@@ -6,8 +6,8 @@ use serde_json::Value;
 use crate::{
     dto::{
         self, AuthEnvelope, ById, CashMovementCreate, CashMovementCreated, Empty, MovementFilter,
-        Receipt, RegisterClose, RegisterClosed, RegisterCurrent, RegisterMovement, RegisterOpen,
-        RegisterOpened, RegisterSession,
+        Receipt, RegisterClose, RegisterClosed, RegisterCurrent, RegisterCurrentInput,
+        RegisterMovement, RegisterOpen, RegisterOpened, RegisterSession,
     },
     error::Result,
     register::{self, RegisterBackupWarning},
@@ -15,8 +15,8 @@ use crate::{
 };
 
 pub fn register_current(store: &Store, body: Value) -> Result<RegisterCurrent> {
-    let request = dto::decode::<AuthEnvelope<Empty>>(body)?.request;
-    register::current(store, &request.session_id)
+    let request = dto::decode::<AuthEnvelope<RegisterCurrentInput>>(body)?.request;
+    register::current(store, &request.session_id, request.input.blind)
 }
 
 pub fn register_sessions(store: &Store, body: Value) -> Result<Vec<RegisterSession>> {

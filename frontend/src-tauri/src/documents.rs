@@ -250,6 +250,9 @@ pub fn closeout_doc(
     }
     b.rule();
     b.row(t.start, money_text(&summary.opening), false);
+    if let Some(difference) = &session.opening_difference {
+        b.row(t.opening_difference, money_text(difference), false);
+    }
     b.row(t.cash_sales, money_text(&summary.sales_cash_total), false);
     b.row(
         t.cash_debt_payments,

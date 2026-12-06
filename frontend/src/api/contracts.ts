@@ -250,6 +250,7 @@ const registerSession = z.strictObject({
   opened_at: utcMicrosSchema,
   closed_at: utcMicrosSchema.nullable(),
   opening_float: storedMoney,
+  opening_difference: signedMoneySchema.nullable(),
   closing_count: storedMoney.nullable(),
   expected_total: signedMoneySchema.nullable(),
   difference: signedMoneySchema.nullable(),
@@ -272,9 +273,10 @@ const registerSummary = z.strictObject({
   counted: wireMoneySchema.nullable(),
   difference: signedMoneySchema.nullable(),
 })
+const registerCurrentInput = z.strictObject({ blind: flag.optional() })
 const registerCurrent = z.union([
-  z.strictObject({ session: z.null(), summary: z.null() }),
-  z.strictObject({ session: registerSession, summary: registerSummary }),
+  z.strictObject({ session: z.null(), summary: z.null(), last_counted_total: storedMoney.nullable() }),
+  z.strictObject({ session: registerSession, summary: registerSummary.nullable(), last_counted_total: storedMoney.nullable() }),
 ])
 const registerOpened = z.strictObject({ session: registerSession, duplicate: flag })
 const registerClosed = registerOpened.extend({ summary: registerSummary })
@@ -440,7 +442,7 @@ export const apiErrorSchema = z.discriminatedUnion('code', [
       'invalid_backup', 'unsupported_schema', 'import_invalid', 'candidate_expired',
       'setup_already_completed', 'invalid_credentials', 'already_authenticated',
       'username_taken', 'self_deactivation', 'last_admin', 'not_sellable',
-      'overpayment', 'register_required', 'cancelled', 'linked_amount_immutable',
+      'overpayment', 'register_required', 'insufficient_drawer_cash', 'cancelled', 'linked_amount_immutable',
       'below_paid', 'inconsistent_balance', 'register_already_open', 'register_closed',
       'printer_missing', 'print_failed', 'print_unsupported',
     ]),
@@ -668,7 +670,7 @@ export const commandSchemas = {
   debts_outstanding: authenticatedCommand(empty, outstanding.array()),
   customer_ledger: authenticatedCommand(customer, customerLedger),
   debt_statement: authenticatedCommand(customer, receipt),
-  register_current: authenticatedCommand(empty, registerCurrent),
+  register_current: authenticatedCommand(registerCurrentInput, registerCurrent),
   register_sessions: authenticatedCommand(empty, registerSession.array()),
   register_movements: authenticatedCommand(movementFilter, registerMovement.array()),
   register_open: authenticatedCommand(registerOpen, registerOpened),

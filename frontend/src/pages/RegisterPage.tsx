@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useState } from 'react';
-import { api, apiErrorCode, errorMessage, type RegisterMovement, type RegisterSession, type RegisterSummary } from '../api/client';
+import { api, apiErrorCode, errorMessage, type RegisterMovement, type RegisterSession } from '../api/client';
 import type { CommandInput, DocumentRequest } from '../api/contracts';
 import { runWithRecovery } from '../api/runWithRecovery';
 import { useAuth } from '../auth/AuthContext';
@@ -13,9 +13,8 @@ import { useEmptyText } from '../components/useEmptyText';
 import { Async, Badge, Button, EmptyBox, Field, Modal, PageHeader, Panel, Stat, Stats, TableBox } from '../components/ui';
 import { useLoad } from '../hooks';
 import { useLanguage } from '../i18n/useLanguage';
-import { closeDifference } from '../utils/closeDifference';
 import { formatDateTime, localOffsetMinutes } from '../utils/dates';
-import { formatAmount, formatCents, formatMoney } from '../utils/format';
+import { formatMoney } from '../utils/format';
 import { formatWire, parseMoney, wireToCents } from '../utils/money';
 
 type Tone = 'up' | 'down' | 'flat';
@@ -23,7 +22,7 @@ type MovementKind = 'cash_in' | 'cash_out';
 
 interface RegisterData {
   session: RegisterSession | null;
-  summary: RegisterSummary | null;
+  last_counted_total: string | null;
   history: RegisterSession[];
 }
 
@@ -40,11 +39,6 @@ function diffTone(difference: string | null): Tone {
 }
 
 const TONE_CLASS: Record<Tone, string> = { up: 'text-success', down: 'text-error', flat: '' };
-
-/** The difference while the cashier is still counting: red when short, green when exact, blue when over. */
-function liveDiffClass(differenceCents: number): string {
-  return differenceCents < 0 ? 'text-error' : differenceCents === 0 ? 'text-success' : 'text-info';
-}
 
 /** A person's user name, or a dash when nobody is recorded (old data, a removed user). */
 function whoText(username: string | null): string {
@@ -64,11 +58,11 @@ export default function RegisterPage({ openPrinterSettings }: PrinterSettingsLin
   const orDash = (v: string | null) => (v !== null ? money(v) : '—');
 
   const fetchRegister = useCallback(async (): Promise<RegisterData> => {
-    const [current, history] = await Promise.all([api.getCurrentRegister(), api.allRegisterSessions()]);
+    const [current, history] = await Promise.all([api.getCurrentRegister({ blind: true }), api.allRegisterSessions()]);
     return { ...current, history };
   }, []);
-  const { data, loading, error, reload } = useLoad<RegisterData>(fetchRegister, { session: null, summary: null, history: [] });
-  const { session, summary, history } = data;
+  const { data, loading, error, reload } = useLoad<RegisterData>(fetchRegister, { session: null, last_counted_total: null, history: [] });
+  const { session, last_counted_total, history } = data;
   const lastSession = history[0] ?? null;
 
   // Movements of the picked session; defaults to the current (or last) one.
@@ -97,7 +91,7 @@ export default function RegisterPage({ openPrinterSettings }: PrinterSettingsLin
 
   const [receiptSessionId, setReceiptSessionId] = useState<RegisterSession['id'] | null>(null);
   const closeout = useMemo(() => {
-    const id = receiptSessionId ?? data.session?.id ?? data.history[0]?.id;
+    const id = receiptSessionId ?? data.history.find((entry) => entry.status === 'closed')?.id;
     return id === undefined ? null : closeoutRequest(id, offsetMinutes);
   }, [receiptSessionId, data, offsetMinutes]);
 
@@ -106,8 +100,7 @@ export default function RegisterPage({ openPrinterSettings }: PrinterSettingsLin
   const movAmountOk = movCents !== null && movCents > 0;
   const movReasonOk = movReason.trim() !== '';
   // `null` until a valid count is typed; Close stays disabled until then.
-  const expectedCents = summary ? wireToCents(summary.expected) : 0;
-  const closeDiff = closeDifference(counted, expectedCents);
+  const countedCents = parseMoney(counted);
 
   /**
    * Sends a recorded cash in/out once (the reference is made now, when the button is pressed)
@@ -176,12 +169,12 @@ export default function RegisterPage({ openPrinterSettings }: PrinterSettingsLin
   }
 
   async function handleClose() {
-    if (!session || closeDiff === null || busy) return;
+    if (!session || countedCents === null || busy) return;
     setBusy(true);
     setDialogError(null);
     clearError();
     try {
-      const reply = await api.closeRegister(session.id, formatWire(closeDiff.countedCents), closeNote.trim() || undefined);
+      const reply = await api.closeRegister(session.id, formatWire(countedCents), closeNote.trim() || undefined);
       // The close-out summary that opens next is the confirmation.
       setCloseDialog(false);
       setClosed(closeoutRequest(reply.session.id, offsetMinutes));
@@ -237,7 +230,7 @@ export default function RegisterPage({ openPrinterSettings }: PrinterSettingsLin
         {!session ? (
           <Panel title={t.register.openRegister}>
             <p className="text-sm opacity-70">{t.register.noOpenSession}</p>
-            <OpenDrawerForm onChanged={handleOpened} />
+            <OpenDrawerForm lastCounted={last_counted_total} onChanged={handleOpened} />
             {lastSession && (
               <div className="rounded-box border border-base-300 bg-base-100 p-4">
                 <h3 className="text-sm font-bold">
@@ -263,6 +256,11 @@ export default function RegisterPage({ openPrinterSettings }: PrinterSettingsLin
                   <span>
                     {t.register.opening}: <b>{money(lastSession.opening_float)}</b>
                   </span>
+                  {lastSession.opening_difference !== null && (
+                    <span>
+                      {t.register.openingDifference}: <b>{money(lastSession.opening_difference)}</b>
+                    </span>
+                  )}
                   {lastSession.expected_total !== null && (
                     <span>
                       {t.register.expected}: <b>{money(lastSession.expected_total)}</b>
@@ -290,30 +288,13 @@ export default function RegisterPage({ openPrinterSettings }: PrinterSettingsLin
             <p className="text-xs opacity-70">
               {t.register.openedAt}: <bdi dir="ltr">{formatDateTime(session.opened_at, offsetMinutes)}</bdi> · {t.register.openedBy}: {whoText(session.opened_by_username)}
             </p>
-            {summary && (
-              <>
-                <Stats>
-                  <Stat title={t.register.opening} value={money(summary.opening)} />
-                  <Stat
-                    title={t.register.salesCash}
-                    value={money(summary.sales_cash_total)}
-                    desc={t.historyPage.itemsCount.replace('{count}', `${summary.sales_cash_count}`)}
-                    tone="text-primary"
-                  />
-                  <Stat
-                    title={t.register.debtCash}
-                    value={money(summary.debt_cash_total)}
-                    desc={t.historyPage.itemsCount.replace('{count}', `${summary.debt_cash_count}`)}
-                    tone="text-secondary"
-                  />
-                </Stats>
-                <Stats>
-                  <Stat title={t.register.cashIn} value={money(summary.cash_in_total)} tone="text-success" />
-                  <Stat title={t.register.cashOut} value={money(summary.cash_out_total)} tone="text-error" />
-                  <Stat title={t.register.expectedTotal} value={money(summary.expected)} />
-                </Stats>
-              </>
-            )}
+            <Stats>
+              <Stat title={t.register.opening} value={money(session.opening_float)} />
+              {session.opening_difference !== null && (
+                <Stat title={t.register.openingDifference} value={money(session.opening_difference)}
+                  tone={TONE_CLASS[diffTone(session.opening_difference)]} />
+              )}
+            </Stats>
           </Panel>
         )}
 
@@ -381,6 +362,7 @@ export default function RegisterPage({ openPrinterSettings }: PrinterSettingsLin
                     <th>{t.register.openedAt}</th>
                     <th>{t.register.closedAt}</th>
                     <th>{t.register.opening}</th>
+                    <th>{t.register.openingDifference}</th>
                     <th>{t.register.expected}</th>
                     <th>{t.register.counted}</th>
                     <th>{t.register.difference}</th>
@@ -409,6 +391,7 @@ export default function RegisterPage({ openPrinterSettings }: PrinterSettingsLin
                           )}
                         </td>
                         <td>{money(s.opening_float)}</td>
+                        <td>{orDash(s.opening_difference)}</td>
                         <td>{orDash(s.expected_total)}</td>
                         <td>{orDash(s.closing_count)}</td>
                         <td className={`font-bold ${TONE_CLASS[tone]}`}>
@@ -419,12 +402,14 @@ export default function RegisterPage({ openPrinterSettings }: PrinterSettingsLin
                             <button type="button" className="btn btn-ghost btn-xs" onClick={() => setPickedId(s.id)}>
                               {t.common.view}
                             </button>
-                            <Button className="btn-ghost btn-xs" loading={printing.isPrinting(input)} disabled={busy} onClick={() => {
-                              setReceiptSessionId(s.id);
-                              void printing.print(input);
-                            }}>
-                              {t.common.print}
-                            </Button>
+                            {s.status === 'closed' && (
+                              <Button className="btn-ghost btn-xs" loading={printing.isPrinting(input)} disabled={busy} onClick={() => {
+                                setReceiptSessionId(s.id);
+                                void printing.print(input);
+                              }}>
+                                {t.common.print}
+                              </Button>
+                            )}
                           </div>
                         </td>
                       </tr>
@@ -496,32 +481,17 @@ export default function RegisterPage({ openPrinterSettings }: PrinterSettingsLin
               <button type="button" className="btn btn-sm" disabled={busy} onClick={() => setCloseDialog(false)}>
                 {t.common.cancel}
               </button>
-              <Button className="btn-error btn-sm" loading={busy} disabled={closeDiff === null} onClick={() => void handleClose()}>
+              <Button className="btn-error btn-sm" loading={busy} disabled={countedCents === null} onClick={() => void handleClose()}>
                 {t.register.confirmClose}
               </Button>
             </>
           }
         >
-          {summary && (
-            <div className="mt-2 rounded-box bg-base-200 p-3">
-              <p className="text-sm">
-                {t.register.shouldHave}: <b className="text-lg">{money(summary.expected)}</b>
-              </p>
-              <p className="pt-1 text-xs opacity-70">
-                {t.register.shouldHaveFormula
-                  .replace('{start}', formatAmount(summary.opening, lang))
-                  .replace('{sales}', formatAmount(summary.sales_cash_total, lang))
-                  .replace('{debts}', formatAmount(summary.debt_cash_total, lang))
-                  .replace('{cashIn}', formatAmount(summary.cash_in_total, lang))
-                  .replace('{cashOut}', formatAmount(summary.cash_out_total, lang))}
-              </p>
-            </div>
-          )}
           <Field label={t.register.countedTotal}>
             <input
               type="text"
               inputMode="decimal"
-              className={`input w-full ${closeDiff === null && counted.trim() !== '' ? 'input-error' : ''}`}
+              className={`input w-full ${countedCents === null && counted.trim() !== '' ? 'input-error' : ''}`}
               value={counted}
               autoFocus
               onChange={(e) => setCounted(e.target.value)}
@@ -529,16 +499,9 @@ export default function RegisterPage({ openPrinterSettings }: PrinterSettingsLin
           </Field>
           {/* One fixed-height line, so the dialog does not jump as the cashier types. */}
           <p className="min-h-7 text-sm" aria-live="polite">
-            {closeDiff === null ? (
-              counted.trim() === '' ? (
-                <span className="opacity-70">{t.register.countedHint}</span>
-              ) : (
-                <span className="text-error">{t.register.invalidAmount}</span>
-              )
-            ) : (
-              <span className={`text-lg font-bold ${liveDiffClass(closeDiff.differenceCents)}`}>
-                {t.register.difference}: {formatCents(closeDiff.differenceCents, lang, currency)} ({toneLabel[toneOfCents(closeDiff.differenceCents)]})
-              </span>
+            {counted.trim() === '' && <span className="opacity-70">{t.register.countedHint}</span>}
+            {counted.trim() !== '' && countedCents === null && (
+              <span className="text-error">{t.register.invalidAmount}</span>
             )}
           </p>
           <Field label={t.register.closeNote}>

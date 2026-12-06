@@ -288,6 +288,7 @@ export interface Strings {
     variantRemoved: string;
     variantTurnedOff: string;
     drawerOpened: string;
+    drawerOpenedWithDifference: string;
     drawerClosed: string;
     cashMoved: string;
     cashAdded: string;
@@ -417,6 +418,8 @@ export interface Strings {
     openRegister: string;
     closeRegister: string;
     openingFloat: string;
+    lastCounted: string;
+    openingDifference: string;
     countedTotal: string;
     expectedTotal: string;
     difference: string;

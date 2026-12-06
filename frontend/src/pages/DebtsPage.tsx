@@ -206,7 +206,9 @@ export default function DebtsPage({ openPrinterSettings }: PrinterSettingsLink) 
         setPaying(false);
         setPaymentNotice(t.debts.partialPayment.replace('{amount}', formatCents(amount - remaining, lang, currency)));
       }
-      if (remaining === amount && apiErrorCode(err) === 'overpayment') fieldError = t.messages.amountExceeds;
+      const code = apiErrorCode(err);
+      if (remaining === amount && code === 'overpayment') fieldError = t.messages.amountExceeds;
+      else if (remaining === amount && code === 'register_required') fieldError = errorMessage(err, t);
       else setActionError(errorMessage(err, t));
       await refresh();
     });

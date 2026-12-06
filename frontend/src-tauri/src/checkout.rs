@@ -1,7 +1,7 @@
 //! Atomic sale creation and immutable checkout retry.
 #![cfg(windows)]
 
-use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
+use rusqlite::{Transaction, TransactionBehavior, params};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -11,7 +11,8 @@ use crate::{
     money::Money,
     operations::{self, SALE_CREATE},
     register::{
-        RegisterBackupWarning, daily_backup_warning, ensure_drawer_capacity, validate_reference,
+        RegisterBackupWarning, daily_backup_warning, ensure_drawer_capacity, require_open_drawer,
+        validate_reference,
     },
     sales::{SALE_HEADERS, SaleProjector},
     state::{Gate, Store},
@@ -124,6 +125,7 @@ struct PreparedSale {
     total: Money,
     remaining: Money,
     order_number: i64,
+    drawer: Option<Id>,
 }
 
 pub(crate) fn check_tender(
@@ -307,11 +309,17 @@ fn prepare_sale(
         .checked_add(1)
         .filter(|number| (1..=MAX_SAFE_ID).contains(number))
         .ok_or_else(storage_error)?;
+    let drawer = if request.method == Method::Cash && request.amount_paid != Money::ZERO {
+        Some(require_open_drawer(transaction)?)
+    } else {
+        None
+    };
     Ok(PreparedSale {
         lines: priced,
         total,
         remaining,
         order_number,
+        drawer,
     })
 }
 
@@ -326,6 +334,9 @@ fn write_sale(
     let time = now.value();
     let paid = request.amount_paid.cents();
     let remaining = prepared.remaining.cents();
+    if let Some(drawer) = prepared.drawer {
+        ensure_drawer_capacity(transaction, drawer, paid, "amount_paid")?;
+    }
     let status = match (paid, remaining) {
         (_, 0) => "paid",
         (0, _) => "debt",
@@ -336,20 +347,6 @@ fn write_sale(
         Method::Card => "card",
         Method::Other => "other",
     };
-    let session: Option<i64> = if request.method == Method::Cash && paid > 0 {
-        transaction
-            .query_row(
-                "SELECT id FROM register_sessions WHERE status='open'",
-                [],
-                |row| row.get(0),
-            )
-            .optional()?
-    } else {
-        None
-    };
-    if let Some(session) = session {
-        ensure_drawer_capacity(transaction, session, paid, "amount_paid")?;
-    }
     let sale_id: i64 = transaction.query_row(
         "INSERT INTO sales(order_number, occurred_at, total_cents, status, method, amount_paid_cents,
              remaining_cents, created_by, is_cancelled, client_reference, notes, cash_received_cents)
@@ -402,21 +399,20 @@ fn write_sale(
     } else {
         None
     };
-    let cash_attached = match (request.method, payment_id) {
-        (Method::Cash, Some(id)) => {
-            if let Some(session) = session
-                && transaction.execute(
-                    "INSERT INTO register_movements(session_id, kind, amount_cents, sale_id,
-                         sale_payment_id, method, created_by, occurred_at)
-                     VALUES(?1, 'sale', ?2, ?3, ?4, 'cash', ?5, ?6)",
-                    params![session, paid, sale_id, id, actor, time],
-                )? != 1
-            {
-                return Err(storage_error());
-            }
-            Some(session.is_some())
+    let cash_attached = if let Some(drawer) = prepared.drawer {
+        let payment = payment_id.ok_or_else(storage_error)?;
+        if transaction.execute(
+            "INSERT INTO register_movements(session_id, kind, amount_cents, sale_id,
+                 sale_payment_id, method, created_by, occurred_at)
+             VALUES(?1, 'sale', ?2, ?3, ?4, 'cash', ?5, ?6)",
+            params![drawer.value(), paid, sale_id, payment, actor, time],
+        )? != 1
+        {
+            return Err(storage_error());
         }
-        _ => None,
+        Some(true)
+    } else {
+        None
     };
 
     let mut audit = transaction.prepare(
@@ -458,25 +454,12 @@ fn write_sale(
             }),
         )?;
     }
-    if cash_attached == Some(false) {
-        write_audit(
-            "update",
-            "sale",
-            sale_id,
-            json!({
-                "cash_attach_missed": true,
-                "amount": request.amount_paid,
-            }),
-        )?;
-    }
-
     let mut header = transaction.prepare(&format!("{SALE_HEADERS} WHERE s.id=?1"))?;
     let mut headers = header.query([sale_id])?;
     let mut sale =
         SaleProjector::prepare(transaction)?.project(headers.next()?.ok_or_else(storage_error)?)?;
     match (sale.payments.as_mut_slice(), payment_id) {
         ([payment], Some(id)) if payment.id.value() == id => {
-            // History gets the unattached payment's identity from the receipt we are about to save.
             payment.cash_attached = cash_attached;
         }
         ([], None) => {}

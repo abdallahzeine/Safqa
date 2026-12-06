@@ -16,12 +16,13 @@ fn stopped_v1_shop() -> Shop {
     connection
         .execute_batch(
             "ALTER TABLE sales DROP COLUMN cash_received_cents;
-             DELETE FROM schema_migrations WHERE version = 2;
+             ALTER TABLE register_sessions DROP COLUMN opening_difference_cents;
+             DELETE FROM schema_migrations WHERE version > 1;
              PRAGMA user_version = 1;",
         )
         .expect("recreate the v1 schema");
     drop(connection);
-    // The setup records describe the v2 file, so they do not belong to this older one.
+    // The setup records describe the current schema, so they do not belong to this older one.
     fs::remove_dir_all(&shop.paths.recovery).expect("remove setup records");
     shop
 }

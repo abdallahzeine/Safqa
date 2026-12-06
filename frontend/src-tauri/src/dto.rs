@@ -375,6 +375,8 @@ pub struct RegisterSession {
     pub opened_at: UtcMicros,
     pub closed_at: Option<UtcMicros>,
     pub opening_float: Money,
+    #[serde(default)]
+    pub opening_difference: Option<String>,
     pub closing_count: Option<Money>,
     pub expected_total: Option<String>,
     pub difference: Option<String>,
@@ -413,10 +415,17 @@ pub struct RegisterMovement {
     pub created_by: Option<Id>,
     pub occurred_at: UtcMicros,
 }
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RegisterCurrentInput {
+    #[serde(default)]
+    pub blind: bool,
+}
 #[derive(Debug, Serialize)]
 pub struct RegisterCurrent {
     pub session: Option<RegisterSession>,
     pub summary: Option<RegisterSummary>,
+    pub last_counted_total: Option<Money>,
 }
 #[derive(Debug, Serialize, Deserialize)]
 pub struct RegisterOpened {

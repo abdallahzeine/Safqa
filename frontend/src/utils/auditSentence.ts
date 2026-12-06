@@ -1,5 +1,5 @@
 import { parseAuditDetails } from '../api/client';
-import { wireMoneySchema, type AuditEntry } from '../api/contracts';
+import { signedMoneySchema, wireMoneySchema, type AuditEntry } from '../api/contracts';
 import type { Strings } from '../i18n/types';
 
 type SentenceEntry = Pick<AuditEntry, 'action' | 'entity_type' | 'entity_label'> & { details: string };
@@ -91,8 +91,12 @@ export function auditSentence(entry: SentenceEntry, t: Strings): string {
       return named(details?.deactivated === true ? audit.productTurnedOff : audit.productRemoved);
     case 'delete/variant':
       return named(details?.deactivated === true ? audit.variantTurnedOff : audit.variantRemoved);
-    case 'create/register_session':
-      return audit.drawerOpened;
+    case 'create/register_session': {
+      const difference = signedMoneySchema.safeParse(details?.opening_difference);
+      return difference.success && difference.data !== '0.00'
+        ? fill(audit.drawerOpenedWithDifference, { amount: audit.formatAmount(difference.data) })
+        : audit.drawerOpened;
+    }
     case 'update/register_session':
       return audit.drawerClosed;
     case 'create/register_movement': {

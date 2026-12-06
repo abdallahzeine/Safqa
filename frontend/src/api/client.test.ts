@@ -165,7 +165,7 @@ test('client contract: closing the drawer and reading it back send the count, no
   const closed = '2026-11-29T16:30:00.000000Z'
   const session = {
     id: 6, status: 'closed', opened_at: opened, closed_at: closed,
-    opening_float: '25.00', closing_count: '20.00', expected_total: '20.25', difference: '-0.25',
+    opening_float: '25.00', opening_difference: '-1.50', closing_count: '20.00', expected_total: '20.25', difference: '-0.25',
     opened_by: 7, opened_by_username: 'sara', closed_by: 7, closed_by_username: 'sara',
     opening_note: '', closing_note: 'عد المساء',
   }
@@ -179,11 +179,11 @@ test('client contract: closing the drawer and reading it back send the count, no
     sale: null, sale_payment: null, debt_payment: null, created_by: 7, occurred_at: opened,
   }
   fake.reply('register_close', { session, summary, duplicate: false })
-  fake.reply('register_current', { session: null, summary: null })
+  fake.reply('register_current', { session: null, summary: null, last_counted_total: '20.00' })
   fake.reply('register_sessions', [session])
   fake.reply('register_movements', [movement])
   await expect(api.closeRegister(6, '20.00', 'عد المساء')).resolves.toEqual({ session, summary, duplicate: false })
-  await expect(api.getCurrentRegister()).resolves.toEqual({ session: null, summary: null })
+  await expect(api.getCurrentRegister()).resolves.toEqual({ session: null, summary: null, last_counted_total: '20.00' })
   await expect(api.allRegisterSessions()).resolves.toEqual([session])
   await expect(api.allRegisterMovements(6)).resolves.toEqual([movement])
   await expect(api.allRegisterMovements()).resolves.toEqual([movement])
@@ -194,6 +194,16 @@ test('client contract: closing the drawer and reading it back send the count, no
     { request: { session_id: OWNER_SESSION, input: { session: 6 } } },
     { request: { session_id: OWNER_SESSION, input: {} } },
   ])
+})
+
+test('the blind drawer flow asks for no live totals and reads the last count', async () => {
+  setSession(OWNER_SESSION)
+  const current = { session: null, summary: null, last_counted_total: '20.00' }
+  fake.reply('register_current', current)
+  await expect(api.getCurrentRegister({ blind: true })).resolves.toEqual(current)
+  expect(fake.calls('register_current')).toEqual([{
+    request: { session_id: OWNER_SESSION, input: { blind: true } },
+  }])
 })
 
 test('an invalid cash count or a missing session cannot reach the store', async () => {

@@ -262,6 +262,7 @@ fn paying_the_full_balance_closes_the_debt() {
     let mut shop = Shop::new();
     let debt = new_debt(&mut shop, "Ahmad", "50.00");
 
+    shop.open_drawer("0.00");
     shop.receive(debt, "50.00", "cash");
 
     assert_eq!(debt_now(&mut shop, debt)["status"], "paid");
@@ -320,6 +321,7 @@ fn the_same_payment_sent_twice_is_taken_once() {
     let debt = new_debt(&mut shop, "Ahmad", "50.00");
     let reference = Uuid::new_v4().to_string();
     let request = payment_input(&reference, debt, "20.00", "cash");
+    shop.open_drawer("0.00");
 
     let first = shop
         .call("debt_payment_create", request.clone())
@@ -408,4 +410,36 @@ fn a_debt_on_a_cancelled_sale_stays_in_history_but_is_not_owed() {
     };
     assert_eq!(total("Total Debts:"), Some("3.00"));
     assert_eq!(total("Outstanding:"), Some("3.00"));
+}
+
+#[test]
+fn a_closed_drawer_refuses_cash_collection_but_allows_card() {
+    let mut shop = Shop::new();
+    let debt = new_debt(&mut shop, "Ali", "10.00");
+    let cash = json!({
+        "debt": debt, "amount": "2.00", "method": "cash",
+        "client_reference": uuid::Uuid::new_v4().to_string()
+    });
+    assert_eq!(
+        shop.call_err("debt_payment_create", cash.clone()).0,
+        "register_required"
+    );
+    assert_eq!(debt_now(&mut shop, debt)["remaining_balance"], "10.00");
+
+    shop.receive(debt, "3.00", "card");
+    let drawer = shop.open_drawer("0.00");
+    assert_eq!(
+        shop.call("debt_payment_create", cash.clone()).unwrap()["payment"]["cash_attached"],
+        true
+    );
+    shop.call(
+        "register_close",
+        json!({"id": drawer, "counted_total": "2.00"}),
+    )
+    .unwrap();
+    assert_eq!(
+        shop.call("debt_payment_create", cash).unwrap()["duplicate"],
+        true
+    );
+    assert_eq!(debt_now(&mut shop, debt)["remaining_balance"], "5.00");
 }

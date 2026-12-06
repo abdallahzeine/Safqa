@@ -32,9 +32,10 @@ export default function DebtPaymentForm({ balance, busy, checking, canWrite, onS
   const [serverError, setServerError] = useState<string | null>(null);
   const cents = parsePaymentAmount(amount);
   const balanceCents = wireToCents(balance);
-  const fieldError = serverError ?? (amount.trim() === '' ? null
+  const amountError = amount.trim() === '' ? null
     : cents === null || cents === 0 ? t.debts.invalidAmount
-      : cents > balanceCents ? t.messages.amountExceeds : null);
+      : cents > balanceCents ? t.messages.amountExceeds : null;
+  const fieldError = serverError ?? amountError;
 
   function changeAmount(value: string) {
     setAmount(value);
@@ -43,7 +44,8 @@ export default function DebtPaymentForm({ balance, busy, checking, canWrite, onS
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!canWrite || fieldError || cents === null || cents <= 0 || cents > balanceCents) return;
+    if (!canWrite || busy || amountError || cents === null || cents <= 0 || cents > balanceCents) return;
+    setServerError(null);
     const error = await onSubmit(cents, method);
     if (error) setServerError(error);
   }
@@ -62,7 +64,10 @@ export default function DebtPaymentForm({ balance, busy, checking, canWrite, onS
           </div>
           {fieldError && <p id={errorId} className="text-xs text-error">{fieldError}</p>}
         </Field>
-        <Choice value={method} onChange={setMethod} options={[
+        <Choice value={method} onChange={(nextMethod) => {
+          setMethod(nextMethod);
+          setServerError(null);
+        }} options={[
           { id: 'cash', label: t.status.cash },
           { id: 'card', label: t.status.card },
         ]} />
@@ -70,7 +75,7 @@ export default function DebtPaymentForm({ balance, busy, checking, canWrite, onS
       {checking && <p role="status" className="mt-2 text-sm">{t.debts.checking}</p>}
       <div className="mt-3 flex flex-wrap justify-end gap-2">
         <Button className="btn-sm btn-ghost" disabled={busy} onClick={onClose}>{t.common.cancel}</Button>
-        <Button type="submit" className="btn-primary btn-sm" loading={busy} disabled={!canWrite || cents === null || !!fieldError}>
+        <Button type="submit" className="btn-primary btn-sm" loading={busy} disabled={!canWrite || cents === null || !!amountError}>
           {t.debts.recordPayment}
         </Button>
       </div>

@@ -1,7 +1,7 @@
 //! Story 2.5: products and prices. See IMPLEMENTATION-PLAN.md, section 2.5.
 //!
 //! Every test starts with the product Tea: sizes Small 1.00 and Large 2.00.
-//! Selling with no drawer open is allowed, so these tests never open one.
+//! Card sales let these catalogue tests run with the drawer closed.
 
 mod common;
 
@@ -41,7 +41,7 @@ fn product_form(id: i64, name: &str, sizes: Vec<Value>) -> Value {
 #[test]
 fn changing_a_price_does_not_rewrite_old_sales() {
     let (mut shop, tea, small, large) = shop_with_tea();
-    let old = shop.sell(&[(large, 1, "2.00")], "2.00", "cash", None);
+    let old = shop.sell(&[(large, 1, "2.00")], "2.00", "card", None);
     let old_sale_id = old["sale"]["id"].as_i64().expect("sale id");
 
     // The owner raises Large to 2.50, sending the whole product with the same size ids.
@@ -53,7 +53,7 @@ fn changing_a_price_does_not_rewrite_old_sales() {
     shop.call("product_save", form).expect("product_save");
 
     // The new price is what a new sale costs.
-    let new = shop.sell(&[(large, 1, "2.50")], "2.50", "cash", None);
+    let new = shop.sell(&[(large, 1, "2.50")], "2.50", "card", None);
     assert_eq!(new["sale"]["total"], "2.50");
 
     // The first sale still shows 2.00 everywhere.
@@ -73,7 +73,7 @@ fn changing_a_price_does_not_rewrite_old_sales() {
 #[test]
 fn leaving_out_a_sold_size_is_refused_and_changes_nothing() {
     let (mut shop, tea, small, large) = shop_with_tea();
-    shop.sell(&[(small, 1, "1.00")], "1.00", "cash", None);
+    shop.sell(&[(small, 1, "1.00")], "1.00", "card", None);
 
     // Rename Tea and leave Small out of the sizes, in the same save.
     let form = product_form(tea, "Tea2", vec![size(large, "Large", "2.00")]);
@@ -97,7 +97,7 @@ fn leaving_out_a_sold_size_is_refused_and_changes_nothing() {
 #[test]
 fn hiding_a_sold_size_moves_the_product_price() {
     let (mut shop, _tea, small, _large) = shop_with_tea();
-    shop.sell(&[(small, 1, "1.00")], "1.00", "cash", None);
+    shop.sell(&[(small, 1, "1.00")], "1.00", "card", None);
 
     let hidden = shop
         .call("variant_delete", json!({"id": small, "force": true}))
@@ -116,8 +116,8 @@ fn hiding_a_sold_size_moves_the_product_price() {
 #[test]
 fn hiding_every_sold_size_switches_the_product_off() {
     let (mut shop, _tea, small, large) = shop_with_tea();
-    shop.sell(&[(small, 1, "1.00")], "1.00", "cash", None);
-    shop.sell(&[(large, 1, "2.00")], "2.00", "cash", None);
+    shop.sell(&[(small, 1, "1.00")], "1.00", "card", None);
+    shop.sell(&[(large, 1, "2.00")], "2.00", "card", None);
 
     shop.call("variant_delete", json!({"id": small, "force": true}))
         .expect("hide Small");

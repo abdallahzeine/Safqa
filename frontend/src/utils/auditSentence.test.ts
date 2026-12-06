@@ -32,3 +32,8 @@ test('describes an unknown action in plain language', () => {
   expect(sentence('unknown', 'product', { name: 'Soap', internal: { price_cents: 400000 } }))
     .toBe('changed product Soap');
 });
+
+test('describes the opening difference in the drawer audit', () => {
+  expect(sentence('create', 'register_session', { opening_difference: '-1.50' }))
+    .toBe('opened the drawer with an opening difference of -1.50');
+});

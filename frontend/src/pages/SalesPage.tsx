@@ -173,6 +173,7 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
   const paymentMessageId = useId();
   // Is a drawer open? `null` until Rust has answered (or if it could not): then no notice shows.
   const [drawerOpen, setDrawerOpen] = useState<boolean | null>(null);
+  const [lastCounted, setLastCounted] = useState<string | null>(null);
   const [openDrawerDialog, setOpenDrawerDialog] = useState(false);
   // Bumped to read the drawer again.
   const [drawerReadTick, setDrawerReadTick] = useState(0);
@@ -211,12 +212,14 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
   useEffect(() => {
     let live = true;
     api
-      .getCurrentRegister()
+      .getCurrentRegister({ blind: true })
       .then((current) => {
-        if (live) setDrawerOpen(current.session?.status === 'open');
+        if (!live) return;
+        setDrawerOpen(current.session?.status === 'open');
+        setLastCounted(current.last_counted_total);
       })
       .catch(() => {
-        // Unknown: no notice. A cash sale still gets its after-save warning.
+        // Checkout still validates the drawer before accepting cash.
       });
     return () => {
       live = false;
@@ -400,6 +403,10 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
     }
 
     const code = apiErrorCode(err);
+    if (code === 'register_required') {
+      setDrawerOpen(false);
+      setDrawerReadTick((tick) => tick + 1);
+    }
     if (code === 'outcome_unknown' || code === 'invalid_response') {
       // No answer, so we do not know. Ask Rust before anything else; never pay again under a new reference.
       setDraft({ checkoutOpen: false });
@@ -427,6 +434,7 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
 
   async function savePayment(payment: SalePayment) {
     if (!canOpenCheckout || hasUnavailable || inFlight.current || recorder === null) return;
+    if (payment.method === 'cash' && payDrawerNotice === 'open_drawer') return;
     inFlight.current = true;
     setBusy(true);
     clearError();
@@ -783,7 +791,7 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
                   form={payFormId}
                   className="btn-primary btn-sm"
                   loading={busy}
-                  disabled={!canOpenCheckout || hasUnavailable || !validPayment}
+                  disabled={!canOpenCheckout || hasUnavailable || !validPayment || payDrawerNotice === 'open_drawer'}
                 >
                   {t.common.save}
                 </Button>
@@ -899,8 +907,10 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
         <Modal title={t.sales.openDrawer} onClose={() => setOpenDrawerDialog(false)} className="max-w-lg">
           <div className="pt-3">
             <OpenDrawerForm
+              lastCounted={lastCounted}
               onChanged={() => {
                 setOpenDrawerDialog(false);
+                setServerError(null);
                 setDrawerReadTick((n) => n + 1);
               }}
               onCancel={() => setOpenDrawerDialog(false)}

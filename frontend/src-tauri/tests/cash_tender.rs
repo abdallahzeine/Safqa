@@ -129,25 +129,27 @@ fn backup_from_before_cash_tender_restores_an_old_sale() {
     let old_sale = source.sell(&lines, "4000.00", "cash", None);
     let backup_folder = tempfile::tempdir().expect("backup folder");
     let backup_file = backup_folder.path().join("before-tender.sqlite3");
-    let backup = source.backup_to(&backup_file).expect("backup_create");
+    source.backup_to(&backup_file).expect("backup_create");
 
-    if backup["schema_version"] == 2 {
-        // Recreate the v1 schema and sale receipt in the disposable backup only.
-        let connection = Connection::open(&backup_file).expect("open backup fixture");
-        connection
-            .execute_batch(
-                "BEGIN;
+    // Recreate the v1 schema and receipts in the disposable backup only.
+    let connection = Connection::open(&backup_file).expect("open backup fixture");
+    connection
+        .execute_batch(
+            "BEGIN;
              ALTER TABLE sales DROP COLUMN cash_received_cents;
-             DELETE FROM schema_migrations WHERE version = 2;
+             ALTER TABLE register_sessions DROP COLUMN opening_difference_cents;
+             DELETE FROM schema_migrations WHERE version > 1;
              PRAGMA user_version = 1;
              UPDATE operation_receipts SET response_json =
                  json_remove(response_json, '$.sale.cash_received', '$.sale.change')
                  WHERE command = 'sale_create';
+             UPDATE operation_receipts SET response_json =
+                 json_remove(response_json, '$.session.opening_difference')
+                 WHERE command = 'register_open';
              COMMIT;",
-            )
-            .expect("recreate v1 backup");
-        connection.close().expect("close backup fixture");
-    }
+        )
+        .expect("recreate v1 backup");
+    connection.close().expect("close backup fixture");
 
     let mut shop = Shop::new();
     let candidate = shop

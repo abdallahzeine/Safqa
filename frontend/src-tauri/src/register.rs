@@ -32,7 +32,7 @@ use crate::{
 const SESSION_SELECT: &str = "SELECT s.id, s.status, s.opened_at, s.closed_at,
     s.opening_float_cents, s.closing_count_cents, s.expected_total_cents, s.difference_cents,
     s.opened_by, s.closed_by, s.opening_note, s.closing_note,
-    opener.username, closer.username
+    opener.username, closer.username, s.opening_difference_cents
     FROM register_sessions s
     LEFT JOIN users opener ON opener.id = s.opened_by
     LEFT JOIN users closer ON closer.id = s.closed_by";
@@ -114,14 +114,23 @@ pub fn open(
     }
 
     let now = UtcMicros::now();
+    let previous_count = last_counted_total(&transaction)?;
+    let opening_difference =
+        previous_count.map(|count| input.opening_float.cents() - count.cents());
     let id: i64 = transaction.query_row(
-        "INSERT INTO register_sessions(status, opened_at, opening_float_cents, opened_by, opening_note)
-         VALUES('open', ?1, ?2, ?3, ?4) RETURNING id",
-        params![now.value(), input.opening_float.cents(), actor.id.value(), note],
+        "INSERT INTO register_sessions(status, opened_at, opening_float_cents, opened_by, opening_note,
+             opening_difference_cents)
+         VALUES('open', ?1, ?2, ?3, ?4, ?5) RETURNING id",
+        params![now.value(), input.opening_float.cents(), actor.id.value(), note, opening_difference],
         |row| row.get(0),
     )?;
     let session = session_by_id(&transaction, id)?.ok_or_else(storage_error)?;
-    let details = json!({ "opening_float": input.opening_float }).to_string();
+    let details = json!({
+        "opening_float": input.opening_float,
+        "last_counted_total": previous_count,
+        "opening_difference": session.opening_difference,
+    })
+    .to_string();
     if transaction.execute(
         "INSERT INTO audit_log(user_id, action, entity_type, entity_id, occurred_at, details_json)
          VALUES(?1, 'create', 'register_session', ?2, ?3, ?4)",
@@ -483,12 +492,7 @@ pub fn cash_movement_create(
     }
 
     if request.kind == "cash_in" {
-        ensure_drawer_capacity(
-            &transaction,
-            request.session.value(),
-            amount.cents(),
-            "amount",
-        )?;
+        ensure_drawer_capacity(&transaction, request.session, amount.cents(), "amount")?;
     }
     let now = UtcMicros::now();
     let id: i64 = transaction.query_row(
@@ -587,24 +591,26 @@ fn check_cash_movement(
         )
         .optional()?;
     match status.as_deref() {
-        Some("open") => Ok((request_json, None)),
+        Some("open") => {
+            if request.kind == "cash_out" {
+                ensure_drawer_cash(transaction, request.session, request.amount)?;
+            }
+            Ok((request_json, None))
+        }
         Some("closed") if open_exists(transaction)? => Err(ApiError::new(
             "register_closed",
             "The cash session is closed.",
         )),
-        Some("closed") => Err(ApiError::new(
-            "register_required",
-            "Open a cash session to record this cash movement.",
-        )),
+        Some("closed") => Err(drawer_required()),
         None => Err(ApiError::new("not_found", "Cash session was not found.")),
         _ => Err(storage_error()),
     }
 }
 
-pub fn current(store: &Store, session_id: &str) -> Result<RegisterCurrent> {
+pub fn current(store: &Store, session_id: &str, blind: bool) -> Result<RegisterCurrent> {
     let (transaction, _) =
         store.authorized_transaction(session_id, TransactionBehavior::Deferred, Gate::Staff)?;
-    let result = project(&transaction)?;
+    let result = project(&transaction, blind)?;
     transaction.commit()?;
     Ok(result)
 }
@@ -739,12 +745,20 @@ fn compose_receipt(
         &format!("#{} ({status})", session.id.value()),
     );
     receipt_row(&mut text, "Opened:", &receipt_minute(session.opened_at)?);
-    receipt_row(&mut text, "Opened by:", &actor(session.opened_by));
+    let opener = actor(session.opened_by);
+    receipt_row(
+        &mut text,
+        "Opened by:",
+        session.opened_by_username.as_deref().unwrap_or(&opener),
+    );
     receipt_row(&mut text, "Closed by:", &actor(session.closed_by));
     receipt_row(&mut text, "Closed:", closed.as_deref().unwrap_or("-"));
     text.push_str(&subsection);
 
     receipt_row(&mut text, "Opening:", &session.opening_float.to_string());
+    if let Some(difference) = &session.opening_difference {
+        receipt_row(&mut text, "Opening difference:", difference);
+    }
     receipt_row(
         &mut text,
         &format!("Cash sales ({}):", totals.sales_cash_count),
@@ -815,20 +829,43 @@ pub fn movements(
     Ok(movements)
 }
 
-fn project(transaction: &Transaction<'_>) -> Result<RegisterCurrent> {
+fn last_counted_total(transaction: &Transaction<'_>) -> Result<Option<Money>> {
+    let count: Option<i64> = transaction
+        .query_row(
+            "SELECT closing_count_cents FROM register_sessions
+             WHERE status = 'closed' ORDER BY closed_at DESC, id DESC LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?
+        .flatten();
+    count
+        .map(Money::from_cents)
+        .transpose()
+        .map_err(|_| storage_error())
+}
+
+fn project(transaction: &Transaction<'_>, blind: bool) -> Result<RegisterCurrent> {
+    let last_counted_total = last_counted_total(transaction)?;
     let mut statement = transaction.prepare(&format!("{SESSION_SELECT} WHERE s.status = ?1"))?;
     let mut rows = statement.query(["open"])?;
     let Some(row) = rows.next()? else {
         return Ok(RegisterCurrent {
             session: None,
             summary: None,
+            last_counted_total,
         });
     };
     let session = project_session(row)?;
-    let summary = movement_totals(transaction, session.id)?.summary(&session)?;
+    let summary = if blind {
+        None
+    } else {
+        Some(movement_totals(transaction, session.id)?.summary(&session)?)
+    };
     Ok(RegisterCurrent {
         session: Some(session),
-        summary: Some(summary),
+        summary,
+        last_counted_total,
     })
 }
 
@@ -872,6 +909,9 @@ fn project_session(row: &Row<'_>) -> Result<RegisterSession> {
         opened_by_username: row.get(12)?,
         closed_by: optional_id(row, 9)?,
         closed_by_username: row.get(13)?,
+        opening_difference: row
+            .get::<_, Option<i64>>(14)?
+            .map(|cents| format_cents(i128::from(cents))),
         opening_note: row.get(10)?,
         closing_note: row.get(11)?,
     })
@@ -952,14 +992,48 @@ impl MovementTotals {
     }
 }
 
+fn drawer_required() -> ApiError {
+    ApiError::new("register_required", "Open the drawer first.")
+}
+
+pub(crate) fn require_open_drawer(transaction: &Transaction<'_>) -> Result<Id> {
+    let id: i64 = transaction
+        .query_row(
+            "SELECT id FROM register_sessions WHERE status = 'open'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?
+        .ok_or_else(drawer_required)?;
+    Id::new(id).map_err(|_| storage_error())
+}
+
+fn expected_cash(transaction: &Transaction<'_>, id: Id) -> Result<i128> {
+    let session = session_by_id(transaction, id.value())?.ok_or_else(storage_error)?;
+    movement_totals(transaction, session.id)?.expected(session.opening_float)
+}
+
+pub(crate) fn ensure_drawer_cash(
+    transaction: &Transaction<'_>,
+    id: Id,
+    amount: Money,
+) -> Result<()> {
+    if i128::from(amount.cents()) > expected_cash(transaction, id)? {
+        return Err(ApiError::new(
+            "insufficient_drawer_cash",
+            "The drawer does not have enough cash.",
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn ensure_drawer_capacity(
     transaction: &Transaction<'_>,
-    session_id: i64,
+    session_id: Id,
     added_cents: i64,
     field: &str,
 ) -> Result<()> {
-    let session = session_by_id(transaction, session_id)?.ok_or_else(storage_error)?;
-    let expected = movement_totals(transaction, session.id)?.expected(session.opening_float)?;
+    let expected = expected_cash(transaction, session_id)?;
     if expected > i128::from(MAX_CENTS) - i128::from(added_cents) {
         return Err(ApiError::validation(
             field,

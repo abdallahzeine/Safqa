@@ -14,9 +14,11 @@ fn failures_path(shop: &Shop) -> PathBuf {
     shop.paths.logs.join("failures.jsonl")
 }
 
-fn break_daily_backup(shop: &Shop) {
-    fs::create_dir_all(&shop.paths.backups).unwrap();
-    fs::write(shop.paths.backups.join("daily"), b"not a directory").unwrap();
+fn open_drawer_then_break_daily_backup(shop: &mut Shop) {
+    shop.open_drawer("0.00");
+    let daily = shop.paths.backups.join("daily");
+    fs::rename(&daily, shop.paths.backups.join("opening-copy")).unwrap();
+    fs::write(daily, b"not a directory").unwrap();
 }
 
 fn list(shop: &mut Shop, input: Value) -> Value {
@@ -39,7 +41,7 @@ fn a_cashier_sale_survives_backup_failure_and_the_log_survives_restart() {
     shop.add_cashier("sara");
     shop.login("sara", "password2");
     shop.freeze_clock(NOW);
-    break_daily_backup(&shop);
+    open_drawer_then_break_daily_backup(&mut shop);
 
     let sold = shop.sell_cash(&[(tea, 3, "2.35")], "7.05", "10.00");
     assert_eq!(sold["sale"]["order_number"], 1);
@@ -97,7 +99,7 @@ fn crossing_a_thousand_lines_retains_the_newest_five_hundred_in_order() {
     let mut shop = Shop::new();
     let tea = shop.product("Tea", &[("Standard", "2.35")])[0];
     shop.freeze_clock(NOW);
-    break_daily_backup(&shop);
+    open_drawer_then_break_daily_backup(&mut shop);
     let path = failures_path(&shop);
     fs::create_dir_all(&shop.paths.logs).unwrap();
     let entry = |n| json!({"at_utc": NOW, "kind": "print_failed", "code": "printer_missing", "detail": format!("Entry {n}")});
@@ -142,7 +144,7 @@ fn an_unwritable_logs_directory_leaves_the_sale_and_warning_intact() {
     let mut shop = Shop::new();
     let tea = shop.product("Tea", &[("Standard", "2.35")])[0];
     shop.freeze_clock(NOW);
-    break_daily_backup(&shop);
+    open_drawer_then_break_daily_backup(&mut shop);
     fs::write(&shop.paths.logs, b"not a directory").unwrap();
 
     let sold = shop.sell_cash(&[(tea, 2, "2.35")], "4.70", "5.00");
@@ -159,7 +161,10 @@ fn an_unwritable_logs_directory_leaves_the_sale_and_warning_intact() {
 fn daily_backup_pruning_logs_the_exact_warning_counts() {
     let mut shop = Shop::new();
     let tea = shop.product("Tea", &[("Standard", "2.35")])[0];
-    let copy = shop.make_daily_copy("2026-11-28T09:30:00.000000Z");
+    let yesterday = "2026-11-28T09:30:00.000000Z";
+    let copy = shop.make_daily_copy(yesterday);
+    shop.freeze_clock(yesterday);
+    shop.open_drawer("0.00");
     fs::write(copy.with_file_name("unrecognized.txt"), b"keep this").unwrap();
     shop.freeze_clock(NOW);
     shop.sell_cash(&[(tea, 1, "2.35")], "2.35", "2.35");
@@ -186,6 +191,7 @@ fn a_failed_receipt_print_preserves_its_error_and_records_it() {
     let mut shop = Shop::new();
     let tea = shop.product("Tea", &[("Standard", "2.35")])[0];
     shop.freeze_clock(NOW);
+    shop.open_drawer("0.00");
     let sold = shop.sell_cash(&[(tea, 1, "2.35")], "2.35", "2.35");
     shop.printer().fail_with(Some(FakeFailure::Missing));
 

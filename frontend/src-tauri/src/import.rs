@@ -558,14 +558,13 @@ fn columns(
                 mapped.to_owned()
             };
             let synthetic = !source_columns.contains(&mapped);
-            // New columns the old shop never had stay empty. `0002` added the cash received:
-            // imported sales have none.
             if synthetic
                 && !matches!(
                     (to, name.as_str()),
                     ("sales", "cash_received_cents")
                         | ("debt_payments", "client_reference")
                         | ("sale_payments", "debt_payment_id")
+                        | ("register_sessions", "opening_difference_cents")
                 )
             {
                 return Err(Failure::at("unmapped_column", from, None, &mapped));
@@ -1472,6 +1471,7 @@ mod tests {
                 "sales.cash_received_cents",
                 "debt_payments.client_reference",
                 "sale_payments.debt_payment_id",
+                "register_sessions.opening_difference_cents",
             ]
         );
     }

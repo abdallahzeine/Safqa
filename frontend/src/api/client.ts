@@ -238,7 +238,7 @@ export const api = {
   getCustomerHistory: (customer: string) => authed('customer_ledger', { customer }),
 
   // Cash drawer (opening it and cash in/out go through the recorder)
-  getCurrentRegister: () => authed('register_current', {}),
+  getCurrentRegister: (input: CommandInput<'register_current'> = {}) => authed('register_current', input),
   allRegisterSessions: () => authed('register_sessions', {}),
   allRegisterMovements: (sessionId?: number) =>
     authed('register_movements', sessionId === undefined ? {} : { session: sessionId }),

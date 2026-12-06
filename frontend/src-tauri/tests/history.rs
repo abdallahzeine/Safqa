@@ -3,6 +3,7 @@
 mod common;
 
 use common::Shop;
+use rusqlite::Connection;
 use serde_json::{Value, json};
 
 // The id of the sale inside a `sale_create` reply.
@@ -80,9 +81,30 @@ fn cancelling_refunds_all_the_cash_taken_in_the_drawer_open_now() {
     let debt = debts[0]["id"].as_i64().expect("Ali's debt id");
     shop.receive(debt, "20.00", "cash");
     // Close drawer A (the count does not matter here) and open drawer B.
-    shop.call("register_close", json!({"id": drawer_a, "counted_total": "60.00"}))
-        .expect("register_close");
-    let drawer_b = shop.open_drawer("0.00");
+    shop.call(
+        "register_close",
+        json!({"id": drawer_a, "counted_total": "60.00"}),
+    )
+    .expect("register_close");
+    let drawer_b = shop.open_drawer("59.99");
+    assert_eq!(
+        shop.call_err("sale_cancel", json!({"id": sale})).0,
+        "insufficient_drawer_cash"
+    );
+    assert_eq!(sale_in_history(&mut shop, sale)["is_cancelled"], false);
+    assert_eq!(
+        shop.call("debt_get", json!({"id": debt})).unwrap()["remaining_balance"],
+        "40.00"
+    );
+    assert!(drawer_movements(&mut shop, drawer_b).is_empty());
+    shop.call(
+        "cash_movement_create",
+        json!({
+            "client_reference": uuid::Uuid::new_v4().to_string(),
+            "session": drawer_b, "kind": "cash_in", "amount": "0.01", "reason": "Change"
+        }),
+    )
+    .unwrap();
     let a_before = drawer_movements(&mut shop, drawer_a).len();
 
     cancel(&mut shop, sale);
@@ -96,7 +118,9 @@ fn cancelling_refunds_all_the_cash_taken_in_the_drawer_open_now() {
     assert_eq!(a_movements.len(), a_before);
     assert!(cash_outs(&a_movements).is_empty());
     // Ali no longer owes anything.
-    let ali = shop.call("debt_get", json!({"id": debt})).expect("debt_get");
+    let ali = shop
+        .call("debt_get", json!({"id": debt}))
+        .expect("debt_get");
     assert_eq!(ali["status"], "cancelled");
     assert_eq!(ali["remaining_balance"], "0.00");
     // The sale keeps its numbers for the history.
@@ -151,8 +175,11 @@ fn a_cash_sale_cannot_be_cancelled_with_no_drawer_open() {
     let drawer = shop.open_drawer("0.00");
     let sold = shop.sell(&[(tea, 1, "100.00")], "100.00", "cash", None);
     let sale = sale_id(&sold);
-    shop.call("register_close", json!({"id": drawer, "counted_total": "100.00"}))
-        .expect("register_close");
+    shop.call(
+        "register_close",
+        json!({"id": drawer, "counted_total": "100.00"}),
+    )
+    .expect("register_close");
 
     let (code, _details) = shop.call_err("sale_cancel", json!({"id": sale}));
 
@@ -185,8 +212,25 @@ fn a_cashier_cannot_cancel_a_sale() {
 fn cash_never_put_in_a_drawer_is_refunded_with_no_drawer_open() {
     let mut shop = Shop::new();
     let tea = shop.product("Tea", &[("Standard", "10.00")])[0];
+    let drawer = shop.open_drawer("0.00");
     let sold = shop.sell(&[(tea, 1, "10.00")], "10.00", "cash", None);
-    assert_eq!(sold["cash_attached"], false);
+    // Model an old payment saved before the drawer was required.
+    Connection::open(&shop.paths.database)
+        .unwrap()
+        .execute(
+            "DELETE FROM register_movements WHERE session_id=?1",
+            [drawer],
+        )
+        .unwrap();
+    shop.call(
+        "register_close",
+        json!({"id": drawer, "counted_total": "0.00"}),
+    )
+    .unwrap();
+    assert_eq!(
+        sale_in_history(&mut shop, sale_id(&sold))["payments"][0]["cash_attached"],
+        false
+    );
 
     let reply = cancel(&mut shop, sale_id(&sold));
 
@@ -205,17 +249,30 @@ fn cancelling_takes_out_of_the_drawer_only_the_cash_that_went_into_one() {
     let tea = shop.product("Tea", &[("Standard", "10.00")])[0];
     let first = shop.open_drawer("0.00");
     let sold = shop.sell(&[(tea, 1, "10.00")], "4.00", "cash", Some("Ali"));
+    let debts = shop.call("debts_list", json!({})).expect("debts_list");
+    let debt = debts[0]["id"].as_i64().expect("Ali's debt id");
+    shop.receive(debt, "2.00", "cash");
+    // Model an old cash collection that was saved outside the drawer.
+    Connection::open(&shop.paths.database)
+        .unwrap()
+        .execute(
+            "DELETE FROM register_movements WHERE kind='debt_payment'",
+            [],
+        )
+        .unwrap();
     shop.call(
         "register_close",
         json!({"id": first, "counted_total": "4.00"}),
     )
-    .expect("register_close");
-    let debts = shop.call("debts_list", json!({})).expect("debts_list");
-    let debt = debts[0]["id"].as_i64().expect("Ali's debt id");
-    assert_eq!(
-        shop.receive(debt, "2.00", "cash")["payment"]["cash_attached"],
-        false
-    );
+    .unwrap();
+    let history = sale_in_history(&mut shop, sale_id(&sold));
+    let payment = history["payments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|payment| payment["amount"] == "2.00")
+        .unwrap();
+    assert_eq!(payment["cash_attached"], false);
     let second = shop.open_drawer("10.00");
 
     cancel(&mut shop, sale_id(&sold));

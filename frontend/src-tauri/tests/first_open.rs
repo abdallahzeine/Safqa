@@ -41,7 +41,8 @@ fn relocated_completed_setup_opens_and_upgrades() {
     connection
         .execute_batch(
             "ALTER TABLE sales DROP COLUMN cash_received_cents;
-             DELETE FROM schema_migrations WHERE version = 2;
+             ALTER TABLE register_sessions DROP COLUMN opening_difference_cents;
+             DELETE FROM schema_migrations WHERE version > 1;
              PRAGMA user_version = 1;",
         )
         .expect("recreate the v1 schema");

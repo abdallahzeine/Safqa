@@ -342,16 +342,55 @@ fn a_lost_reply_can_be_looked_up_by_its_reference() {
     assert_eq!(unknown["state"], "absent");
 }
 
-// 9. With no drawer open, a cash sale is still saved; it just is not counted in a drawer.
 #[test]
-fn a_cash_sale_with_no_drawer_open_is_still_saved() {
-    let (mut shop, tea, _cake) = shop_without_drawer();
+fn a_closed_drawer_refuses_cash_but_allows_card_and_pay_later() {
+    let (mut shop, tea, _) = shop_without_drawer();
+    let lines = [(tea, 1, "100.00")];
+    let cash = sale_input(&Uuid::new_v4().to_string(), &lines, "100.00", "cash", None);
+    let partial = sale_input(
+        &Uuid::new_v4().to_string(),
+        &lines,
+        "20.00",
+        "cash",
+        Some("Ali"),
+    );
+    for input in [&cash, &partial] {
+        assert_eq!(
+            shop.call_err("sale_create", input.clone()).0,
+            "register_required"
+        );
+    }
+    assert_eq!(sales_count(&mut shop), 0);
+    assert!(all_debts(&mut shop).is_empty());
 
-    let sold = shop.sell(&[(tea, 1, "100.00")], "100.00", "cash", None);
+    shop.sell(&lines, "100.00", "card", None);
+    shop.sell(&lines, "20.00", "card", Some("Hana"));
+    shop.sell(&lines, "0.00", "cash", Some("Ali"));
+    assert_eq!(sales_count(&mut shop), 3);
 
-    assert_eq!(sold["sale"]["status"], "paid");
-    assert_eq!(sold["cash_attached"], false);
-    assert_eq!(sales_count(&mut shop), 1);
+    let drawer = shop.open_drawer("0.00");
+    assert_eq!(
+        shop.call("sale_create", cash.clone()).unwrap()["cash_attached"],
+        true
+    );
+    assert_eq!(
+        shop.call("sale_create", partial).unwrap()["cash_attached"],
+        true
+    );
+    shop.call(
+        "register_close",
+        json!({"id": drawer, "counted_total": "120.00"}),
+    )
+    .unwrap();
+    assert_eq!(shop.call("sale_create", cash).unwrap()["duplicate"], true);
+    assert_eq!(
+        shop.call("register_movements", json!({"session": drawer}))
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
 }
 
 // 10. The first sale of the day makes one backup copy. More sales that day add none. The
@@ -366,12 +405,12 @@ fn the_first_sale_of_the_day_makes_exactly_one_backup() {
         "no backup before any sale"
     );
 
-    shop.sell(&[(tea, 1, "100.00")], "100.00", "cash", None);
+    shop.sell(&[(tea, 1, "100.00")], "100.00", "card", None);
     assert_eq!(files_under(&backups).len(), 1);
     assert_eq!(shop.backup_warning(), None);
 
     shop.freeze_clock("2026-11-22T15:00:00.000000Z");
-    shop.sell(&[(tea, 1, "100.00")], "100.00", "cash", None);
+    shop.sell(&[(tea, 1, "100.00")], "100.00", "card", None);
     assert_eq!(files_under(&backups).len(), 1);
     assert_eq!(sales_count(&mut shop), 2);
 
@@ -418,7 +457,7 @@ fn a_daily_backup_that_cannot_be_written_warns_the_window_and_still_saves_the_sa
     let daily = backups.join("daily");
     std::fs::write(&daily, b"not a folder").unwrap();
 
-    let sold = shop.sell(&[(tea, 1, "100.00")], "100.00", "cash", None);
+    let sold = shop.sell(&[(tea, 1, "100.00")], "100.00", "card", None);
 
     assert_eq!(sold["sale"]["order_number"], 1);
     assert_eq!(
@@ -430,7 +469,7 @@ fn a_daily_backup_that_cannot_be_written_warns_the_window_and_still_saves_the_sa
     assert_eq!(sales_count(&mut shop), 1);
 
     // Still broken: the next sale warns again, because there is still no copy today.
-    shop.sell(&[(tea, 1, "100.00")], "100.00", "cash", None);
+    shop.sell(&[(tea, 1, "100.00")], "100.00", "card", None);
     assert_eq!(
         shop.backup_warning(),
         Some(&json!({"code": "invalid_backup"}))
@@ -438,7 +477,7 @@ fn a_daily_backup_that_cannot_be_written_warns_the_window_and_still_saves_the_sa
 
     // Once the folder can be made, the next sale writes the copy and the warning stops.
     std::fs::remove_file(&daily).unwrap();
-    shop.sell(&[(tea, 1, "100.00")], "100.00", "cash", None);
+    shop.sell(&[(tea, 1, "100.00")], "100.00", "card", None);
     assert_eq!(shop.backup_warning(), None);
     assert_eq!(files_under(&daily).len(), 1);
     assert_eq!(sales_count(&mut shop), 3);

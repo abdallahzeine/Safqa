@@ -3,6 +3,7 @@ import { apiErrorCode, errorMessage } from '../api/client';
 import { runWithRecovery } from '../api/runWithRecovery';
 import { useAuth } from '../auth/AuthContext';
 import { useLanguage } from '../i18n/useLanguage';
+import { formatMoney } from '../utils/format';
 import { formatWire, parseMoney } from '../utils/money';
 import { Banner } from './Banner';
 import { useBanner } from './useBanner';
@@ -20,14 +21,16 @@ import { Button, Field } from './ui';
  * form (the form may sit in a dialog); a lost reply goes to the page banner, because the form is done.
  */
 export default function OpenDrawerForm({
+  lastCounted,
   onChanged,
   onCancel,
 }: {
+  lastCounted: string | null;
   onChanged: () => void | Promise<void>;
   /** When given, a Cancel button sits beside Open (for the dialog). */
   onCancel?: () => void;
 }) {
-  const { t } = useLanguage();
+  const { t, lang, currency } = useLanguage();
   const { recorder } = useAuth();
   const { showError, clearError } = useBanner();
   const [openFloat, setOpenFloat] = useState('0.00');
@@ -77,6 +80,9 @@ export default function OpenDrawerForm({
         void handleOpen();
       }}
     >
+      {lastCounted !== null && (
+        <p className="text-sm">{t.register.lastCounted}: <b>{formatMoney(lastCounted, lang, currency)}</b></p>
+      )}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
         <Field
           label={t.register.openingFloat}

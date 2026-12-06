@@ -9,7 +9,8 @@ use crate::{
     error::{ApiError, Result},
     money::Money,
     register::{
-        ReasonKind, RegisterBackupWarning, daily_backup_warning, shop_language, system_reason,
+        ReasonKind, RegisterBackupWarning, daily_backup_warning, ensure_drawer_cash,
+        require_open_drawer, shop_language, system_reason,
     },
     sales::{SALE_HEADERS, SaleProjector},
     state::{Gate, Store},
@@ -72,8 +73,7 @@ fn prepare(transaction: &Transaction<'_>, id: Id) -> Result<Cancellation> {
         });
     }
 
-    // Only cash that went into a drawer comes out of one. Cash taken with no drawer open is
-    // given back with no movement.
+    // Imported and older unattached payments never entered a drawer.
     let cash = sale
         .payments
         .iter()
@@ -83,19 +83,8 @@ fn prepare(transaction: &Transaction<'_>, id: Id) -> Result<Cancellation> {
     let refund = if cash == Money::ZERO {
         None
     } else {
-        let mut statement =
-            transaction.prepare("SELECT id FROM register_sessions WHERE status='open'")?;
-        let mut sessions = statement.query([])?;
-        let open = sessions.next()?.ok_or_else(|| {
-            ApiError::new(
-                "register_required",
-                "Open a cash session to refund this sale.",
-            )
-        })?;
-        let session = stored_id(open.get(0)?)?;
-        if sessions.next()?.is_some() {
-            return Err(storage_error());
-        }
+        let session = require_open_drawer(transaction)?;
+        ensure_drawer_cash(transaction, session, cash)?;
         Some((session, cash))
     };
 

@@ -1,7 +1,7 @@
 //! Collect a debt and save its original result in the same transaction.
 #![cfg(windows)]
 
-use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
+use rusqlite::{Transaction, TransactionBehavior, params};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -16,7 +16,7 @@ use crate::{
     operations::{self, DEBT_PAYMENT_CREATE},
     register::{
         ReasonKind, RegisterBackupWarning, daily_backup_warning, ensure_drawer_capacity,
-        shop_language, system_reason, validate_reference,
+        require_open_drawer, shop_language, system_reason, validate_reference,
     },
     sales::{SALE_HEADERS, SaleProjector},
     state::{Gate, Store},
@@ -189,16 +189,7 @@ fn prepare_collection(
         })
         .transpose()?;
     let session = if input.method == Method::Cash {
-        transaction
-            .query_row(
-                "SELECT id FROM register_sessions WHERE status='open'",
-                [],
-                |row| row.get(0),
-            )
-            .optional()?
-            .map(Id::new)
-            .transpose()
-            .map_err(|_| storage_error())?
+        Some(require_open_drawer(transaction)?)
     } else {
         None
     };
@@ -227,7 +218,7 @@ fn collect(
         Method::Other => "other",
     };
     if let Some(session) = collection.session {
-        ensure_drawer_capacity(transaction, session.value(), amount, "amount")?;
+        ensure_drawer_capacity(transaction, session, amount, "amount")?;
     }
     let payment_id: i64 = transaction.query_row(
         "INSERT INTO debt_payments(debt_id, amount_cents, method, occurred_at, recorded_by, client_reference)
@@ -325,15 +316,6 @@ fn collect(
             json!({"amount": input.amount, "remaining": sale.remaining, "via_debt": true}),
         )?;
     }
-    if input.method == Method::Cash && collection.session.is_none() {
-        write_audit(
-            "update",
-            "debt",
-            debt_id,
-            json!({"cash_attach_missed": true, "amount": input.amount}),
-        )?;
-    }
-
     let debt = project_debt(transaction, input.debt)?.ok_or_else(storage_error)?;
     let payment = debt
         .payments

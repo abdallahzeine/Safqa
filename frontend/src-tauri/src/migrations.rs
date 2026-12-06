@@ -19,7 +19,13 @@ pub const MIGRATIONS: &[Migration] = &[
         sha256: "a92ddedb4fc6f4c107622baf07746dcabd644ae56247ca05153fab413ee0f45c",
         sql: include_str!("../migrations/0002_cash_received.sql"),
     },
+    Migration {
+        version: 3,
+        name: "0003_register_opening_difference.sql",
+        sha256: "de3feed55a87290d211031603079f0e7c8358b1cb471bff5ac4eb0ad481eb5df",
+        sql: include_str!("../migrations/0003_register_opening_difference.sql"),
+    },
 ];
 
-pub const SCHEMA_VERSION: u32 = 2;
+pub const SCHEMA_VERSION: u32 = 3;
 pub const APPLICATION_ID: i64 = 0x53465141;

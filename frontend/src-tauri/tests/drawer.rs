@@ -115,7 +115,7 @@ fn reopening_the_shop_preserves_the_cash_movement_and_the_exact_closeout() {
     );
 
     // What the Register page reads straight after closing.
-    let nothing_open = json!({"session": null, "summary": null});
+    let nothing_open = json!({"session": null, "summary": null, "last_counted_total": "20.00"});
     assert_eq!(
         shop.call("register_current", json!({})).unwrap(),
         nothing_open
@@ -455,4 +455,119 @@ fn only_cash_movements_count_toward_the_drawer_totals() {
         .expect("register_close");
     assert_eq!(closed["summary"]["expected"], "13.00");
     assert_eq!(closed["summary"]["difference"], "0.00");
+}
+
+#[test]
+fn the_next_open_compares_with_the_saved_count_and_the_close_stays_blind() {
+    let mut shop = Shop::new();
+    let first = shop
+        .call(
+            "register_open",
+            json!({
+                "opening_float": "25.00", "client_reference": Uuid::new_v4().to_string(),
+            }),
+        )
+        .unwrap();
+    assert_eq!(
+        first["session"].get("opening_difference"),
+        Some(&Value::Null)
+    );
+    let id = first["session"]["id"].as_i64().unwrap();
+    let before = shop
+        .call("register_current", json!({"blind": true}))
+        .unwrap();
+    assert_eq!(before["session"]["id"], id);
+    assert_eq!(before["summary"], Value::Null);
+    assert_eq!(before.get("last_counted_total"), Some(&Value::Null));
+
+    let closed = shop
+        .call(
+            "register_close",
+            json!({"id": id, "counted_total": "20.00"}),
+        )
+        .unwrap();
+    assert_eq!(closed["summary"]["expected"], "25.00");
+    assert_eq!(closed["summary"]["counted"], "20.00");
+    assert_eq!(closed["summary"]["difference"], "-5.00");
+    assert_eq!(
+        shop.call("register_current", json!({"blind": true}))
+            .unwrap()["last_counted_total"],
+        "20.00"
+    );
+
+    shop.add_cashier("sara");
+    shop.login("sara", "password2");
+    let input = json!({"opening_float": "18.50", "client_reference": Uuid::new_v4().to_string()});
+    let next = shop.call("register_open", input.clone()).unwrap();
+    let id = next["session"]["id"].as_i64().unwrap();
+    assert_eq!(next["session"]["opening_difference"], "-1.50");
+    assert_eq!(next["session"]["opened_by_username"], "sara");
+    let closed = shop
+        .call(
+            "register_close",
+            json!({"id": id, "counted_total": "18.50"}),
+        )
+        .unwrap();
+    assert_eq!(closed["session"]["opening_difference"], "-1.50");
+    assert_eq!(closed["summary"]["expected"], "18.50");
+    assert_eq!(
+        shop.call("register_open", input).unwrap()["session"],
+        next["session"]
+    );
+
+    shop.login(OWNER, OWNER_PASSWORD);
+    let audits = shop.call("audit_list", json!({})).unwrap();
+    let opening = audits
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| {
+            entry["entity_type"] == "register_session"
+                && entry["entity_id"] == id
+                && entry["action"] == "create"
+        })
+        .unwrap();
+    let details: Value = serde_json::from_str(opening["details"].as_str().unwrap()).unwrap();
+    assert_eq!(details["opening_difference"], "-1.50");
+    assert_eq!(opening["username"], "sara");
+    let receipt = shop.call("register_receipt", json!({"id": id})).unwrap();
+    let receipt = receipt["receipt"].as_str().unwrap();
+    assert!(
+        receipt
+            .lines()
+            .any(|line| line.contains("Opening difference") && line.contains("-1.50"))
+    );
+    assert!(receipt.contains("sara"));
+}
+
+#[test]
+fn a_payout_cannot_exceed_expected_cash_and_an_exact_payout_replays_once() {
+    let mut shop = Shop::new();
+    let drawer = shop.open_drawer("10.00");
+    move_cash(&mut shop, drawer, "cash_in", "2.00", "Change");
+    let mut payout = json!({
+        "client_reference": Uuid::new_v4().to_string(), "session": drawer,
+        "kind": "cash_out", "amount": "12.01", "reason": "Supplies",
+    });
+    assert_eq!(
+        shop.call_err("cash_movement_create", payout.clone()).0,
+        "insufficient_drawer_cash"
+    );
+    payout["amount"] = json!("12.00");
+    assert_eq!(
+        shop.call("cash_movement_create", payout.clone()).unwrap()["duplicate"],
+        false
+    );
+    assert_eq!(
+        shop.call("cash_movement_create", payout).unwrap()["duplicate"],
+        true
+    );
+    let closed = shop
+        .call(
+            "register_close",
+            json!({"id": drawer, "counted_total": "0.00"}),
+        )
+        .unwrap();
+    assert_eq!(closed["summary"]["expected"], "0.00");
+    assert_eq!(closed["summary"]["cash_out_total"], "12.00");
 }

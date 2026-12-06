@@ -12,7 +12,7 @@
     "app_status": {
       "dataset_epoch": "0b6f1d2e-3c4a-4b5d-8e9f-a1b2c3d4e5f6",
       "reason": null,
-      "schema_version": 2,
+      "schema_version": 3,
       "state": "ready"
     },
     "operation_lookup": {
@@ -80,6 +80,7 @@
       }
     ],
     "register_current": {
+      "last_counted_total": null,
       "session": {
         "closed_at": null,
         "closed_by": null,
@@ -92,6 +93,7 @@
         "opened_at": "2026-11-29T09:30:00.123456Z",
         "opened_by": 1,
         "opened_by_username": "owner",
+        "opening_difference": null,
         "opening_float": "100.00",
         "opening_note": "",
         "status": "open"
