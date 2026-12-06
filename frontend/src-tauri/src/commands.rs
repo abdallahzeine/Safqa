@@ -99,6 +99,72 @@ pub async fn auth_reset_password(
 }
 
 #[tauri::command]
+pub async fn auth_activity(
+    state: tauri::State<'_, AppState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<()> {
+    let body = json_body(&request)?;
+    state
+        .blocking(move |store| auth_commands::auth_activity(store, body))
+        .await
+}
+
+#[tauri::command]
+pub async fn auth_lock(
+    state: tauri::State<'_, AppState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<()> {
+    let body = json_body(&request)?;
+    state
+        .blocking(move |store| auth_commands::auth_lock(store, body))
+        .await
+}
+
+#[tauri::command]
+pub async fn auth_unlock(
+    state: tauri::State<'_, AppState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<AuthSession> {
+    let body = json_body(&request)?;
+    state
+        .blocking(move |store| auth_commands::auth_unlock(store, body))
+        .await
+}
+
+#[tauri::command]
+pub async fn auth_recover(
+    state: tauri::State<'_, AppState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<dto::Recovered> {
+    let body = json_body(&request)?;
+    state
+        .blocking(move |store| auth_commands::auth_recover(store, body))
+        .await
+}
+
+#[tauri::command]
+pub async fn recovery_code_get(
+    state: tauri::State<'_, AppState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<dto::RecoveryCodeStatus> {
+    let body = json_body(&request)?;
+    state
+        .blocking(move |store| auth_commands::recovery_code_get(store, body))
+        .await
+}
+
+#[tauri::command]
+pub async fn recovery_code_create(
+    state: tauri::State<'_, AppState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<dto::RecoveryCodeCreated> {
+    let body = json_body(&request)?;
+    state
+        .blocking(move |store| auth_commands::recovery_code_create(store, body))
+        .await
+}
+
+#[tauri::command]
 pub async fn users_list(
     state: tauri::State<'_, AppState>,
     request: tauri::ipc::Request<'_>,
@@ -699,7 +765,7 @@ pub async fn recovery_retry(
 pub async fn setup_create(
     state: tauri::State<'_, AppState>,
     request: tauri::ipc::Request<'_>,
-) -> Result<AppStatus> {
+) -> Result<dto::SetupCreated> {
     let body = json_body(&request)?;
     state
         .blocking(move |store| maintenance_commands::setup_create(store, body))

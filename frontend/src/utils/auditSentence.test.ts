@@ -37,3 +37,42 @@ test('describes the opening difference in the drawer audit', () => {
   expect(sentence('create', 'register_session', { opening_difference: '-1.50' }))
     .toBe('opened the drawer with an opening difference of -1.50');
 });
+
+test('describes catalog changes with old and new values', () => {
+  expect(sentence('create', 'product', { name: 'Tea', category: 'Drinks', is_active: true, variants: [] }))
+    .toBe('added product Tea');
+  expect(sentence('update', 'product', { name: { from: 'Tea', to: 'Green tea' }, category: { from: 'Drinks', to: '' } }, 'Green tea'))
+    .toBe('renamed product Tea to Green tea; changed the category of Green tea from Drinks to none');
+  expect(sentence('update', 'product', { is_active: { from: true, to: false } }, 'Tea'))
+    .toBe('turned off product Tea');
+  expect(sentence('create', 'variant', { product: 'Tea', name: 'Large', price: '5.00', is_active: true }))
+    .toBe('added size Large to Tea at 5.00');
+  expect(sentence('update', 'variant', { product: 'Tea', name: 'Large', price: { from: '4.00', to: '5.00' } }))
+    .toBe('changed the price of Tea (Large) from 4.00 to 5.00');
+  expect(sentence('update', 'variant', { product: 'Tea', name: 'Big', renamed_from: 'Large', is_active: { from: true, to: false } }))
+    .toBe('renamed size Large of Tea to Big; turned off size Big of Tea');
+  expect(sentence('delete', 'variant', { product: 'Tea', name: 'Big', price: '2.00', forced: false, deleted: true, deactivated: false }))
+    .toBe('removed size Big of Tea');
+});
+
+test('describes settings changes in plain words', () => {
+  expect(sentence('update', 'setting', { key: 'shop_name', from: 'Test', to: 'Corner' }))
+    .toBe('changed the shop name from Test to Corner');
+  expect(sentence('update', 'setting', { key: 'idle_lock_minutes', from: null, to: '15' }))
+    .toBe('set the idle lock time to 15 minutes');
+  expect(sentence('update', 'setting', { key: 'language', from: 'ar', to: 'en' }))
+    .toBe('changed the shop language from Arabic to English');
+  expect(sentence('update', 'setting', { key: 'auto_print', from: '0', to: '1' }))
+    .toBe('changed automatic printing from off to on');
+  expect(sentence('update', 'setting', { key: 'printer_name', from: '', to: 'Counter' }))
+    .toBe('changed the printer from Windows default to Counter');
+  expect(sentence('update', 'setting', { key: 'mystery', from: 'a', to: 'b' }))
+    .toBe('changed a setting');
+});
+
+test('describes the recovery code without showing it', () => {
+  expect(sentence('update', 'user', { recovery_code_created: true }, 'owner'))
+    .toBe('made a new recovery code for owner');
+  expect(sentence('update', 'user', { password_recovered: true }, 'owner'))
+    .toBe('reset the password of owner with the recovery code');
+});

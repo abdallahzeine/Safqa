@@ -4,11 +4,11 @@
 
 use crate::{
     db::{self, Identity, Paths},
-    dto::{AppStatus, Language, RecoveryReason, SetupCreate},
+    dto::{Language, RecoveryReason, SetupCreate, SetupCreated},
     error::{ApiError, Result},
     maintenance,
     migrations::{APPLICATION_ID, MIGRATIONS, SCHEMA_VERSION},
-    password,
+    password, recovery,
     state::{Mode, Store},
     time::UtcMicros,
 };
@@ -339,7 +339,19 @@ fn settings<'a>(input: &'a Input<'_>) -> [(&'static str, &'a str); 7] {
     ]
 }
 
-fn bootstrap(db: &Connection, input: &Input<'_>, hash: &str, now: UtcMicros) -> Result<Identity> {
+/// The owner's password hash and the recovery code's hash, both made before any storage.
+struct Hashes<'a> {
+    password: &'a str,
+    code: &'a str,
+}
+
+fn bootstrap(
+    db: &Connection,
+    input: &Input<'_>,
+    hashes: &Hashes<'_>,
+    now: UtcMicros,
+) -> Result<Identity> {
+    let hash = hashes.password;
     if MIGRATIONS.len() != SCHEMA_VERSION as usize {
         return Err(ApiError::internal());
     }
@@ -386,18 +398,28 @@ fn bootstrap(db: &Connection, input: &Input<'_>, hash: &str, now: UtcMicros) -> 
     let details =
         serde_json::json!({"username":input.username,"role":"admin","bootstrap":true}).to_string();
     db.execute("INSERT INTO audit_log(user_id,action,entity_type,entity_id,occurred_at,details_json) VALUES(NULL,'create','user',?1,?2,?3)", params![owner,now.value(),details])?;
+    recovery::store_code(db, owner, hashes.code, now.value())?;
     db.pragma_update(None, "application_id", APPLICATION_ID)?;
     db.pragma_update(None, "user_version", SCHEMA_VERSION)?;
-    validate_bootstrap(db, input, hash, now)?;
+    validate_bootstrap(db, input, hashes, now)?;
     db::validate(db).map_err(|_| ApiError::internal())
 }
 
 fn validate_bootstrap(
     db: &Connection,
     input: &Input<'_>,
-    hash: &str,
+    hashes: &Hashes<'_>,
     now: UtcMicros,
 ) -> Result<()> {
+    let hash = hashes.password;
+    let valid: bool = db.query_row(
+        "SELECT (SELECT count(*) FROM recovery_codes)=1 AND EXISTS(SELECT 1 FROM recovery_codes r          JOIN users u ON u.id=r.user_id WHERE r.id=1 AND u.username=?1 COLLATE BINARY          AND r.code_hash=?2 AND r.created_at=?3 AND r.failed_attempts=0 AND r.retry_at IS NULL)",
+        params![input.username, hashes.code, now.value()],
+        |row| row.get(0),
+    )?;
+    if !valid {
+        return Err(ApiError::internal());
+    }
     let valid: bool = db.query_row("SELECT (SELECT count(*) FROM users)=1 AND (SELECT count(*) FROM user_profiles)=1 AND (SELECT count(*) FROM settings)=7 AND (SELECT count(*) FROM audit_log)=1 AND (SELECT count(*) FROM app_meta)=4 AND EXISTS(SELECT 1 FROM users u JOIN user_profiles p ON p.user_id=u.id JOIN audit_log a ON a.entity_id=u.id WHERE u.username=?1 COLLATE BINARY AND u.password_hash=?2 AND u.first_name='' AND u.last_name='' AND u.email='' AND u.is_staff=0 AND u.is_active=1 AND u.is_superuser=0 AND u.date_joined=?3 AND u.last_login IS NULL AND p.role='admin' AND p.must_change_password=0 AND a.user_id IS NULL AND a.action='create' AND a.entity_type='user' AND a.occurred_at=?3 AND a.details_json=?4)", params![input.username,hash,now.value(),serde_json::json!({"username":input.username,"role":"admin","bootstrap":true}).to_string()], |row| row.get(0))?;
     if !valid {
         return Err(ApiError::internal());
@@ -441,13 +463,22 @@ fn validate_bootstrap(
 pub fn build_staging(paths: &Paths, input: &SetupCreate) -> Result<PreparedSetup> {
     let clean = validated(input)?;
     let hash = password::hash_password(&input.password)?;
+    let code_hash = recovery::hash_code(&recovery::new_code())?;
     let mut storage = Storage::open(paths)?;
-    build_validated(&mut storage, &clean, &hash)
+    let hashes = Hashes {
+        password: &hash,
+        code: &code_hash,
+    };
+    build_validated(&mut storage, &clean, &hashes)
 }
 
 // Shared builder body: validation and the single password hash precede storage
 // creation in both callers. Neither this helper nor its metadata authorizes setup.
-fn build_validated(storage: &mut Storage, clean: &Input<'_>, hash: &str) -> Result<PreparedSetup> {
+fn build_validated(
+    storage: &mut Storage,
+    clean: &Input<'_>,
+    hashes: &Hashes<'_>,
+) -> Result<PreparedSetup> {
     let staging = storage.paths.staging.clone();
     if !exists(&staging)? {
         fs::create_dir(&staging)?;
@@ -475,7 +506,7 @@ fn build_validated(storage: &mut Storage, clean: &Input<'_>, hash: &str) -> Resu
         db::configure(&connection)?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let now = UtcMicros::now();
-        let identity = bootstrap(&transaction, clean, hash, now)?;
+        let identity = bootstrap(&transaction, clean, hashes, now)?;
         storage.absent_live()?;
         transaction.commit()?;
         Ok((identity, now))
@@ -507,7 +538,7 @@ fn build_validated(storage: &mut Storage, clean: &Input<'_>, hash: &str) -> Resu
         if current != identity {
             return Err(ApiError::internal());
         }
-        validate_bootstrap(&connection, clean, hash, now)
+        validate_bootstrap(&connection, clean, hashes, now)
     })();
     let closed = connection
         .close()
@@ -578,12 +609,14 @@ fn failed_setup(store: &mut Store, error: &ApiError) {
 
 /// Internal Windows setup. Caller owns the Store lock, single-instance exclusion
 /// and app-local ACLs. Ready is storage availability; normal login follows.
-pub fn setup_create(store: &mut Store, input: &SetupCreate) -> Result<AppStatus> {
+pub fn setup_create(store: &mut Store, input: &SetupCreate) -> Result<SetupCreated> {
     first_run(store)?;
     let clean = validated(input)?;
     let binding = store.candidate_binding;
     let mut storage = Storage::preflight(&store.paths, true)?;
     let hash = password::hash_password(&input.password)?;
+    let recovery_code = recovery::new_code();
+    let code_hash = recovery::hash_code(&recovery_code)?;
     first_run(store)?;
     storage.absent_live()?;
 
@@ -592,7 +625,11 @@ pub fn setup_create(store: &mut Store, input: &SetupCreate) -> Result<AppStatus>
     store.mode = Mode::Maintenance;
     let built = (|| {
         storage.establish_root()?;
-        build_validated(&mut storage, &clean, &hash)
+        let hashes = Hashes {
+            password: &hash,
+            code: &code_hash,
+        };
+        build_validated(&mut storage, &clean, &hashes)
     })();
     drop(hash);
     let image = match built {
@@ -632,7 +669,10 @@ pub fn setup_create(store: &mut Store, input: &SetupCreate) -> Result<AppStatus>
     match attempt {
         Ok(activated) => {
             store.install_fresh(activated.database);
-            store.status()
+            Ok(SetupCreated {
+                status: store.status()?,
+                recovery_code,
+            })
         }
         Err(error) => {
             // A move may have happened. Never retry publication, restore a token,
@@ -647,7 +687,7 @@ pub fn setup_create(store: &mut Store, input: &SetupCreate) -> Result<AppStatus>
 impl crate::state::AppState {
     /// Owned credentials enter the existing blocking worker and Store mutex.
     /// This method is not a registered Tauri command.
-    pub async fn setup_create(&self, input: SetupCreate) -> Result<AppStatus> {
+    pub async fn setup_create(&self, input: SetupCreate) -> Result<SetupCreated> {
         self.blocking(move |store| setup_create(store, &input))
             .await
     }

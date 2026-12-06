@@ -3,6 +3,7 @@ macro_rules! with_commands {
     ($consumer:ident) => {
         $consumer! {
             implemented [auth_login, auth_me, auth_logout, auth_change_password, auth_reset_password],
+            implemented [auth_activity, auth_lock, auth_unlock, auth_recover, recovery_code_get, recovery_code_create],
             implemented [users_list, user_create, user_update],
             implemented [products_list, variants_list, product_save, product_set_active, product_delete],
             implemented [variant_delete],

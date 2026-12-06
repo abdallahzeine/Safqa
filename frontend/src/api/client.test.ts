@@ -14,7 +14,7 @@ import { clearMocks, mockIPC } from '@tauri-apps/api/mocks'
 import { fake } from '../test/fakeInvoke'
 import {
   activeVariants, api, apiErrorCode, authed, clearSession, currentSession,
-  errorMessage, onSignedOut, parseAuditDetails, setSession, variantLabel,
+  errorMessage, onLocked, onSignedOut, parseAuditDetails, retryAfterSeconds, setSession, variantLabel,
 } from './client'
 import { ar } from '../i18n/ar'
 import { en } from '../i18n/en'
@@ -100,6 +100,44 @@ test('a delayed reply from the owner cannot sign out the next cashier', async ()
   } finally {
     unsubscribe()
   }
+})
+
+test('a locked session keeps its id, tells the lock listeners and asks for the password', async () => {
+  setSession(OWNER_SESSION)
+  const locked = vi.fn()
+  const signedOut = vi.fn()
+  const stopLocked = onLocked(locked)
+  const stopSignedOut = onSignedOut(signedOut)
+  try {
+    fake.fail('products_list', { code: 'session_locked', message: 'The till is locked. Enter your password to continue.' })
+    const error = await api.allProducts().catch((reason: unknown) => reason)
+    expect(apiErrorCode(error)).toBe('session_locked')
+    expect(errorMessage(error, en)).toBe(en.errors.session_locked)
+    expect(currentSession()).toBe(OWNER_SESSION)
+    expect(locked).toHaveBeenCalledTimes(1)
+    expect(signedOut).not.toHaveBeenCalled()
+
+    const session = { session_id: OWNER_SESSION, locked: false, user: {
+      id: 1, username: 'owner', role: 'admin', is_active: true, must_change_password: false, is_admin: true,
+    } }
+    fake.reply('auth_unlock', session)
+    expect(await api.unlock('password1')).toEqual(session)
+    expect(fake.calls('auth_unlock')).toEqual([{ request: { session_id: OWNER_SESSION, input: { password: 'password1' } } }])
+  } finally {
+    stopLocked()
+    stopSignedOut()
+  }
+})
+
+test('forgot owner password is a public call and a wait says how long', async () => {
+  fake.reply('auth_recover', { username: 'owner', recovery_code: '7K3M-0QX9-B2RT-H8VW' })
+  expect(await api.recover('7k3m 0qx9 b2rt h8vw', 'brandnew1')).toEqual({ username: 'owner', recovery_code: '7K3M-0QX9-B2RT-H8VW' })
+  expect(fake.calls('auth_recover')).toEqual([{ input: { recovery_code: '7k3m 0qx9 b2rt h8vw', new_password: 'brandnew1' } }])
+  fake.fail('auth_recover', { code: 'too_many_attempts', message: 'Too many wrong codes.', details: { retry_after_seconds: 45 } })
+  const error = await api.recover('x', 'brandnew1').catch((reason: unknown) => reason)
+  expect(apiErrorCode(error)).toBe('too_many_attempts')
+  expect(retryAfterSeconds(error)).toBe(45)
+  expect(retryAfterSeconds(new Error('other'))).toBeNull()
 })
 
 test('the selling screen keeps the active size and its Arabic label', () => {

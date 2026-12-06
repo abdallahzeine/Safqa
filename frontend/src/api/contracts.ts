@@ -50,6 +50,12 @@ const recoveryReason = z.enum([
   'replacement_interrupted', 'storage_error',
 ])
 
+const readyStatus = z.strictObject({
+  state: z.literal('ready'),
+  schema_version: uint32,
+  dataset_epoch: datasetEpoch,
+  reason: z.null(),
+})
 export const appStatusSchema = z.discriminatedUnion('state', [
   z.strictObject({
     state: z.literal('first_run'),
@@ -57,12 +63,7 @@ export const appStatusSchema = z.discriminatedUnion('state', [
     dataset_epoch: z.null(),
     reason: z.literal('missing_database'),
   }),
-  z.strictObject({
-    state: z.literal('ready'),
-    schema_version: uint32,
-    dataset_epoch: datasetEpoch,
-    reason: z.null(),
-  }),
+  readyStatus,
   z.strictObject({
     state: z.literal('recovery'),
     schema_version: uint32.nullable(),
@@ -79,7 +80,16 @@ const posUser = z.strictObject({
   must_change_password: flag,
   is_admin: flag,
 })
-const authSession = z.strictObject({ session_id: sessionId, user: posUser })
+const authSession = z.strictObject({ session_id: sessionId, user: posUser, locked: flag })
+// Four groups of four Crockford base-32 characters, e.g. "7K3M-0QX9-B2RT-H8VW".
+export const recoveryCodeSchema = text.regex(/^[0-9A-HJKMNP-TV-Z]{4}(?:-[0-9A-HJKMNP-TV-Z]{4}){3}$/)
+const recovered = z.strictObject({ username: text, recovery_code: recoveryCodeSchema })
+const recoveryCodeStatus = z.strictObject({ created_at: utcMicrosSchema.nullable(), username: nullableText })
+const recoveryCodeCreated = z.strictObject({
+  recovery_code: recoveryCodeSchema,
+  created_at: utcMicrosSchema,
+  username: text,
+})
 const passwordReset = z.strictObject({ user: posUser, reauthenticate: flag })
 
 const variant = z.strictObject({
@@ -472,6 +482,10 @@ export const apiErrorSchema = z.discriminatedUnion('code', [
     details: z.strictObject({ field: z.literal('cash_received') }).optional(),
   }),
   errorFields.extend({
+    code: z.literal('too_many_attempts'),
+    details: z.strictObject({ retry_after_seconds: z.number().int().positive() }),
+  }),
+  errorFields.extend({
     code: z.literal('legacy_reference_unverifiable'),
     details: z.strictObject({ sale_id: idSchema }),
   }),
@@ -491,6 +505,7 @@ export const apiErrorSchema = z.discriminatedUnion('code', [
       'overpayment', 'register_required', 'insufficient_drawer_cash', 'cancelled', 'linked_amount_immutable',
       'below_paid', 'inconsistent_balance', 'register_already_open', 'register_closed',
       'printer_missing', 'print_failed', 'print_unsupported',
+      'session_locked', 'same_password', 'recovery_unavailable', 'invalid_recovery_code',
     ]),
     details: z.never().optional(),
   }),
@@ -499,6 +514,8 @@ export const apiErrorSchema = z.discriminatedUnion('code', [
 const login = z.strictObject({ username: text, password: text })
 const changePassword = z.strictObject({ current: text, new_password: text })
 const resetPassword = z.strictObject({ user_id: idSchema, new_password: text })
+const ownPassword = z.strictObject({ password: text })
+const recover = z.strictObject({ recovery_code: text, new_password: text })
 const userUpdate = byId.extend({ role: role.optional(), is_active: flag.optional() })
 
 const productFilter = z.strictObject({
@@ -534,6 +551,8 @@ const settingsSave = z.strictObject({
     // Empty means the Windows default printer. The paper is 58 or 80 mm wide.
     printer_name: text.optional(),
     paper_width: z.enum(['58', '80']).optional(),
+    // Whole minutes, 1 to 60.
+    idle_lock_minutes: text.regex(/^(?:[1-9]|[1-5]\d|60)$/).optional(),
   }),
 })
 const auditFilter = z.strictObject({
@@ -718,6 +737,12 @@ export const commandSchemas = {
   auth_logout: authenticatedCommand(empty, unitResult),
   auth_change_password: authenticatedCommand(changePassword, authSession),
   auth_reset_password: authenticatedCommand(resetPassword, passwordReset),
+  auth_activity: authenticatedCommand(empty, unitResult),
+  auth_lock: authenticatedCommand(empty, unitResult),
+  auth_unlock: authenticatedCommand(ownPassword, authSession),
+  auth_recover: publicCommand('public', recover, recovered),
+  recovery_code_get: authenticatedCommand(empty, recoveryCodeStatus),
+  recovery_code_create: authenticatedCommand(ownPassword, recoveryCodeCreated),
   users_list: authenticatedCommand(empty, posUser.array()),
   user_create: authenticatedCommand(login.extend({ role }), posUser),
   user_update: authenticatedCommand(userUpdate, posUser),
@@ -764,7 +789,7 @@ export const commandSchemas = {
   operation_lookup: authenticatedCommand(operationReference, operationLookupSchema),
   app_status: publicCommand('public', empty, appStatusSchema),
   recovery_retry: publicCommand('public', empty, appStatusSchema),
-  setup_create: publicCommand('public', setupCreate, appStatusSchema),
+  setup_create: publicCommand('public', setupCreate, readyStatus.extend({ recovery_code: recoveryCodeSchema })),
   import_prepare: publicCommand('public', importPrepare, candidate),
   import_apply: publicCommand('public', importApply, appStatusSchema),
   backup_create: authenticatedCommand(empty, backupResult),

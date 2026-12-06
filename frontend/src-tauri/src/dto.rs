@@ -201,6 +201,31 @@ pub struct PosUser {
 pub struct AuthSession {
     pub session_id: String,
     pub user: PosUser,
+    /// True when the idle lock closed this session. Only `auth_unlock` opens it again.
+    pub locked: bool,
+}
+/// What `setup_create` returns: the ready status, plus the one-time recovery code to write down.
+#[derive(Debug, Serialize)]
+pub struct SetupCreated {
+    #[serde(flatten)]
+    pub status: AppStatus,
+    pub recovery_code: String,
+}
+#[derive(Debug, Serialize)]
+pub struct RecoveryCodeStatus {
+    pub created_at: Option<UtcMicros>,
+    pub username: Option<String>,
+}
+#[derive(Debug, Serialize)]
+pub struct RecoveryCodeCreated {
+    pub recovery_code: String,
+    pub created_at: UtcMicros,
+    pub username: String,
+}
+#[derive(Debug, Serialize)]
+pub struct Recovered {
+    pub username: String,
+    pub recovery_code: String,
 }
 #[derive(Debug, Serialize)]
 pub struct Variant {
@@ -708,6 +733,18 @@ pub struct ReturnQuantity {
 pub struct Login {
     pub username: String,
     pub password: String,
+}
+/// The signed-in person's own password, for unlocking or making a new recovery code.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OwnPassword {
+    pub password: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Recover {
+    pub recovery_code: String,
+    pub new_password: String,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

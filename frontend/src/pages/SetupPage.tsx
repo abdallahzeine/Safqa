@@ -4,6 +4,7 @@ import { useAuth } from '../auth/AuthContext';
 import BootCard from '../components/BootCard';
 import CandidateConfirm from '../components/CandidateConfirm';
 import type { Candidate } from '../components/CandidateSummary';
+import RecoveryCodeNotice from '../components/RecoveryCodeNotice';
 import { useBanner } from '../components/useBanner';
 import { Button, Choice, Field } from '../components/ui';
 import { useLanguage } from '../i18n/useLanguage';
@@ -23,6 +24,8 @@ function NewShopForm({ onBack }: { onBack: () => void }) {
   const [form, setForm] = useState<NewShopFields>(EMPTY_FORM);
   const [errors, setErrors] = useState<NewShopErrors>({});
   const [busy, setBusy] = useState(false);
+  // The one-time recovery code of the shop just made; the login screen follows once it is written down.
+  const [recoveryCode, setRecoveryCode] = useState<string | null>(null);
 
   function change(patch: Partial<NewShopFields>) {
     setForm((current) => ({ ...current, ...patch }));
@@ -53,9 +56,8 @@ function NewShopForm({ onBack }: { onBack: () => void }) {
     clearError();
     setBusy(true);
     try {
-      await api.setupCreate(result.input);
-      // The shop is ready, so this lands on the login screen.
-      await refreshStatus();
+      const created = await api.setupCreate(result.input);
+      setRecoveryCode(created.recovery_code);
     } catch (err) {
       showError(errorMessage(err, t));
       // Someone already set the shop up: show where the app really is.
@@ -63,6 +65,15 @@ function NewShopForm({ onBack }: { onBack: () => void }) {
     } finally {
       setBusy(false);
     }
+  }
+
+  if (recoveryCode !== null) {
+    return (
+      <BootCard title={t.setup.newShop} showLanguageSwitch={false}>
+        {/* The shop is ready, so Continue lands on the login screen. */}
+        <RecoveryCodeNotice code={recoveryCode} onDone={() => void refreshStatus()} />
+      </BootCard>
+    );
   }
 
   return (

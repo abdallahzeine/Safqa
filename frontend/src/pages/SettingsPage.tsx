@@ -4,6 +4,7 @@ import type { DocumentRequest } from '../api/contracts';
 import { useAuth } from '../auth/AuthContext';
 import BackupPanel from '../components/BackupPanel';
 import PrintWarning from '../components/PrintWarning';
+import RecoveryCodePanel from '../components/RecoveryCodePanel';
 import { useDocumentPrint, type PrinterSettingsLink } from '../components/useDocumentPrint';
 import { Async, Button, ErrorAlert, Field, Modal, Panel } from '../components/ui';
 import { useLoad } from '../hooks';
@@ -52,7 +53,7 @@ export default function SettingsPage({ openPrinterSettings }: PrinterSettingsLin
   // True while the "change the currency?" question is open.
   const [askCurrency, setAskCurrency] = useState(false);
   // What went wrong: a field left empty shows at that field; Rust's refusal shows in the Save bar, beside the button that was pressed.
-  const [emptyFields, setEmptyFields] = useState<{ shopName?: true; currency?: true }>({});
+  const [emptyFields, setEmptyFields] = useState<{ shopName?: true; currency?: true; idleLockMinutes?: true }>({});
   const [saveError, setSaveError] = useState<string | null>(null);
 
   const form: ShopSettings = { ...settings, ...edits };
@@ -85,10 +86,12 @@ export default function SettingsPage({ openPrinterSettings }: PrinterSettingsLin
     event.preventDefault();
     if (!hasChanges || saving) return;
     setSaveError(null);
-    if (changes.shop_name === '' || changes.currency === '') {
+    const idleInvalid = changes.idle_lock_minutes !== undefined && !/^(?:[1-9]|[1-5]\d|60)$/.test(changes.idle_lock_minutes);
+    if (changes.shop_name === '' || changes.currency === '' || idleInvalid) {
       setEmptyFields({
         ...(changes.shop_name === '' ? { shopName: true as const } : {}),
         ...(changes.currency === '' ? { currency: true as const } : {}),
+        ...(idleInvalid ? { idleLockMinutes: true as const } : {}),
       });
       return;
     }
@@ -167,6 +170,28 @@ export default function SettingsPage({ openPrinterSettings }: PrinterSettingsLin
           </Panel>
 
           {isAdmin && (
+            <Panel title={t.settingsPage.idleTitle}>
+              <Field
+                label={t.settingsPage.idleLabel}
+                hint={<span className={emptyFields.idleLockMinutes ? 'text-error' : undefined}>{t.settingsPage.idleHint}</span>}
+              >
+                <input
+                  type="number"
+                  inputMode="numeric"
+                  min={1}
+                  max={60}
+                  step={1}
+                  dir="ltr"
+                  className={`input w-full sm:max-w-32 ${emptyFields.idleLockMinutes ? 'input-error' : ''}`}
+                  value={Number.isNaN(form.idleLockMinutes) ? '' : form.idleLockMinutes}
+                  onChange={(e) => edit({ idleLockMinutes: e.target.value === '' ? Number.NaN : Number(e.target.value) })}
+                  aria-invalid={emptyFields.idleLockMinutes === true}
+                />
+              </Field>
+            </Panel>
+          )}
+
+          {isAdmin && (
             <div id="printer-settings">
               <Panel title={t.printing.printer}>
                 {printers.error && <ErrorAlert message={printers.error} onRetry={() => void printers.reload()} />}
@@ -205,6 +230,8 @@ export default function SettingsPage({ openPrinterSettings }: PrinterSettingsLin
           )}
         </form>
       </Async>
+
+      {isAdmin && <RecoveryCodePanel />}
 
       {isAdmin && <BackupPanel />}
 

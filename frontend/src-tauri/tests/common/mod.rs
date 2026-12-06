@@ -49,7 +49,8 @@ pub fn remove_return_schema(connection: &rusqlite::Connection) {
     let table = migration[start..].split_once("STRICT;").unwrap().0;
     connection
         .execute_batch(&format!(
-            "DROP TRIGGER assign_legacy_debt_customer;
+            "DROP TABLE recovery_codes;
+         DROP TRIGGER assign_legacy_debt_customer;
          DROP TRIGGER require_debt_customer;
          DROP INDEX debts_customer_id;
          ALTER TABLE debts DROP COLUMN customer_id;
@@ -71,6 +72,7 @@ pub fn remove_return_schema(connection: &rusqlite::Connection) {
 const PUBLIC: &[&str] = &[
     "auth_login",
     "auth_me",
+    "auth_recover",
     "app_status",
     "recovery_retry",
     "setup_create",
@@ -111,6 +113,8 @@ pub struct Shop {
     // What the window would be told about the daily backup after the last command.
     backup_warning: Option<Value>,
     froze_clock: bool,
+    // The code `setup_create` showed for this shop, when the helper set it up.
+    recovery_code: Option<String>,
 }
 
 impl Drop for Shop {
@@ -137,14 +141,30 @@ impl Shop {
             printer,
             backup_warning: None,
             froze_clock: false,
+            recovery_code: None,
         }
     }
 
     /// Stop the shop clock at `at` (UTC), or move it there. Every command of this test
     /// is stamped with this time until it is moved again.
+    /// The person at the till stays active while the clock moves, so the idle lock does
+    /// not close the session. Use `idle_clock` to move the clock with nobody at the till.
     pub fn freeze_clock(&mut self, at: &str) {
+        self.idle_clock(at);
+        if let Some(store) = &self.store {
+            store.keep_session_active();
+        }
+    }
+
+    /// Move the stopped clock to `at` (UTC) without any activity at the till.
+    pub fn idle_clock(&mut self, at: &str) {
         set_test_now(Some(UtcMicros::parse(at).expect("test clock time")));
         self.froze_clock = true;
+    }
+
+    /// The recovery code `setup_create` showed when `Shop::new` set the shop up.
+    pub fn recovery_code(&self) -> &str {
+        self.recovery_code.as_deref().expect("set up by Shop::new")
     }
 
     /// The daily-backup warning of the last command, exactly as the window receives it
@@ -161,8 +181,10 @@ impl Shop {
     /// Shop "Test" (Arabic, SYP) with owner `owner` / `password1`, logged in.
     pub fn new() -> Shop {
         let mut shop = Shop::empty();
-        shop.call("setup_create", setup_input())
+        let ready = shop
+            .call("setup_create", setup_input())
             .expect("setup_create");
+        shop.recovery_code = ready["recovery_code"].as_str().map(str::to_owned);
         shop.login(OWNER, OWNER_PASSWORD);
         shop
     }
@@ -253,6 +275,12 @@ impl Shop {
             "auth_logout" => reply(auth_commands::auth_logout(store, body)),
             "auth_change_password" => reply(auth_commands::auth_change_password(store, body)),
             "auth_reset_password" => reply(auth_commands::auth_reset_password(store, body)),
+            "auth_activity" => reply(auth_commands::auth_activity(store, body)),
+            "auth_lock" => reply(auth_commands::auth_lock(store, body)),
+            "auth_unlock" => reply(auth_commands::auth_unlock(store, body)),
+            "auth_recover" => reply(auth_commands::auth_recover(store, body)),
+            "recovery_code_get" => reply(auth_commands::recovery_code_get(store, body)),
+            "recovery_code_create" => reply(auth_commands::recovery_code_create(store, body)),
             "users_list" => reply(staff_commands::users_list(store, body)),
             "user_create" => reply(staff_commands::user_create(store, body)),
             "user_update" => reply(staff_commands::user_update(store, body)),

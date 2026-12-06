@@ -5,7 +5,10 @@ use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 use uuid::Uuid;
 
 use crate::{
-    dto::{AuthSession, ChangePassword, Id, Login, PasswordReset, PosUser, ResetPassword, Role},
+    dto::{
+        AuthSession, ChangePassword, Id, Login, OwnPassword, PasswordReset, PosUser, ResetPassword,
+        Role,
+    },
     error::{ApiError, Result},
     password,
     state::{Gate, Mode, Session, Store},
@@ -16,7 +19,7 @@ fn invalid_credentials() -> ApiError {
     ApiError::new("invalid_credentials", "Invalid username or password.")
 }
 
-fn ready(store: &Store) -> Result<()> {
+pub(crate) fn ready(store: &Store) -> Result<()> {
     match store.mode {
         Mode::Ready => {}
         Mode::Maintenance => {
@@ -121,17 +124,16 @@ pub fn login(store: &mut Store, input: &Login) -> Result<AuthSession> {
         transaction.commit()?;
     }
     let generation = Uuid::new_v4();
-    store.session.set(Some(Session {
-        user_id: user.id,
-        generation,
-    }));
+    store.session.set(Some(Session::new(user.id, generation)));
     Ok(AuthSession {
         session_id: generation.to_string(),
         user,
+        locked: false,
     })
 }
 
 /// Inspect only the current memory session, reloading SelfUser authorization.
+/// Reports the idle lock without counting as activity.
 pub fn me(store: &mut Store) -> Result<AuthSession> {
     ready(store)?;
     let session_id = store
@@ -141,8 +143,60 @@ pub fn me(store: &mut Store) -> Result<AuthSession> {
         .generation
         .to_string();
     let expected = store.generation(&session_id)?;
-    let user = store.authorize(&expected, Gate::SelfUser)?;
-    Ok(AuthSession { session_id, user })
+    let user = store.authorize_ignoring_lock(&expected, Gate::SelfUser)?;
+    let locked = store.session_is_locked()?;
+    Ok(AuthSession {
+        session_id,
+        user,
+        locked,
+    })
+}
+
+/// The person at the till is still there: refresh the idle clock, or say it is locked.
+pub fn activity(store: &mut Store, session_id: &str) -> Result<()> {
+    ready(store)?;
+    store.authorize(&store.generation(session_id)?, Gate::SelfUser)?;
+    Ok(())
+}
+
+/// Lock the current session now. Locking a locked session is fine.
+pub fn lock(store: &mut Store, session_id: &str) -> Result<()> {
+    ready(store)?;
+    store.generation(session_id)?;
+    if let Some(session) = store.session.get() {
+        store.session.set(Some(Session {
+            locked: true,
+            ..session
+        }));
+    }
+    Ok(())
+}
+
+/// Open a locked session with the same person's password. The session id stays the same.
+pub fn unlock(store: &mut Store, session_id: &str, input: &OwnPassword) -> Result<AuthSession> {
+    ready(store)?;
+    let expected = store.generation(session_id)?;
+    let user = store.authorize_ignoring_lock(&expected, Gate::SelfUser)?;
+    let database = store.database.as_ref().ok_or_else(ApiError::internal)?;
+    let hash: String = database.connection.query_row(
+        "SELECT password_hash FROM users WHERE id=?1",
+        [user.id.value()],
+        |row| row.get(0),
+    )?;
+    if !password::verify_password(&input.password, &hash).verified {
+        return Err(invalid_credentials());
+    }
+    let session = store.session.get().ok_or_else(ApiError::internal)?;
+    store.session.set(Some(Session {
+        locked: false,
+        last_active: UtcMicros::now().value(),
+        ..session
+    }));
+    Ok(AuthSession {
+        session_id: session_id.to_owned(),
+        user,
+        locked: false,
+    })
 }
 
 /// Change only the authenticated user's credential, including a flagged user.
@@ -175,6 +229,12 @@ pub fn change_password(
     if !password::verify_password(&input.current, &current_hash).verified {
         return Err(invalid_credentials());
     }
+    if password::verify_password(&input.new_password, &current_hash).verified {
+        return Err(ApiError::new(
+            "same_password",
+            "The new password must differ from the current one.",
+        ));
+    }
     let replacement = password::hash_password(&input.new_password)?;
     if transaction.execute(
         "UPDATE users SET password_hash=?1 WHERE id=?2 AND password_hash=?3",
@@ -199,13 +259,11 @@ pub fn change_password(
     transaction.commit()?;
     user.must_change_password = false;
     let generation = Uuid::new_v4();
-    store.session.set(Some(Session {
-        user_id: user.id,
-        generation,
-    }));
+    store.session.set(Some(Session::new(user.id, generation)));
     Ok(AuthSession {
         session_id: generation.to_string(),
         user,
+        locked: false,
     })
 }
 

@@ -171,7 +171,7 @@ pub fn restore_prepare_begin(store: &mut Store, body: Value) -> Result<RestorePr
     }
 }
 
-pub fn setup_create(store: &mut Store, body: Value) -> Result<AppStatus> {
+pub fn setup_create(store: &mut Store, body: Value) -> Result<dto::SetupCreated> {
     let input = dto::decode::<PublicEnvelope<dto::SetupCreate>>(body)?.input;
     setup::setup_create(store, &input)
 }

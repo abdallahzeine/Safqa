@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react'
 import type { ReactNode } from 'react'
-import { api, clearSession, onSignedOut, setSession } from '../api/client'
+import { api, clearSession, onLocked, onSignedOut, setSession } from '../api/client'
 import type { AuthSession, PosUser } from '../api/client'
 import { createRecorder, type Recorder } from '../api/recorded'
 import { clearSavedPage } from '../utils/pageStorage'
@@ -19,6 +19,12 @@ interface AuthContextValue {
   logout: () => Promise<void>
   /** Changes the password. Rust returns a new session; it replaces the old one. */
   changePassword: (current: string, newPassword: string) => Promise<void>
+  /** True while the idle lock covers the till. Rust refuses every other call until unlocked. */
+  locked: boolean
+  /** Lock now (the idle time ran out). Rust is told too. */
+  lock: () => void
+  /** The same person's password opens the till again. */
+  unlock: (password: string) => Promise<void>
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null)
@@ -84,6 +90,24 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setAuthSession(null)
   }), [])
 
+  // Rust says the session is locked (idle too long): cover the till until the password is typed.
+  useEffect(() => onLocked(() => {
+    setAuthSession(current => (current === null || current.locked ? current : { ...current, locked: true }))
+  }), [])
+
+  const lock = useCallback(() => {
+    setAuthSession(current => (current === null || current.locked ? current : { ...current, locked: true }))
+    void api.lock().catch(() => {
+      /* Rust locks an idle session by itself anyway */
+    })
+  }, [])
+
+  const unlock = useCallback(async (password: string) => {
+    const session = await api.unlock(password)
+    setSession(session.session_id, session.user.id)
+    setAuthSession(session)
+  }, [])
+
   const refreshStatus = useCallback(async () => {
     const boot = await loadBoot()
     applyBoot(boot)
@@ -133,8 +157,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       login,
       logout,
       changePassword,
+      locked: authSession?.locked === true,
+      lock,
+      unlock,
     }),
-    [status, user, recorder, refreshStatus, login, logout, changePassword],
+    [status, user, recorder, refreshStatus, login, logout, changePassword, authSession?.locked, lock, unlock],
   )
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>

@@ -64,6 +64,13 @@ export function errorMessage(err: unknown, t: { errors: ErrorMessages }): string
   return t.errors[code] ?? t.errors.internal
 }
 
+/** How long Rust asked to wait before the next recovery try, or null for any other error. */
+export function retryAfterSeconds(err: unknown): number | null {
+  if (!(err instanceof DesktopInvokeError) || err.failure.kind !== 'backend') return null
+  const { error } = err.failure
+  return error.code === 'too_many_attempts' ? error.details.retry_after_seconds : null
+}
+
 /** Audit `details` is JSON text from Rust. Returns the object, or null if it is not one. */
 export function parseAuditDetails(text: string): Record<string, unknown> | null {
   try {
@@ -81,6 +88,7 @@ let session: string | null = null
 let sessionUserId: PosUser['id'] | null = null
 let datasetEpoch: AppStatus['dataset_epoch'] = null
 const signedOutListeners = new Set<() => void>()
+const lockedListeners = new Set<() => void>()
 
 export function setSession(id: string, userId: PosUser['id'] | null = null): void {
   session = id
@@ -116,12 +124,25 @@ export function onSignedOut(fn: () => void): () => void {
   }
 }
 
+/** Calls `fn` when Rust says the session is locked (idle too long). Returns the way to stop listening. */
+export function onLocked(fn: () => void): () => void {
+  lockedListeners.add(fn)
+  return () => {
+    lockedListeners.delete(fn)
+  }
+}
+
 // A reply for the session we used says it is dead: forget it and tell the listeners, once.
 // Later replies for the same session (a page loading three lists) find it already gone.
+// A locked session stays: only its own password, or signing out, ends the lock.
 function noticeSignedOut(usedSession: string, err: unknown): void {
   const code = apiErrorCode(err)
-  if (code !== 'unauthenticated' && code !== 'stale_session') return
   if (session !== usedSession) return
+  if (code === 'session_locked') {
+    for (const fn of [...lockedListeners]) fn()
+    return
+  }
+  if (code !== 'unauthenticated' && code !== 'stale_session') return
   clearSession()
   for (const fn of [...signedOutListeners]) fn()
 }
@@ -182,7 +203,11 @@ async function dualMode<Name extends DualModeName>(
 export const api = {
   // Start-up and maintenance (no session needed)
   appStatus: () => desktopInvoke('app_status', { input: {} }).then(observeDataset),
-  setupCreate: (input: CommandInput<'setup_create'>) => desktopInvoke('setup_create', { input }).then(observeDataset),
+  setupCreate: (input: CommandInput<'setup_create'>) =>
+    desktopInvoke('setup_create', { input }).then((created) => {
+      observeDataset(created)
+      return created
+    }),
   recoveryRetry: () => desktopInvoke('recovery_retry', { input: {} }).then(observeDataset),
   importPrepare: (input: CommandInput<'import_prepare'> = {}) => desktopInvoke('import_prepare', { input }),
   importApply: (input: CommandInput<'import_apply'>) => desktopInvoke('import_apply', { input }).then(observeDataset),
@@ -205,6 +230,15 @@ export const api = {
     authed('auth_change_password', { current, new_password: newPassword }),
   resetPassword: (userId: number, newPassword: string) =>
     authed('auth_reset_password', { user_id: userId, new_password: newPassword }),
+
+  // The idle lock and the owner recovery code
+  activity: () => authed('auth_activity', {}),
+  lock: () => authed('auth_lock', {}),
+  unlock: (password: string) => authed('auth_unlock', { password }),
+  recover: (recoveryCode: string, newPassword: string) =>
+    desktopInvoke('auth_recover', { input: { recovery_code: recoveryCode, new_password: newPassword } }),
+  recoveryCodeGet: () => authed('recovery_code_get', {}),
+  recoveryCodeCreate: (password: string) => authed('recovery_code_create', { password }),
 
   // Staff and the activity log
   listPosUsers: () => authed('users_list', {}),

@@ -6,6 +6,7 @@ test('first run, recovery and mandatory password change each show the correct sc
   const cashier = commandSchemas.auth_login.output.parse({
     session_id: '7d1c9e52-3b4a-4f60-8a1d-5e2f9c0b7a34',
     user: { id: 14, username: 'ليلى', role: 'user', is_active: true, must_change_password: true, is_admin: false },
+    locked: false,
   }).user
   const ready = commandSchemas.app_status.output.parse({
     state: 'ready', schema_version: 2, dataset_epoch: '3f2b8c1e-5a47-4d9b-9c3e-7a1d2e4f6b80', reason: null,

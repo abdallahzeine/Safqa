@@ -6,7 +6,7 @@
 
 mod common;
 
-use common::{Shop, sale_input};
+use common::{OWNER_PASSWORD, Shop, sale_input};
 use serde_json::{Value, json};
 use std::{fs, path::PathBuf};
 
@@ -15,6 +15,9 @@ const SALE_REFERENCE: &str = "5f0c2a8e-1b7d-4c3e-9a6f-2d8b7e4c1a90";
 const SHORT_REFERENCE: &str = "a3e1f9c4-6d2b-4e8a-b7c5-0f1d3e5a7b92";
 // Every shop gets a new random dataset id; the sample keeps a fixed one of the same form.
 const DATASET_EPOCH: &str = "0b6f1d2e-3c4a-4b5d-8e9f-a1b2c3d4e5f6";
+// Recovery codes and session ids are random too; the samples keep fixed ones of the same form.
+const RECOVERY_CODE: &str = "7K3M-0QX9-B2RT-H8VW";
+const SESSION_ID: &str = "7d1c9e52-3b4a-4f60-8a1d-5e2f9c0b7a34";
 
 fn golden_path() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/wire-samples.json")
@@ -142,8 +145,47 @@ fn samples() -> Value {
     let mut restore_prepare = shop.restore_prepare_from(&file).unwrap();
     restore_prepare["candidate_id"] = json!(DATASET_EPOCH);
 
+    let mut recovery_code_create = shop
+        .call("recovery_code_create", json!({"password": OWNER_PASSWORD}))
+        .unwrap();
+    let code = recovery_code_create["recovery_code"].clone();
+    recovery_code_create["recovery_code"] = json!(RECOVERY_CODE);
+    let recovery_code_get = shop.call("recovery_code_get", json!({})).unwrap();
+    shop.call("auth_lock", json!({})).unwrap();
+    let session_locked = shop.run("products_list", json!({})).unwrap_err();
+    let session_locked = serde_json::to_value(session_locked).unwrap();
+    let mut auth_unlock = shop
+        .call("auth_unlock", json!({"password": OWNER_PASSWORD}))
+        .unwrap();
+    auth_unlock["session_id"] = json!(SESSION_ID);
+    shop.logout();
+    let mut auth_recover = shop
+        .call(
+            "auth_recover",
+            json!({"recovery_code": code, "new_password": "brandnew1"}),
+        )
+        .unwrap();
+    auth_recover["recovery_code"] = json!(RECOVERY_CODE);
+    let wrong = json!({"recovery_code": RECOVERY_CODE, "new_password": "brandnew1"});
+    for _ in 0..3 {
+        shop.run("auth_recover", wrong.clone()).unwrap_err();
+    }
+    let too_many_attempts = shop.run("auth_recover", wrong).unwrap_err();
+    let too_many_attempts = serde_json::to_value(too_many_attempts).unwrap();
+    assert_eq!(too_many_attempts["code"], "too_many_attempts");
+
+    let mut fresh = Shop::empty();
+    let mut setup_create = fresh.call("setup_create", common::setup_input()).unwrap();
+    setup_create["dataset_epoch"] = json!(DATASET_EPOCH);
+    setup_create["recovery_code"] = json!(RECOVERY_CODE);
+
     json!({
         "outputs": {
+            "setup_create": setup_create,
+            "recovery_code_create": recovery_code_create,
+            "recovery_code_get": recovery_code_get,
+            "auth_unlock": auth_unlock,
+            "auth_recover": auth_recover,
             "backup_location_get": backup_location_get,
             "backup_location_set": backup_location_set,
             "restore_prepare": restore_prepare,
@@ -164,7 +206,7 @@ fn samples() -> Value {
             "debt_payment_reverse": debt_payment_reverse,
             "customer_ledger": ledger,
         },
-        "errors": [cash_short, credit_limit],
+        "errors": [cash_short, credit_limit, session_locked, too_many_attempts],
     })
 }
 

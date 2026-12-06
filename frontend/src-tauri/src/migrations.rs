@@ -37,7 +37,13 @@ pub const MIGRATIONS: &[Migration] = &[
         sha256: "64ac155f2cac3fd4f0f592e61bb4202cffe8b4bcba7c7d35ce9f283dd0ac6e71",
         sql: include_str!("../migrations/0005_customers.sql"),
     },
+    Migration {
+        version: 6,
+        name: "0006_recovery_code.sql",
+        sha256: "84694414d9fe1a3ea69d953f7b0c23914f0bf986cfdb3e200d7c8ee360ca77ba",
+        sql: include_str!("../migrations/0006_recovery_code.sql"),
+    },
 ];
 
-pub const SCHEMA_VERSION: u32 = 5;
+pub const SCHEMA_VERSION: u32 = 6;
 pub const APPLICATION_ID: i64 = 0x53465141;

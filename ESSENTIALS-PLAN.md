@@ -234,3 +234,62 @@ Added five Rust backup workflows, one free-space check and one Vitest durability
 The drawer stays closed if the post-close backup fails, and Safqa reports the failure. Closing the app during a background transfer can leave the second copy unfinished. Native dialogs and removable hardware were not exercised interactively.
 
 Rust passed 202 tests, with 2 manual printer tests ignored and 0 failures. Vitest passed 159 tests. TypeScript, ESLint and Clippy passed. ESLint and Clippy reported existing warnings only. The maintenance CLI also compiled with its feature enabled.
+
+Committed as 062d9e2. The agent hit its usage limit during the final clippy rerun. The main session re-ran every check and all passed: Rust 202/2 ignored, Vitest 159, tsc, eslint, and clippy with 17 warnings, all pre-existing.
+
+## Phase 5: Security and audit
+
+Required behavior:
+
+1. **Idle lock.**
+   - After a set idle time with no activity, the session locks. The owner sets the time in Settings; the default is 10 minutes, the minimum 1 and the maximum 60.
+   - The lock screen asks the same person for their password to continue. A different person can log in instead.
+   - Each cashier's cart stays theirs, as today.
+   - The backend enforces the lock too: a locked or idle-expired session gets a specific error, e.g. `session_locked`, on every gated command. The UI doesn't just hide it.
+2. **Audit catalog and settings changes.**
+   - These are written to the audit log with who, when, and old → new values:
+     - creating a product;
+     - editing a product's name or category;
+     - adding or removing a size;
+     - every price change;
+     - switching a product on or off;
+     - every settings change.
+   - The Users page log shows them in plain words, in both languages.
+3. **Owner recovery code.**
+   - At new-shop setup, the app shows a one-time recovery code. The owner must confirm they wrote it down. Only a hash is stored.
+   - Existing shops: the owner can make a new code in Settings, which replaces the old one.
+   - On the login screen, "Forgot owner password" takes the recovery code and a new password. It resets that owner's password and uses up the code, then shows a fresh code.
+   - The reset is audited. Wrong codes are slowed down after a few tries.
+4. **Forced password change needs a new password.** At a first login or after a reset, the new password must differ from the current one.
+5. Update the spec: sections "Log in", "Manage cashiers", "Shop settings" and "The very first time the app opens".
+
+### Function contracts
+
+| Function / command | Input | Exact output or error |
+|---|---|---|
+| Session gate (`authorize`) | Any gated command with a session | A session that is locked, or whose last activity is at least `idle_lock_minutes` old by the shop clock, is marked locked and returns `session_locked` ("The till is locked. Enter your password to continue."). Nothing else runs. A successful gated call refreshes the last activity. Idle time is read from the `idle_lock_minutes` setting; missing or invalid means 10. `auth_logout` still works on a locked session. |
+| `auth_login`, `auth_me`, `auth_change_password`, `auth_unlock` | Existing inputs | `AuthSession` gains `locked: bool`. `auth_me` reports the lock (and marks an idle-expired session locked) without refreshing activity. Login, password change and unlock return `locked: false`. |
+| `auth_activity` | Session, `{}` | `null`. Refreshes the last activity. A locked or idle-expired session returns `session_locked`. |
+| `auth_lock` | Session, `{}` | `null`. Locks the session at once. Repeating it on a locked session also returns `null`. |
+| `auth_unlock` | Session, `{password}` | The same session, `locked: false`, activity refreshed. A wrong password returns `invalid_credentials` and the session stays locked. A gone or switched-off user returns `unauthenticated`. |
+| `auth_change_password` | Existing input | A new password equal to the current one returns `same_password` and changes nothing. Otherwise as before. |
+| `setup_create` | Existing input | The ready app status plus `recovery_code` ("XXXX-XXXX-XXXX-XXXX", 16 Crockford base-32 characters). Only an Argon2 hash is stored, tied to the new owner. |
+| `recovery_code_get` | Owner session, `{}` | `{created_at, username}` of the current code, or both null when the shop has none. Cashier returns `forbidden`. |
+| `recovery_code_create` | Owner session, `{password}` | `{recovery_code, created_at, username}`. Replaces the old code, ties it to this owner and clears the wrong-try count. Wrong password returns `invalid_credentials`. Audited as `update/user` with `{"recovery_code_created": true}`; the code is never stored or logged in plain text. |
+| `auth_recover` | Public, `{recovery_code, new_password}` | `{username, recovery_code}`: the owner's password is set, `must_change_password` is cleared, the used code is replaced by the fresh one returned, the wrong-try count is cleared, that owner's live session ends, and `update/user` `{"password_recovered": true}` is audited. Spaces, dashes and lower case in the code are ignored. No code, or a code whose owner is no longer an active owner, returns `recovery_unavailable`. A wrong code returns `invalid_recovery_code`. After 3 wrong codes in a row, each next try must wait 30 s, doubling to at most 15 min; a try during the wait returns `too_many_attempts` with `{retry_after_seconds}` and is not checked or counted. Password rules return `validation`. |
+| `settings_save` | Existing values plus optional `idle_lock_minutes` | `idle_lock_minutes` accepts whole minutes "1" to "60", else `validation`. Every changed key writes one `update/setting` audit row `{key, from, to}` (`from` null when the key was unset). Unchanged keys write nothing. |
+| `product_save` | Existing input | New product: `create/product` `{name, category, is_active, variants:[{name, price, is_active}]}`. Edit: one `update/product` row with only the changed `name`, `category` or `is_active` as `{from, to}`; one `create/variant` `{product, name, price, is_active}` per added size; one `update/variant` `{product, name, price?, renamed_from?, is_active?}` per changed size; one `delete/variant` `{product, name, price, forced:false, deleted:true, deactivated:false}` per removed size. Nothing is written when nothing changed. |
+| `product_set_active`, `product_delete`, `variant_delete` | Existing input | A real switch writes `update/product` `{is_active:{from,to}}`. Every delete or forced switch-off is audited, not only forced ones; variant rows also carry `product`. |
+| Migration 6 and restore | Existing databases and backups | Adds `recovery_codes` (one row at most). Shops without a row keep working; Settings offers to make one. A restored backup brings its own recovery code, wrong-try count and idle setting, matching the owner accounts it restores. Legacy import starts with no code. |
+
+### Done
+
+The session gate now enforces the idle lock. A locked session, or one idle for at least the owner's `idle_lock_minutes` (1 to 60, default 10), gets `session_locked` on every gated command until `auth_unlock` checks the same user's password. Sign-out still works while locked, so someone else can sign in. The screen tracks keys, clicks and touches, reports activity to Rust at most every 15 seconds, and covers the till with a lock screen that keeps the page and cart mounted. `auth_me` reports the lock without counting as activity. Idle time uses the shop clock seam, so tests move it.
+
+Migration 6 adds a one-row `recovery_codes` table. New-shop setup shows a 16-character code once and stores only its Argon2 hash. Settings shows when the code was made and makes a new one with the owner's password. "Forgot owner password?" on the login screen resets the owner's password with the code, replaces the used code and shows the fresh one. After 3 wrong codes, each try waits 30 seconds, doubling up to 15 minutes. The count is kept in the database, so a restart does not clear it. Shops with no code keep working and get `recovery_unavailable` until the owner makes one. A restored backup brings its own code, wrong-try count and idle setting. A backup from before this phase brings no code, and legacy import starts without one. Neither audit details nor the database contain the plain code.
+
+A password change now refuses the current password with `same_password`. Product creation, name, category, on/off, size add/rename/remove, every size price change, every product or size delete, and every setting change are audited with old and new values. The Users log describes them in plain English and Arabic.
+
+Added the `security` Rust workflow file (15 tests), a recovery-code unit test, and Vitest tests for the idle tracker, password rules, audit sentences, idle setting and lock/recovery client calls. Updated the Staff test for `locked` in `auth_me` and the desktop setup reply, the shared test helper (new commands, recovery code, `idle_clock`, `freeze_clock` keeps the session active, schema rollback drops `recovery_codes`), the shop settings defaults test, the boot screen and client contract session fixtures, the setup contract reply, and the command count. Regenerated the wire samples. Updated the local product spec.
+
+Rust passed 218 tests, with 2 manual printer tests ignored and 0 failures. Vitest passed 171. TypeScript passed. ESLint and Clippy reported existing warnings only (1 and 17). The desktop screens were not exercised interactively.

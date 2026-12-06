@@ -22,7 +22,7 @@ beforeEach(() => {
 })
 
 test('client contract: sign in, add a cashier, reset the password and read the audit entry', async () => {
-  const login = { session_id: sessionId, user: owner }
+  const login = { session_id: sessionId, user: owner, locked: false }
   const credentials = { username: 'owner', password: 'morning9' }
   fake.reply('auth_login', login)
   fake.reply('auth_me', login)
@@ -61,7 +61,7 @@ test('client contract: sign in, add a cashier, reset the password and read the a
 
 test('client contract: changing the password returns the replacement session', async () => {
   setSession(sessionId)
-  const replacement = { session_id: '83e52554-991e-4b00-bb84-07883c46cbfe', user: owner }
+  const replacement = { session_id: '83e52554-991e-4b00-bb84-07883c46cbfe', user: owner, locked: false }
   fake.reply('auth_change_password', replacement)
   await expect(api.changePassword('morning9', 'evening8')).resolves.toEqual(replacement)
   expectOwnerRequest('auth_change_password', { current: 'morning9', new_password: 'evening8' })
@@ -178,14 +178,15 @@ test('client contract: setup and import are public calls, backup sends the owner
   }
   fake.reply('import_prepare', null)
   fake.fail('import_apply', { code: 'candidate_expired', message: 'Prepare the candidate again.' })
-  fake.reply('setup_create', ready)
+  const created = { ...ready, recovery_code: '7K3M-0QX9-B2RT-H8VW' }
+  fake.reply('setup_create', created)
   fake.reply('backup_create', backup)
   await expect(api.importPrepare({ language: 'en' })).resolves.toBeNull()
   expect(fake.calls('import_prepare')).toEqual([{ input: { language: 'en' } }])
   const expired = await api.importApply(importInput).catch((error: unknown) => error)
   expect(apiErrorCode(expired)).toBe('candidate_expired')
   expect(fake.calls('import_apply')).toEqual([{ input: importInput }])
-  await expect(api.setupCreate(form)).resolves.toEqual(ready)
+  await expect(api.setupCreate(form)).resolves.toEqual(created)
   expect(fake.calls('setup_create')).toEqual([{ input: form }])
   setSession(sessionId)
   await expect(api.backupCreate()).resolves.toEqual(backup)

@@ -61,7 +61,7 @@ pub fn get(store: &Store, session_id: &str) -> Result<Vec<Setting>> {
 }
 
 pub fn save(store: &Store, session_id: &str, input: &SettingsSave) -> Result<Vec<Setting>> {
-    let (transaction, _) = store.authorized_write(session_id, Gate::Admin)?;
+    let (transaction, actor) = store.authorized_write(session_id, Gate::Admin)?;
     let values = input
         .values
         .iter()
@@ -75,8 +75,19 @@ pub fn save(store: &Store, session_id: &str, input: &SettingsSave) -> Result<Vec
                 row.get(0)
             })
             .optional()?;
+        if current.as_deref() == Some(value.as_str()) {
+            continue;
+        }
+        // Who changed which setting, from what to what.
+        transaction.execute(
+            "INSERT INTO audit_log(user_id,action,entity_type,entity_id,occurred_at,details_json)              VALUES(?1,'update','setting',NULL,?2,?3)",
+            params![
+                actor.value(),
+                now,
+                serde_json::json!({"key": key, "from": current, "to": value}).to_string()
+            ],
+        )?;
         match current {
-            Some(current) if current == value => {}
             Some(_) => {
                 transaction.execute(
                     "UPDATE settings SET value=?2, updated_at=?3 WHERE key=?1",
@@ -153,9 +164,18 @@ pub(crate) fn validated_value(key: &str, value: &str) -> Result<String> {
         }
         // The roll's width in millimetres.
         "paper_width" if matches!(value, "58" | "80") => Ok(value.to_owned()),
-        "language" | "auto_print" | "receipt_header" | "receipt_footer" | "paper_width" => {
-            Err(ApiError::validation(key, "Invalid setting value."))
+        // Whole minutes without a leading zero, 1 to 60.
+        "idle_lock_minutes"
+            if !value.starts_with('0')
+                && value.bytes().all(|b| b.is_ascii_digit())
+                && value
+                    .parse::<u8>()
+                    .is_ok_and(|minutes| (1..=60).contains(&minutes)) =>
+        {
+            Ok(value.to_owned())
         }
+        "language" | "auto_print" | "receipt_header" | "receipt_footer" | "paper_width"
+        | "idle_lock_minutes" => Err(ApiError::validation(key, "Invalid setting value.")),
         _ => Err(ApiError::validation("values", "Unknown setting key.")),
     }
 }

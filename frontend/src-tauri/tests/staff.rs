@@ -91,7 +91,7 @@ fn a_cashiers_old_password_stops_working_after_an_owner_reset() {
     assert_eq!(
         shop.call("auth_me", json!({})).unwrap(),
         json!({
-            "session_id": session, "user": reset["user"]
+            "session_id": session, "user": reset["user"], "locked": false
         })
     );
     assert_eq!(
@@ -211,7 +211,9 @@ fn queued_owner_work_loses_authority_after_the_session_rotates() {
 
     tauri::async_runtime::block_on(async {
         let setup = serde_json::from_value(common::setup_input()).unwrap();
-        let ready = state.setup_create(setup).await.unwrap();
+        let created = state.setup_create(setup).await.unwrap();
+        assert!(!created.recovery_code.is_empty());
+        let ready = created.status;
         assert!(matches!(
             &ready,
             AppStatus::Ready {

@@ -11,6 +11,8 @@ export interface ShopSettings {
   printerName: string
   paperWidth: '58' | '80'
   autoPrint: boolean
+  /** Minutes without activity before the till locks: 1 to 60. */
+  idleLockMinutes: number
 }
 
 /** The keys `settings_save` accepts, with Rust's names. */
@@ -20,6 +22,11 @@ type SettingRows = readonly Pick<CommandOutput<'settings_get'>[number], 'key' | 
 
 function isLanguage(value: string | null | undefined): value is Language {
   return value === 'ar' || value === 'en'
+}
+
+// The same rule as Rust: whole minutes from 1 to 60 without a leading zero, else 10.
+function readIdleMinutes(value: string | undefined): number {
+  return value !== undefined && /^(?:[1-9]|[1-5]\d|60)$/.test(value) ? Number(value) : 10
 }
 
 /** `settings_get` rows to ShopSettings. A missing or invalid key gets its default. */
@@ -38,6 +45,7 @@ export function readShopSettings(list: SettingRows): ShopSettings {
     printerName: stored.get('printer_name') ?? '',
     paperWidth: stored.get('paper_width') === '58' ? '58' : '80',
     autoPrint: stored.get('auto_print') === '1',
+    idleLockMinutes: readIdleMinutes(stored.get('idle_lock_minutes')),
   }
 }
 
@@ -52,6 +60,7 @@ export function settingsChanges(before: ShopSettings, form: ShopSettings): Setti
   if (form.printerName !== before.printerName) changes.printer_name = form.printerName
   if (form.paperWidth !== before.paperWidth) changes.paper_width = form.paperWidth
   if (form.autoPrint !== before.autoPrint) changes.auto_print = form.autoPrint ? '1' : '0'
+  if (form.idleLockMinutes !== before.idleLockMinutes) changes.idle_lock_minutes = String(form.idleLockMinutes)
   return changes
 }
 

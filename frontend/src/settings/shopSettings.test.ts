@@ -18,6 +18,7 @@ test('legacy settings with missing or invalid values use the shop defaults', () 
     printerName: '',
     paperWidth: '80',
     autoPrint: false,
+    idleLockMinutes: 10,
   })
 })
 
@@ -39,6 +40,7 @@ test('switching receipt printer and language sends only the changed shop setting
     receiptFooter: '',
     paperWidth: '58',
     autoPrint: true,
+    idleLockMinutes: 10,
   })
   expect(settingsChanges(before, {
     ...before,
@@ -56,4 +58,13 @@ test('switching receipt printer and language sends only the changed shop setting
   expect(pickLanguage('ar', before)).toBe('ar')
   expect(pickLanguage('fr', before)).toBe('en')
   expect(pickLanguage(null, null)).toBe('ar')
+})
+
+test('the idle lock time is whole minutes from 1 to 60, 10 by default, and is saved as text', () => {
+  const read = (value: string) => readShopSettings([{ key: 'idle_lock_minutes', value }]).idleLockMinutes
+  expect(read('5')).toBe(5)
+  expect(read('60')).toBe(60)
+  for (const bad of ['0', '61', '1.5', 'ten', '']) expect(read(bad)).toBe(10)
+  const before = readShopSettings([])
+  expect(settingsChanges(before, { ...before, idleLockMinutes: 15 })).toEqual({ idle_lock_minutes: '15' })
 })

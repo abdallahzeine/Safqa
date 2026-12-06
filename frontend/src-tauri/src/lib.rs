@@ -50,6 +50,7 @@ mod payment_corrections;
 pub mod print_commands;
 pub mod printer;
 mod printing;
+pub mod recovery;
 pub mod register;
 pub mod register_commands;
 pub mod render;

@@ -4,9 +4,11 @@ import type { PosUser } from './api/client';
 import { subscribeToDailyBackupWarnings } from './api/dailyBackupWarnings';
 import { AuthProvider, useAuth } from './auth/AuthContext';
 import { bootScreen } from './auth/bootScreen';
+import { useIdleLock } from './auth/useIdleLock';
 import { CartProvider } from './cart/CartProvider';
 import { BannerProvider } from './components/Banner';
 import Layout from './components/Layout';
+import LockScreen from './components/LockScreen';
 import { PendingProvider } from './components/PendingBanner';
 import { ToastProvider } from './components/Toast';
 import { useBanner } from './components/useBanner';
@@ -46,7 +48,7 @@ const PAGES: Record<PageId, ComponentType<PrinterSettingsLink>> = {
 };
 
 function Shell() {
-  const { status, user } = useAuth();
+  const { status, user, locked } = useAuth();
   const { t } = useLanguage();
 
   // Remember last viewport size in safqa.ui (memory only — the browser
@@ -84,18 +86,21 @@ function Shell() {
     case 'login':
       return <LoginPage />;
     case 'force-change':
-      return <LoginPage forceChange />;
+      return locked ? <LockScreen /> : <LoginPage forceChange />;
     case 'app': {
       // bootScreen only says 'app' for a ready shop with someone signed in.
       if (status.state !== 'ready' || user === null) return null;
       const owner: CartDraftOwner = { dataset_epoch: status.dataset_epoch, user_id: user.id };
-      return <LoggedIn key={`${owner.dataset_epoch}:${owner.user_id}`} owner={owner} user={user} />;
+      return <LoggedIn key={`${owner.dataset_epoch}:${owner.user_id}`} owner={owner} user={user} locked={locked} />;
     }
   }
 }
 
-/** Keyed by data set and user, so the open page and the cart never carry over to the next user. */
-function LoggedIn({ owner, user }: { owner: CartDraftOwner; user: PosUser }) {
+/**
+ * Keyed by data set and user, so the open page and the cart never carry over to the next user.
+ * The idle lock covers it and keeps it mounted, so the same person finds their work as they left it.
+ */
+function LoggedIn({ owner, user, locked }: { owner: CartDraftOwner; user: PosUser; locked: boolean }) {
   const role = user.is_admin ? 'admin' : user.role;
   const [selectedPage, setSelectedPage] = useState(readSavedPage);
   const activePage = restorePage(selectedPage, role);
@@ -105,6 +110,8 @@ function LoggedIn({ owner, user }: { owner: CartDraftOwner; user: PosUser }) {
   const { t } = useLanguage();
   const Page = PAGES[activePage];
   const translations = useEffectEvent(() => t);
+  const { lock } = useAuth();
+  useIdleLock(settings.idleLockMinutes, !locked, lock);
 
   useEffect(() => subscribeToDailyBackupWarnings({
     translations: () => translations(),
@@ -129,13 +136,18 @@ function LoggedIn({ owner, user }: { owner: CartDraftOwner; user: PosUser }) {
   }, [activePage]);
 
   return (
-    <CartProvider owner={owner}>
-      <PendingProvider>
-        <Layout activePage={activePage} onNavigate={setSelectedPage} shopName={settings.shopName} username={user.username} role={role}>
-          <Page openPrinterSettings={openPrinterSettings} />
-        </Layout>
-      </PendingProvider>
-    </CartProvider>
+    <>
+      <div inert={locked} className="contents">
+        <CartProvider owner={owner}>
+          <PendingProvider>
+            <Layout activePage={activePage} onNavigate={setSelectedPage} shopName={settings.shopName} username={user.username} role={role}>
+              <Page openPrinterSettings={openPrinterSettings} />
+            </Layout>
+          </PendingProvider>
+        </CartProvider>
+      </div>
+      {locked && <LockScreen />}
+    </>
   );
 }
 

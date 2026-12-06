@@ -1,28 +1,35 @@
 import { useState } from 'react';
 import type { ReactNode } from 'react';
-import { apiErrorCode, errorMessage } from '../api/client';
+import { api, apiErrorCode, errorMessage, retryAfterSeconds } from '../api/client';
 import { useAuth } from '../auth/AuthContext';
 import { BannerStack } from '../components/Banner';
 import { useBanner } from '../components/useBanner';
+import RecoveryCodeNotice from '../components/RecoveryCodeNotice';
 import { Button, Field } from '../components/ui';
 import { useLanguage } from '../i18n/useLanguage';
 import { formatDateTime, localOffsetMinutes } from '../utils/dates';
 import { loginProblem } from '../utils/loginProblem';
+import { newPasswordProblem, recoveryFormProblem } from '../utils/passwordRules';
 import { takeRestored } from '../utils/restoredNotice';
 
 function AuthCard({
   title,
+  submitLabel = title,
   notice,
   onSubmit,
   busy,
   children,
+  footer,
 }: {
   title: string;
+  submitLabel?: string;
   /** A line under the title (the "Restored to …" note); nothing when empty. */
   notice?: string | null;
   onSubmit: (e: React.FormEvent) => void;
   busy: boolean;
   children: ReactNode;
+  /** Under the submit button, e.g. "Forgot owner password?". */
+  footer?: ReactNode;
 }) {
   return (
     <div className="flex min-h-screen items-center justify-center p-4">
@@ -37,11 +44,128 @@ function AuthCard({
           )}
           {children}
           <Button type="submit" className="btn-primary mt-2" loading={busy}>
-            {title}
+            {submitLabel}
           </Button>
+          {footer}
         </div>
       </form>
     </div>
+  );
+}
+
+type RecoverErrors = { code?: string; password?: string; confirm?: string; form?: string };
+
+/** "Forgot owner password": the recovery code and a new password. Afterwards, the fresh code to write down. */
+function RecoverForm({ onBack }: { onBack: () => void }) {
+  const { t } = useLanguage();
+  const [code, setCode] = useState('');
+  const [password, setPassword] = useState('');
+  const [confirm, setConfirm] = useState('');
+  const [errors, setErrors] = useState<RecoverErrors>({});
+  const [busy, setBusy] = useState(false);
+  const [done, setDone] = useState<{ username: string; code: string } | null>(null);
+
+  async function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    const problems = recoveryFormProblem({ code, password, confirm });
+    const next: RecoverErrors = {};
+    if (problems.code) next.code = t.auth.needCode;
+    if (problems.password) next.password = t.auth.passwordTooShort;
+    if (problems.confirm) next.confirm = t.auth.passwordsMismatch;
+    setErrors(next);
+    if (Object.keys(next).length > 0) return;
+    setBusy(true);
+    try {
+      const recovered = await api.recover(code, password);
+      setDone({ username: recovered.username, code: recovered.recovery_code });
+    } catch (err) {
+      const seconds = retryAfterSeconds(err);
+      const errorCode = apiErrorCode(err);
+      if (seconds !== null) setErrors({ form: t.auth.waitSeconds.replace('{seconds}', String(seconds)) });
+      else if (errorCode === 'invalid_recovery_code') setErrors({ code: errorMessage(err, t) });
+      else if (errorCode === 'validation') setErrors({ password: t.auth.passwordTooShort });
+      else setErrors({ form: errorMessage(err, t) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (done !== null) {
+    return (
+      <div className="flex min-h-screen items-center justify-center p-4">
+        <div className="card w-full max-w-sm bg-base-200">
+          <div className="card-body">
+            <RecoveryCodeNotice
+              code={done.code}
+              intro={
+                <div role="status" className="alert alert-success alert-soft">
+                  <span>{t.auth.recoverDone.replace('{username}', () => done.username)}</span>
+                </div>
+              }
+              onDone={onBack}
+            />
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const fieldClass = (message: string | undefined) => (message === undefined ? 'input w-full' : 'input input-error w-full');
+  const fieldError = (message: string | undefined) =>
+    message === undefined ? null : (
+      <p role="alert" className="text-error">
+        {message}
+      </p>
+    );
+  return (
+    <AuthCard
+      title={t.auth.recoverTitle}
+      submitLabel={t.auth.recoverSubmit}
+      onSubmit={(e) => void handleSubmit(e)}
+      busy={busy}
+      footer={
+        <button type="button" className="btn btn-ghost btn-sm" disabled={busy} onClick={onBack}>
+          {t.auth.backToLogin}
+        </button>
+      }
+    >
+      <p className="text-sm">{t.auth.recoverHint}</p>
+      <Field label={t.recoveryCode.label}>
+        <input
+          dir="ltr"
+          className={`${fieldClass(errors.code)} font-mono uppercase`}
+          value={code}
+          onChange={(e) => setCode(e.target.value)}
+          autoComplete="off"
+          spellCheck={false}
+          aria-invalid={errors.code !== undefined}
+        />
+        {fieldError(errors.code)}
+      </Field>
+      <Field label={t.auth.newPassword}>
+        <input
+          type="password"
+          className={fieldClass(errors.password)}
+          value={password}
+          onChange={(e) => setPassword(e.target.value)}
+          autoComplete="new-password"
+          aria-invalid={errors.password !== undefined}
+        />
+        {fieldError(errors.password)}
+      </Field>
+      <Field label={t.auth.confirmPassword}>
+        <input
+          type="password"
+          className={fieldClass(errors.confirm)}
+          value={confirm}
+          onChange={(e) => setConfirm(e.target.value)}
+          autoComplete="new-password"
+          aria-invalid={errors.confirm !== undefined}
+        />
+        {fieldError(errors.confirm)}
+      </Field>
+      {errors.form !== undefined && <p role="alert" className="text-sm text-error">{errors.form}</p>}
+    </AuthCard>
   );
 }
 
@@ -52,6 +176,7 @@ export default function LoginPage({ forceChange = false }: { forceChange?: boole
   const { showError, clearError } = useBanner();
   // The date of the backup the shop was just restored to. Read once here (reading clears it), kept until signing in.
   const [restoredDate] = useState(takeRestored);
+  const [recovering, setRecovering] = useState(false);
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [problem, setProblem] = useState<ReturnType<typeof loginProblem>>(null);
@@ -86,12 +211,17 @@ export default function LoginPage({ forceChange = false }: { forceChange?: boole
   async function handleChange(e: React.FormEvent) {
     e.preventDefault();
     clearError();
-    if (next1.length < 8) {
+    const problem = newPasswordProblem(current, next1, next2);
+    if (problem === 'too_short') {
       setChangeErrors({ next1: t.auth.passwordTooShort });
       return;
     }
-    if (next1 !== next2) {
+    if (problem === 'mismatch') {
       setChangeErrors({ next2: t.auth.passwordsMismatch });
+      return;
+    }
+    if (problem === 'same') {
+      setChangeErrors({ next1: t.auth.passwordSame });
       return;
     }
     setChangeErrors({});
@@ -102,7 +232,7 @@ export default function LoginPage({ forceChange = false }: { forceChange?: boole
     } catch (err) {
       const code = apiErrorCode(err);
       if (code === 'invalid_credentials') setChangeErrors({ current: errorMessage(err, t) });
-      else if (code === 'validation') setChangeErrors({ next1: errorMessage(err, t) });
+      else if (code === 'validation' || code === 'same_password') setChangeErrors({ next1: errorMessage(err, t) });
       else showError(errorMessage(err, t));
     } finally {
       setBusy(false);
@@ -159,6 +289,8 @@ export default function LoginPage({ forceChange = false }: { forceChange?: boole
     );
   }
 
+  if (recovering) return <RecoverForm onBack={() => setRecovering(false)} />;
+
   const usernameMissing = problem === 'need_username';
   const passwordMissing = problem === 'need_password';
 
@@ -168,6 +300,11 @@ export default function LoginPage({ forceChange = false }: { forceChange?: boole
       notice={restoredDate === null ? null : t.auth.restoredTo.replace('{date}', () => formatDateTime(restoredDate, localOffsetMinutes()))}
       onSubmit={handleLogin}
       busy={busy}
+      footer={
+        <button type="button" className="btn btn-ghost btn-sm" disabled={busy} onClick={() => setRecovering(true)}>
+          {t.auth.forgotPassword}
+        </button>
+      }
     >
       <Field label={t.auth.username}>
         <input

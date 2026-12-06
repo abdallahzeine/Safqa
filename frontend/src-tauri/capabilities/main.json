@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main",
-  "description": "Local main-window POS commands and event listeners. Includes sale returns, customer accounts and backup locations through pos-commands. Native dialogs are Rust-owned.",
+  "description": "Local main-window POS commands and event listeners. Includes sale returns, customer accounts, backup locations, the idle lock and owner recovery through pos-commands. Native dialogs are Rust-owned.",
   "local": true,
   "windows": ["main"],
   "platforms": ["windows"],

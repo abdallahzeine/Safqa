@@ -5,6 +5,7 @@ use crate::{
     error::{ApiError, Result},
     failure_log::record_startup_recovery,
     printer::{self, PrinterPort},
+    time::UtcMicros,
 };
 use rusqlite::OptionalExtension;
 #[cfg(windows)]
@@ -27,6 +28,45 @@ pub enum Mode {
 pub struct Session {
     pub user_id: Id,
     pub generation: Uuid,
+    /// Shop-clock time of the last gated call, in UTC microseconds.
+    pub last_active: i64,
+    /// Only this user's password, through `auth_unlock`, clears it.
+    pub locked: bool,
+}
+
+impl Session {
+    pub fn new(user_id: Id, generation: Uuid) -> Self {
+        Self {
+            user_id,
+            generation,
+            last_active: UtcMicros::now().value(),
+            locked: false,
+        }
+    }
+}
+
+pub(crate) const DEFAULT_IDLE_LOCK_MINUTES: i64 = 10;
+
+/// The owner's idle time in minutes. A missing or invalid setting means the default.
+pub(crate) fn idle_lock_minutes(connection: &rusqlite::Connection) -> Result<i64> {
+    let value: Option<String> = connection
+        .query_row(
+            "SELECT value FROM settings WHERE key='idle_lock_minutes'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(value
+        .and_then(|value| value.parse::<i64>().ok())
+        .filter(|minutes| (1..=60).contains(minutes))
+        .unwrap_or(DEFAULT_IDLE_LOCK_MINUTES))
+}
+
+pub(crate) fn session_locked() -> ApiError {
+    ApiError::new(
+        "session_locked",
+        "The till is locked. Enter your password to continue.",
+    )
 }
 
 pub struct Store {
@@ -264,8 +304,47 @@ impl Store {
                 ApiError::new("recovery_required", "Storage recovery is required.")
             })?,
         };
-        self.authorize(&generation, Gate::SelfUser)?;
+        // Every gated caller authorizes again with its own gate, which checks the lock.
+        self.authorize_ignoring_lock(&generation, Gate::SelfUser)?;
         Ok(generation)
+    }
+
+    /// Whether the current session is locked now. An idle-expired session becomes locked.
+    /// Reading this is not activity.
+    pub(crate) fn session_is_locked(&self) -> Result<bool> {
+        let Some(session) = self.session.get() else {
+            return Ok(false);
+        };
+        if session.locked {
+            return Ok(true);
+        }
+        let connection = &self
+            .database
+            .as_ref()
+            .ok_or_else(ApiError::internal)?
+            .connection;
+        let limit = idle_lock_minutes(connection)? * 60 * 1_000_000;
+        if UtcMicros::now().value().saturating_sub(session.last_active) >= limit {
+            self.session.set(Some(Session {
+                locked: true,
+                ..session
+            }));
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    /// The test helper's way of saying the person at the till is still there.
+    #[doc(hidden)]
+    pub fn keep_session_active(&self) {
+        if let Some(session) = self.session.get()
+            && !session.locked
+        {
+            self.session.set(Some(Session {
+                last_active: UtcMicros::now().value(),
+                ..session
+            }));
+        }
     }
 
     #[cfg(windows)]
@@ -344,7 +423,26 @@ impl Store {
     }
 
     // Called under the same store lock as the eventual operation, including after dialogs.
+    // A locked or idle-expired session is refused; a passing call counts as activity.
     pub fn authorize(&self, expected: &Generation, gate: Gate) -> Result<PosUser> {
+        self.authorize_with(expected, gate, true)
+    }
+
+    /// For logout, `auth_me`, lock and unlock: the lock does not apply and nothing is activity.
+    pub(crate) fn authorize_ignoring_lock(
+        &self,
+        expected: &Generation,
+        gate: Gate,
+    ) -> Result<PosUser> {
+        self.authorize_with(expected, gate, false)
+    }
+
+    fn authorize_with(
+        &self,
+        expected: &Generation,
+        gate: Gate,
+        enforce_lock: bool,
+    ) -> Result<PosUser> {
         match self.mode {
             Mode::Ready => {}
             Mode::Maintenance => {
@@ -384,6 +482,15 @@ impl Store {
             self.session.set(None);
             return Err(ApiError::new("unauthenticated", "Sign in to continue."));
         };
+        if enforce_lock {
+            if self.session_is_locked()? {
+                return Err(session_locked());
+            }
+            self.session.set(Some(Session {
+                last_active: UtcMicros::now().value(),
+                ..session
+            }));
+        }
         let role = match row.1.as_str() {
             "admin" => Role::Admin,
             "user" => Role::User,

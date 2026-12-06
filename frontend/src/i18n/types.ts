@@ -267,6 +267,37 @@ export interface Strings {
     passwordsMismatch: string;
     /** Shown once on the login screen after a restore. Placeholder: {date} (the backup's date). */
     restoredTo: string;
+    /** The new password is the same as the current one. */
+    passwordSame: string;
+    forgotPassword: string;
+    recoverTitle: string;
+    recoverHint: string;
+    recoverSubmit: string;
+    backToLogin: string;
+    needCode: string;
+    /** Placeholder: {username}. */
+    recoverDone: string;
+    /** Placeholder: {seconds}. */
+    waitSeconds: string;
+    lockedTitle: string;
+    /** Placeholder: {username}. */
+    lockedHint: string;
+    unlock: string;
+    switchUser: string;
+  };
+  /** The owner recovery code: shown once at setup, after a reset and when a new one is made. */
+  recoveryCode: {
+    label: string;
+    title: string;
+    notice: string;
+    confirm: string;
+    continue: string;
+    settingsTitle: string;
+    /** Placeholders: {username}, {date}. */
+    madeOn: string;
+    none: string;
+    make: string;
+    makeHint: string;
   };
   audit: {
     customerEdited: string;
@@ -285,6 +316,7 @@ export interface Strings {
       variant: string;
       register_session: string;
       register_movement: string;
+      setting: string;
       record: string;
     };
     changed: string;
@@ -308,6 +340,53 @@ export interface Strings {
     debtPaymentFrom: string;
     debtCashMissed: string;
     productUpdated: string;
+    productAdded: string;
+    /** Placeholders: {from}, {to}. */
+    productRenamed: string;
+    /** Placeholders: {label}, {from}, {to}. */
+    productCategoryChanged: string;
+    productTurnedOn: string;
+    noCategory: string;
+    /** Between two changes of one save. */
+    separator: string;
+    /** Placeholders: {name}, {product}, {price}. */
+    variantAdded: string;
+    /** Placeholders: {product}, {name}, {from}, {to}. */
+    variantPriceChanged: string;
+    /** Placeholders: {from}, {product}, {name}. */
+    variantRenamed: string;
+    /** Placeholders: {name}, {product}. */
+    variantTurnedOnOf: string;
+    variantTurnedOffOf: string;
+    variantRemovedOf: string;
+    /** Placeholders: {setting}, {from}, {to}. */
+    settingChanged: string;
+    /** Placeholders: {setting}, {to}. */
+    settingSet: string;
+    settingChangedUnknown: string;
+    settingNames: {
+      shop_name: string;
+      language: string;
+      currency: string;
+      receipt_header: string;
+      receipt_footer: string;
+      auto_print: string;
+      printer_name: string;
+      paper_width: string;
+      idle_lock_minutes: string;
+    };
+    arabic: string;
+    english: string;
+    on: string;
+    off: string;
+    windowsDefault: string;
+    /** Placeholder: {n}. */
+    millimetres: string;
+    /** Placeholder: {n}. */
+    minutes: string;
+    empty: string;
+    recoveryCodeMade: string;
+    passwordRecovered: string;
     productRemoved: string;
     productTurnedOff: string;
     variantRemoved: string;
@@ -330,6 +409,9 @@ export interface Strings {
     currencyTitle: string;
     currencyWarning: string;
     currencyConfirm: string;
+    idleTitle: string;
+    idleLabel: string;
+    idleHint: string;
   };
   printing: {
     printer: string;
