@@ -63,6 +63,7 @@ pub fn failure_log_list(store: &Store, body: Value) -> Result<Vec<FailureLogEntr
         return Ok(Vec::new());
     }
     let _lock = LOG_IO.lock().map_err(|_| ApiError::internal())?;
+    let _guard = APPEND_LOCK.lock().map_err(|_| ApiError::internal())?;
     let (_, entries) = read_recent(&store.paths.logs.join(LOG_NAME), limit)?;
     Ok(entries.into_iter().rev().collect())
 }
@@ -97,7 +98,12 @@ pub(crate) fn record(paths: &Paths, at_utc: UtcMicros, kind: &str, code: &str, d
     let _ = append(paths, &entry);
 }
 
+static APPEND_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn append(paths: &Paths, entry: &FailureLogEntry) -> io::Result<()> {
+    let _guard = APPEND_LOCK
+        .lock()
+        .map_err(|_| io::Error::other("Failure log is unavailable."))?;
     if !paths.root.is_dir() {
         return Ok(());
     }

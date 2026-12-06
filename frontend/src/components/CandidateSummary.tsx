@@ -57,6 +57,23 @@ export default function CandidateSummary({ candidate }: { candidate: Candidate }
           <CandidateCounts counts={summaryCounts} labels={labels} />
         </div>
       )}
+      {candidate.kind === 'backup_restore' && candidate.staff_changes === null && (
+        <p>{t.candidate.staffComparisonUnavailable}</p>
+      )}
+      {!!candidate.staff_changes?.length && (
+        <div role="alert" className="alert alert-warning">
+          <div>
+            <p className="font-medium">{t.candidate.staffChangesTitle}</p>
+            <ul>
+              {candidate.staff_changes.map(({ username, changes }) => (
+                <li key={username}>
+                  <bdi>{username}</bdi>{' ? '}{changes.map(change => t.candidate.staffChanges[change]).join(' ? ')}
+                </li>
+              ))}
+            </ul>
+          </div>
+        </div>
+      )}
       {moreCounts.length > 0 && (
         <details className="collapse collapse-arrow border border-base-300">
           <summary className="collapse-title font-medium">{t.candidate.details}</summary>

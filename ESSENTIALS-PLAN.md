@@ -181,3 +181,56 @@ Moving a payment changes which debt received it without changing drawer cash. Re
 Added four Rust workflows and two Vitest cases. Updated the Debts, Legacy Import and Restore Preview expectations for customer IDs. Updated the Cash Tender, First Open and Upgrade Backup fixtures through their shared schema rollback helper, the Printing fixture for statement input, and the checkout and Rust wire contract tests. Regenerated the wire samples and updated the local product spec.
 
 Rust passed 196 tests, with 2 manual printer tests ignored and 0 failures. Vitest passed 158. TypeScript, ESLint and Clippy passed. ESLint and Clippy reported existing warnings only. The desktop screens were not exercised interactively.
+
+Committed as afa5248.
+
+## Phase 4: Backups and restore safety
+
+Required behavior:
+
+1. **Second backup location.**
+   - In Settings, the owner can pick a second folder, such as a USB stick or another drive.
+   - Every automatic copy is also written there, verified, and kept under the same retention.
+   - If the folder is missing or full, selling continues, the screen shows a warning, and the failure log gets an entry.
+2. **Backup at shift close.** Closing a drawer makes a fresh verified automatic copy, so the newest copy includes that day's trading.
+3. **Any change counts.** The first write of the day of any kind triggers the daily copy, not only money writes. That includes product, price, staff, settings and customer edits.
+4. **Backup check off the checkout path.**
+   - A sale must never wait while the app reads a whole backup file.
+   - Keep the guarantee that a verified copy exists before the first write of the day.
+   - After that, rely on a verification already done, e.g. remembered by file size, modified time and hash. Do not re-hash on every write.
+   - Add a test proving a second same-day sale does not re-read the backup file.
+5. **Order numbers are never reused.**
+   - After restoring an older copy, new order numbers continue after the highest order number ever issued on this PC.
+   - Keep that high-water mark somewhere a restore can't roll back, and include it in backups.
+6. **Restore shows staff changes.**
+   - Restore preview lists the staff whose access the restore would change: turned back on, removed, role changed, or password returned to an older one.
+   - The owner must confirm.
+7. **Unconfirmed actions survive a restart.**
+   - Pending operation references are kept on disk, not only in memory.
+   - After a restart the app looks each one up and tells the cashier whether it was saved.
+8. **Space check.** Before restore or backup, check free disk space and refuse early with a clear message if there isn't enough.
+9. Update the spec: section "Back up the shop data".
+
+### Function contracts
+
+| Function / command | Input | Exact output or error |
+|---|---|---|
+| `backup_location_get`, `backup_location_set` | Owner session. Set opens a native folder picker or clears the selection with `clear: true`. | Get returns the selected path or null. Set returns the saved path or null when cleared or cancelled. Invalid locations return `invalid_backup`. The PC keeps this setting across restores. |
+| `ensure_daily_backup`, shop writes | Active database, app paths and shop clock | A verified local snapshot is published before the first write. Same-day writes reuse the verified file fingerprint. A failed primary check refuses the write with the storage error. A second-location job independently publishes matching verified bytes, or emits a warning and logs the failure. Each location keeps the newest 14 verified copies per dataset. |
+| `register_close` | Existing session, drawer ID, counted cash and note | Existing close result. A newly saved close publishes another verified copy containing the close. A post-commit backup failure is reported separately. An identical retry returns the saved close without closing twice. |
+| `sale_create`, restore and snapshot publication | Existing checkout and restore inputs | New sales reserve a number above both the dataset and PC high-water marks. Reference replays keep their saved numbers. Backup images carry the high-water mark, including after a restore. |
+| `restore_prepare`, `restore_apply` | Existing inputs, plus optional `confirm_staff_changes: true` on apply | Preview includes access changes by username and states whether the live staff list was available. A ready shop with staff changes requires explicit acknowledgment. Recovery uses owner sign-in and the restore confirmation when the comparison is unavailable. Returns `validation` for missing acknowledgment or `candidate_expired` for a changed comparison. |
+| Recorded operation submit and startup lookup | Existing actor, dataset, command, reference and input | Durable WebView storage precedes dispatch. If storage cannot retain the request, returns `storage_error` without invoking the write. A returning cashier gets saved, absent, conflicting or still unconfirmed outcomes for retained requests. |
+| Backup and restore space checks | Destination volume, source size and workspace needed | Insufficient space returns `storage_full` before writing the copy or retiring live data. Secondary failures are reported independently. |
+
+### Done
+
+Safqa verifies a local snapshot before the first shop write of the day and publishes another after a drawer closes. Same-day sales check the saved file fingerprint without reading the backup contents. Retention and second-folder copies run in the background. A primary failure refuses a write that lacks a verified daily copy. Secondary failures warn and are logged while shop writes continue. Backup and restore check available space before copying.
+
+Order numbers use `order-high-water` in the local app data root, outside the restored database. A sale reserves its number before committing, so an interrupted commit can leave a gap. Every new backup carries the mark in `app_meta`, and restore keeps the higher mark. The existing schema works without a migration. Restore previews show staff access changes and require owner confirmation. Recorded requests use the WebView's disk-backed storage and are checked after sign-in. If storing a pending reference fails, the request is refused before sending.
+
+Added five Rust backup workflows, one free-space check and one Vitest durability case. Updated the Daily Copies and Selling fixtures for earlier catalogue backups and shift-close copies. Updated the Selling and Failure Log expectations for primary-copy refusal and background pruning. The Cash Tender restore fixture now confirms its staff changes. Updated command inventory and warning tests, regenerated wire samples, and amended the local product spec.
+
+The drawer stays closed if the post-close backup fails, and Safqa reports the failure. Closing the app during a background transfer can leave the second copy unfinished. Native dialogs and removable hardware were not exercised interactively.
+
+Rust passed 202 tests, with 2 manual printer tests ignored and 0 failures. Vitest passed 159 tests. TypeScript, ESLint and Clippy passed. ESLint and Clippy reported existing warnings only. The maintenance CLI also compiled with its feature enabled.

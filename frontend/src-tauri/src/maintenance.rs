@@ -836,6 +836,14 @@ mod windows {
         if identity != *image.identity {
             return Err(expired());
         }
+        crate::local_storage::require_space(
+            &owned.paths.root,
+            source_lock
+                .metadata()?
+                .len()
+                .saturating_mul(2)
+                .saturating_add(65536),
+        )?;
         let id = Uuid::new_v4();
         let directory = match kind {
             Kind::FreshActivation => owned.image_directory(id),
@@ -881,6 +889,11 @@ mod windows {
             return Err(recovery());
         }
         transaction.execute("DELETE FROM app_meta WHERE key='last_daily_backup'", [])?;
+        let high_water = crate::local_storage::order_mark(&owned.paths, &transaction)?;
+        crate::local_storage::carry_order_mark(&transaction, high_water)?;
+        if high_water != 0 {
+            crate::local_storage::reserve_order_mark(&owned.paths, high_water)?;
+        }
         let expected = Identity {
             dataset_epoch: new_epoch,
             ..upgraded
@@ -1597,6 +1610,16 @@ mod windows {
                 }
             }
             // Derivation only touches a unique owned staging file, never the selected image.
+            let source_bytes = crate::local_storage::database_bytes(&database.connection)?;
+            let staged_bytes = fs::metadata(image.path).map_or(0, |metadata| metadata.len());
+            crate::local_storage::require_space(
+                &owned.paths.root,
+                source_bytes
+                    .saturating_add(staged_bytes.saturating_mul(2))
+                    .saturating_add(131072),
+            )?;
+            let high_water = crate::local_storage::order_mark(&owned.paths, &database.connection)?;
+            crate::local_storage::reserve_order_mark(&owned.paths, high_water)?;
             let source_sha256 = image.sha256.to_owned();
             let (id, destination, expected, hash, source, source_lock) =
                 derive(&mut owned, image, Kind::HealthyRestore)?;
@@ -2008,6 +2031,20 @@ mod windows {
                 owned.volume,
             )?));
         }
+        let evidence_bytes = old_locks.iter().flatten().try_fold(0_u64, |total, file| {
+            file.metadata()
+                .map(|metadata| total.saturating_add(metadata.len()))
+        })?;
+        crate::local_storage::require_space(
+            &owned.paths.root,
+            evidence_bytes
+                .saturating_add(
+                    fs::metadata(image.path)
+                        .map_or(0, |metadata| metadata.len())
+                        .saturating_mul(2),
+                )
+                .saturating_add(65536),
+        )?;
         if live_inventory(&owned)? != inventory {
             return Err(recovery());
         }

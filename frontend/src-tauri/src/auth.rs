@@ -62,12 +62,12 @@ pub fn login(store: &mut Store, input: &Login) -> Result<AuthSession> {
             "Sign out before signing in again.",
         ));
     }
-    let database = store.database.as_mut().ok_or_else(ApiError::internal)?;
+    let database = store.database.as_ref().ok_or_else(ApiError::internal)?;
     // Own the transaction: never commit or roll back a caller's pending work.
     if !database.connection.is_autocommit() {
         return Err(ApiError::new("storage_error", "Storage is unavailable."));
     }
-    let transaction = database.connection.transaction()?;
+    let transaction = database.connection.unchecked_transaction()?;
     let row = transaction
         .query_row(
             "SELECT u.id,u.username,u.password_hash,p.role,p.must_change_password,u.is_superuser \
@@ -104,7 +104,12 @@ pub fn login(store: &mut Store, input: &Login) -> Result<AuthSession> {
         must_change_password: row.4,
         is_admin: row.5 || role == Role::Admin,
     };
+    transaction.commit()?;
     if verification.needs_rehash {
+        #[cfg(windows)]
+        store.before_write()?;
+        let transaction =
+            Transaction::new_unchecked(&database.connection, TransactionBehavior::Immediate)?;
         let replacement = password::rehash_verified_password(&input.password, &row.2)?;
         let changed = transaction.execute(
             "UPDATE users SET password_hash=?1 WHERE id=?2 AND password_hash=?3",
@@ -113,8 +118,8 @@ pub fn login(store: &mut Store, input: &Login) -> Result<AuthSession> {
         if changed != 1 {
             return Err(ApiError::new("storage_error", "Storage is unavailable."));
         }
+        transaction.commit()?;
     }
-    transaction.commit()?;
     let generation = Uuid::new_v4();
     store.session.set(Some(Session {
         user_id: user.id,
@@ -148,6 +153,9 @@ pub fn change_password(
     input: &ChangePassword,
 ) -> Result<AuthSession> {
     ready(store)?;
+    store.authorize(&store.generation(session_id)?, Gate::SelfUser)?;
+    #[cfg(windows)]
+    store.before_write()?;
     let database = store.database.as_ref().ok_or_else(ApiError::internal)?;
     if !database.connection.is_autocommit() {
         return Err(ApiError::new("storage_error", "Storage is unavailable."));
@@ -209,6 +217,9 @@ pub fn reset_password(
     input: &ResetPassword,
 ) -> Result<PasswordReset> {
     ready(store)?;
+    store.authorize(&store.generation(session_id)?, Gate::Admin)?;
+    #[cfg(windows)]
+    store.before_write()?;
     let database = store.database.as_ref().ok_or_else(ApiError::internal)?;
     if !database.connection.is_autocommit() {
         return Err(ApiError::new("storage_error", "Storage is unavailable."));

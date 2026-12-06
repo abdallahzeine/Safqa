@@ -401,22 +401,28 @@ fn the_first_sale_of_the_day_makes_exactly_one_backup() {
     let (mut shop, tea, _cake) = shop_without_drawer();
     shop.freeze_clock("2026-11-22T06:00:00.000000Z");
     let backups = shop.root().join("backups").join("daily");
-    assert!(
-        files_under(&backups).is_empty(),
-        "no backup before any sale"
-    );
+    let earlier_copies = files_under(&backups).len();
+    assert_eq!(earlier_copies, 1, "catalogue changes made an earlier copy");
 
     shop.sell(&[(tea, 1, "100.00")], "100.00", "card", None);
-    assert_eq!(files_under(&backups).len(), 1);
+    assert_eq!(files_under(&backups).len(), earlier_copies + 1);
     assert_eq!(shop.backup_warning(), None);
 
     shop.freeze_clock("2026-11-22T15:00:00.000000Z");
     shop.sell(&[(tea, 1, "100.00")], "100.00", "card", None);
-    assert_eq!(files_under(&backups).len(), 1);
+    assert_eq!(files_under(&backups).len(), earlier_copies + 1);
     assert_eq!(sales_count(&mut shop), 2);
 
     // Restore that one file into a disposable second shop folder.
-    let copy = files_under(&backups).remove(0);
+    let copy = files_under(&backups)
+        .into_iter()
+        .find(|path| {
+            path.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("auto-20261122-")
+        })
+        .expect("the new trading day's copy");
     let mut disposable = Shop::empty();
     let candidate = disposable
         .restore_prepare_from(&copy)
@@ -446,42 +452,42 @@ fn the_first_sale_of_the_day_makes_exactly_one_backup() {
     assert_eq!(sales_count(&mut disposable), 0);
 }
 
-// 11. When the daily copy cannot be written, the sale is still saved and the window is told.
-//     (Here a file sits where the folder of daily copies belongs, as after a damaged disk.)
+// 11. A file blocks the daily directory, so the original sale can be retried after repair.
 #[test]
-fn a_daily_backup_that_cannot_be_written_warns_the_window_and_still_saves_the_sale() {
+fn a_sale_waits_for_a_primary_copy_when_the_daily_folder_is_blocked() {
     let (mut shop, tea, _cake) = shop_without_drawer();
     shop.add_cashier("sara");
     shop.login("sara", "password2");
     let backups = shop.root().join("backups");
-    std::fs::create_dir_all(&backups).unwrap();
     let daily = backups.join("daily");
+    common::wait_for(|| std::fs::rename(&daily, backups.join("original-daily")).is_ok());
     std::fs::write(&daily, b"not a folder").unwrap();
+    let request = sale_input(
+        &Uuid::new_v4().to_string(),
+        &[(tea, 1, "100.00")],
+        "100.00",
+        "card",
+        None,
+    );
 
-    let sold = shop.sell(&[(tea, 1, "100.00")], "100.00", "card", None);
-
-    assert_eq!(sold["sale"]["order_number"], 1);
     assert_eq!(
-        shop.backup_warning(),
-        Some(&json!({"code": "invalid_backup"}))
+        shop.call("sale_create", request.clone()),
+        Err("invalid_backup".into())
     );
     shop.restart();
     shop.login("sara", "password2");
-    assert_eq!(sales_count(&mut shop), 1);
-
-    // Still broken: the next sale warns again, because there is still no copy today.
-    shop.sell(&[(tea, 1, "100.00")], "100.00", "card", None);
+    assert_eq!(sales_count(&mut shop), 0);
     assert_eq!(
-        shop.backup_warning(),
-        Some(&json!({"code": "invalid_backup"}))
+        shop.call("sale_create", request.clone()),
+        Err("invalid_backup".into())
     );
 
-    // Once the folder can be made, the next sale writes the copy and the warning stops.
     std::fs::remove_file(&daily).unwrap();
-    shop.sell(&[(tea, 1, "100.00")], "100.00", "card", None);
+    let sold = shop.call("sale_create", request).unwrap();
+    assert_eq!(sold["sale"]["order_number"], 1);
     assert_eq!(shop.backup_warning(), None);
     assert_eq!(files_under(&daily).len(), 1);
-    assert_eq!(sales_count(&mut shop), 3);
+    assert_eq!(sales_count(&mut shop), 1);
 }
 
 // 12. The sale is saved but the reply never arrives and the window is closed. After signing in

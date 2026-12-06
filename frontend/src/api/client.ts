@@ -194,6 +194,8 @@ export const api = {
     dualMode('restore_apply', input).then(observeDataset),
   candidateDiscard: (candidateId: string) => dualMode('candidate_discard', { candidate_id: candidateId }),
   backupCreate: () => authed('backup_create', {}),
+  backupLocationGet: () => authed('backup_location_get', {}),
+  backupLocationSet: (input: CommandInput<'backup_location_set'> = {}) => authed('backup_location_set', input),
 
   // Signing in
   login: (username: string, password: string) => desktopInvoke('auth_login', { input: { username, password } }),

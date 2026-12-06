@@ -15,7 +15,10 @@ export function subscribeToDailyBackupWarnings({ translations, notify, navigate 
     if (!warning.success) return;
 
     const { failureLog } = translations();
-    notify('code' in warning.data ? failureLog.backupFailed : failureLog.backupPruning, undefined, {
+    const title = 'secondary_code' in warning.data
+      ? failureLog.secondaryFailed
+      : 'code' in warning.data ? failureLog.backupFailed : failureLog.backupPruning;
+    notify(title, undefined, {
       label: failureLog.open,
       onClick: () => { if (active) navigate('failureLog'); },
     });

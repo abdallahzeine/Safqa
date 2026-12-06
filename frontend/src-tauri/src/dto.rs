@@ -610,6 +610,22 @@ pub struct Anomaly {
     pub entity: String,
     pub id: Option<Id>,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StaffAccessChange {
+    Removed,
+    Reactivated,
+    Deactivated,
+    RoleChanged,
+    PasswordChanged,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct StaffChange {
+    pub username: String,
+    pub changes: Vec<StaffAccessChange>,
+}
+
 #[derive(Debug, Serialize)]
 pub struct Candidate {
     pub candidate_id: String,
@@ -623,8 +639,9 @@ pub struct Candidate {
     pub anomalies: Vec<Anomaly>,
     pub report_path: String,
     pub requires_owner_login: bool,
+    pub staff_changes: Option<Vec<StaffChange>>,
 }
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct BackupResult {
     pub path: String,
     pub sha256: String,
@@ -955,6 +972,13 @@ pub struct ImportApply {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct BackupLocationSet {
+    #[serde(default)]
+    pub clear: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DailyCopiesList {
     #[serde(default, deserialize_with = "present")]
     pub session_id: Option<String>,
@@ -973,6 +997,8 @@ pub struct RestorePrepare {
 #[serde(deny_unknown_fields)]
 pub struct RestoreApply {
     pub candidate_id: String,
+    #[serde(default)]
+    pub confirm_staff_changes: bool,
     #[serde(default, deserialize_with = "present")]
     pub session_id: Option<String>,
     #[serde(default, deserialize_with = "present")]

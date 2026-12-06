@@ -264,6 +264,7 @@ export default function PendingBanner() {
                 {t.pending.waiting[item.operation.command]}
                 {amount !== null && <b className="ms-2">{formatMoney(amount, lang, currency)}</b>}
               </span>
+              {item.state === 'absent' && <span className="text-xs">{t.pending.notSaved}</span>}
               {problem !== undefined && <span className="text-xs opacity-70">{t.errors[problem]}</span>}
             </div>
             <div className="flex gap-2">

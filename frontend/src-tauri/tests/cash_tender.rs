@@ -159,7 +159,7 @@ fn backup_from_before_cash_tender_restores_an_old_sale() {
     let status = shop
         .call(
             "restore_apply",
-            json!({"candidate_id": candidate["candidate_id"]}),
+            json!({"candidate_id": candidate["candidate_id"], "confirm_staff_changes": true}),
         )
         .expect("restore_apply");
     assert_eq!(status["state"], "ready");

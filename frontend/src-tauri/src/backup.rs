@@ -2,7 +2,9 @@
 //! live Admin authorization; manual selection is Rust-held. No IPC or Store mutation.
 
 #[cfg(windows)]
-pub(crate) use windows::{DailyDirectory, DailyFile};
+pub(crate) use windows::{
+    DailyDirectory, DailyFile, Fingerprint, SecondaryCopy, fingerprint, validate_second_location,
+};
 #[cfg(windows)]
 pub use windows::{create_manual_snapshot, create_pre_restore_snapshot};
 
@@ -171,6 +173,39 @@ mod windows {
         Ok(file)
     }
 
+    #[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct Fingerprint {
+        volume: u32,
+        index: u64,
+        length: u64,
+        modified: u64,
+    }
+
+    pub(crate) fn fingerprint(path: &Path) -> Result<Fingerprint> {
+        no_sidecars(path)?;
+        let file = OpenOptions::new()
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)?;
+        fingerprint_file(&file)
+    }
+
+    fn fingerprint_file(file: &File) -> Result<Fingerprint> {
+        let data = info(file)?;
+        if !file.metadata()?.is_file() || data.nNumberOfLinks != 1 {
+            return Err(invalid());
+        }
+        Ok(Fingerprint {
+            volume: data.dwVolumeSerialNumber,
+            index: (u64::from(data.nFileIndexHigh) << 32) | u64::from(data.nFileIndexLow),
+            length: (u64::from(data.nFileSizeHigh) << 32) | u64::from(data.nFileSizeLow),
+            modified: (u64::from(data.ftLastWriteTime.dwHighDateTime) << 32)
+                | u64::from(data.ftLastWriteTime.dwLowDateTime),
+        })
+    }
+
     struct Selection {
         destination: PathBuf,
         _pins: Vec<File>,
@@ -243,12 +278,12 @@ mod windows {
     pub(crate) struct DailyDirectory {
         path: PathBuf,
         identity: Identity,
+        paths: Paths,
         _pins: Vec<File>,
-        _source_pin: File,
+        source_pin: Option<File>,
     }
     pub(crate) struct DailyFile {
         pub created_at: UtcMicros,
-        pub sha256: String,
         path: PathBuf,
         frozen: File,
     }
@@ -261,7 +296,7 @@ mod windows {
             if identity != source.identity || identity.schema_version != SCHEMA_VERSION {
                 return Err(invalid());
             }
-            let mut path = owned.root;
+            let mut path = owned.root.clone();
             for part in [
                 "backups",
                 "daily",
@@ -279,14 +314,23 @@ mod windows {
             Ok(Self {
                 path,
                 identity,
+                paths: owned,
                 _pins: pins,
-                _source_pin: source_pin,
+                source_pin: Some(source_pin),
             })
+        }
+        pub(crate) fn for_pruning(mut self) -> Self {
+            self.source_pin.take();
+            self
         }
         pub(crate) fn path(&self) -> &Path {
             &self.path
         }
-        pub(crate) fn snapshot(&self, source: &Database, at: UtcMicros) -> Result<BackupResult> {
+        pub(crate) fn snapshot(
+            &self,
+            source: &Database,
+            at: UtcMicros,
+        ) -> Result<(BackupResult, Fingerprint)> {
             if source.identity != self.identity {
                 return Err(invalid());
             }
@@ -302,14 +346,10 @@ mod windows {
             let destination = self.path.join(name);
             safe_path(&destination)?;
             absent(&destination)?;
-            create_snapshot(source, &destination, at)
+            create_snapshot(source, &self.paths, &destination, at)
         }
         pub(crate) fn inspect(&self, name: &str) -> Result<DailyFile> {
             self.inspect_with_share(name, FILE_SHARE_READ | FILE_SHARE_DELETE)
-        }
-        pub(crate) fn marker_matches(&self, name: &str, sha256: &str) -> bool {
-            self.inspect_with_share(name, FILE_SHARE_READ)
-                .is_ok_and(|file| file.sha256 == sha256)
         }
         fn inspect_with_share(&self, name: &str, share: u32) -> Result<DailyFile> {
             if !crate::daily_backup::daily_filename(name) {
@@ -333,15 +373,129 @@ mod windows {
             let timestamp = timestamp?;
             closed?;
             let created_at = UtcMicros::parse(&timestamp).map_err(|_| invalid())?;
-            let sha256 = verify_closed(&path, &mut frozen, &self.identity, created_at)?;
+            verify_closed(&path, &mut frozen, &self.identity, created_at)?;
             Ok(DailyFile {
                 path,
                 frozen,
                 created_at,
-                sha256,
             })
         }
     }
+    pub(crate) fn validate_second_location(folder: &Path, paths: &Paths) -> Result<()> {
+        let mut pins = Vec::new();
+        pin_second_location(folder, paths, &mut pins)
+    }
+
+    fn pin_second_location(folder: &Path, paths: &Paths, pins: &mut Vec<File>) -> Result<()> {
+        pin_ancestry(folder, pins)?;
+        let target = text(folder)?;
+        let root = text(&paths.root)?;
+        if target == root || target.starts_with(&(root + "\\")) {
+            return Err(invalid());
+        }
+        let drive = format!("{}\\", &target[..2]);
+        let wide: Vec<u16> = std::ffi::OsStr::new(&drive)
+            .encode_wide()
+            .chain(Some(0))
+            .collect();
+        if !matches!(unsafe { GetDriveTypeW(wide.as_ptr()) }, 2 | 3 | 6) {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
+    pub(crate) struct SecondaryCopy {
+        source: File,
+        paths: Paths,
+        identity: Identity,
+        backup: BackupResult,
+        folder: PathBuf,
+    }
+
+    impl SecondaryCopy {
+        pub(crate) fn new(
+            directory: &DailyDirectory,
+            backup: &BackupResult,
+            folder: PathBuf,
+        ) -> Result<Self> {
+            Ok(Self {
+                source: regular(Path::new(&backup.path), FILE_SHARE_READ | FILE_SHARE_DELETE)?,
+                paths: directory.paths.clone(),
+                identity: directory.identity.clone(),
+                backup: backup.clone(),
+                folder,
+            })
+        }
+
+        pub(crate) fn publish(mut self) -> Result<crate::daily_backup::PruningWarnings> {
+            let mut pins = Vec::new();
+            pin_second_location(&self.folder, &self.paths, &mut pins)?;
+            let mut path = self.folder;
+            for part in [
+                "Safqa-backups",
+                &self.identity.database_uuid,
+                &self.identity.dataset_epoch,
+            ] {
+                path.push(part);
+                match fs::create_dir(&path) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                    Err(error) => return Err(error.into()),
+                }
+                pin_ancestry(&path, &mut pins)?;
+            }
+            let name = Path::new(&self.backup.path)
+                .file_name()
+                .and_then(|name| name.to_str())
+                .ok_or_else(invalid)?;
+            let destination = path.join(name);
+            absent(&destination)?;
+            let length = self.source.metadata()?.len();
+            crate::local_storage::require_space(&path, length)?;
+            let temporary = path.join(format!(".safqa-copy-{}.pending", Uuid::new_v4()));
+            let mut output = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&temporary)?;
+            let output_id = file_id(&output)?;
+            if io::copy(&mut self.source, &mut output)? != length {
+                return Err(invalid());
+            }
+            output.sync_all()?;
+            drop(output);
+            let mut frozen = regular(&temporary, FILE_SHARE_READ | FILE_SHARE_DELETE)?;
+            if file_id(&frozen)? != output_id
+                || verify_closed(
+                    &temporary,
+                    &mut frozen,
+                    &self.identity,
+                    self.backup.created_at,
+                )? != self.backup.sha256
+            {
+                return Err(invalid());
+            }
+            crate::maintenance::move_absent(&temporary, &destination)?;
+            let published = regular(&destination, FILE_SHARE_READ | FILE_SHARE_DELETE)?;
+            if file_id(&published)? != output_id {
+                return Err(invalid());
+            }
+            drop(published);
+            drop(frozen);
+            let directory = DailyDirectory {
+                path,
+                identity: self.identity,
+                paths: self.paths,
+                _pins: pins,
+                source_pin: None,
+            };
+            Ok(crate::daily_backup::prune(
+                &directory,
+                name,
+                crate::daily_backup::retention_entries(&directory),
+            ))
+        }
+    }
+
     impl DailyFile {
         /// Reacquire DELETE access, compare the still-pinned file ID, then delete
         /// by handle. Never close a verified file and delete a replacement name.
@@ -377,6 +531,7 @@ mod windows {
         copy: &mut Connection,
         identity: &Identity,
         at: UtcMicros,
+        high_water: i64,
     ) -> Result<()> {
         {
             let backup = rusqlite::backup::Backup::new(source, copy)?;
@@ -395,7 +550,7 @@ mod windows {
         }
         db::verify_backup_contents(source, copy).map_err(|_| invalid())?;
         let transaction = copy.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        // The validated schema has no triggers. This is the only content write.
+        crate::local_storage::carry_order_mark(&transaction, high_water)?;
         transaction.execute("INSERT INTO app_meta(key,value) VALUES('backup_created_at_utc',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [at.wire()?])?;
         if db::validate(&transaction).map_err(|_| invalid())? != *identity {
             return Err(invalid());
@@ -464,7 +619,8 @@ mod windows {
             return Err(busy());
         }
         let selection = Selection::open(source, paths, destination)?;
-        create_snapshot(source, &selection.destination, UtcMicros::now())
+        create_snapshot(source, paths, &selection.destination, UtcMicros::now())
+            .map(|(backup, _)| backup)
     }
 
     /// Create a verified retained copy BEFORE closing the healthy live source.
@@ -503,19 +659,25 @@ mod windows {
         let destination = directory.join(format!("pre-restore-{}.sqlite3", Uuid::new_v4()));
         safe_path(&destination)?;
         absent(&destination)?;
-        create_snapshot(source, &destination, UtcMicros::now())
+        create_snapshot(source, paths, &destination, UtcMicros::now()).map(|(backup, _)| backup)
     }
 
     fn create_snapshot(
         source: &Database,
+        paths: &Paths,
         destination: &Path,
         at: UtcMicros,
-    ) -> Result<BackupResult> {
+    ) -> Result<(BackupResult, Fingerprint)> {
         if !source.connection.is_autocommit() {
             return Err(busy());
         }
         source_configuration(source)?;
         let snapshot = source.connection.unchecked_transaction()?;
+        crate::local_storage::require_space(
+            destination.parent().ok_or_else(invalid)?,
+            crate::local_storage::database_bytes(&snapshot)?.saturating_add(65536),
+        )?;
+        let high_water = crate::local_storage::order_mark(paths, &snapshot)?;
         let identity = db::validate(&snapshot).map_err(|_| invalid())?;
         if identity != source.identity || identity.schema_version != SCHEMA_VERSION {
             return Err(invalid());
@@ -538,7 +700,7 @@ mod windows {
             &temporary,
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
-        let built = copy_snapshot(&snapshot, &mut copy, &identity, at);
+        let built = copy_snapshot(&snapshot, &mut copy, &identity, at, high_water);
         let closed = copy.close().map_err(|(_, e)| ApiError::from(e));
         built?;
         closed?;
@@ -561,12 +723,15 @@ mod windows {
         {
             return Err(invalid());
         }
-        Ok(BackupResult {
-            path: destination.to_str().ok_or_else(invalid)?.to_owned(),
-            sha256: hash,
-            schema_version: identity.schema_version,
-            created_at: at,
-        })
+        Ok((
+            BackupResult {
+                path: destination.to_str().ok_or_else(invalid)?.to_owned(),
+                sha256: hash,
+                schema_version: identity.schema_version,
+                created_at: at,
+            },
+            fingerprint_file(&final_file)?,
+        ))
     }
 
     fn source_configuration(source: &Database) -> Result<()> {

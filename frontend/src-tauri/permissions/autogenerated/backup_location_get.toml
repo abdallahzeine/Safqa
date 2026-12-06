@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-backup-location-get"
+description = "Enables the backup_location_get command without any pre-configured scope."
+commands.allow = ["backup_location_get"]
+
+[[permission]]
+identifier = "deny-backup-location-get"
+description = "Denies the backup_location_get command without any pre-configured scope."
+commands.deny = ["backup_location_get"]

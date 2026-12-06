@@ -57,6 +57,8 @@ commands.allow = [
   "import_prepare",
   "import_apply",
   "backup_create",
+  "backup_location_get",
+  "backup_location_set",
   "daily_copies_list",
   "failure_log_list",
   "restore_prepare",

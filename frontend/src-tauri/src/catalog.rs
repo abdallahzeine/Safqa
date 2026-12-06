@@ -140,8 +140,7 @@ fn name_key(name: &str) -> String {
 pub fn product_save(store: &Store, session_id: &str, input: &ProductSave) -> Result<Product> {
     const MAX_NAME_LENGTH: usize = 80;
 
-    let (transaction, _) =
-        store.authorized_transaction(session_id, TransactionBehavior::Immediate, Gate::Admin)?;
+    let (transaction, _) = store.authorized_write(session_id, Gate::Admin)?;
     let name = input.name.trim();
     if name.is_empty() {
         return Err(ApiError::validation("name", "Invalid name length."));
@@ -301,8 +300,7 @@ pub fn product_save(store: &Store, session_id: &str, input: &ProductSave) -> Res
 
 /// Change only the product flag, including for imported catalog anomalies.
 pub fn product_set_active(store: &Store, session_id: &str, input: &SetActive) -> Result<Product> {
-    let (transaction, _) =
-        store.authorized_transaction(session_id, TransactionBehavior::Immediate, Gate::Admin)?;
+    let (transaction, _) = store.authorized_write(session_id, Gate::Admin)?;
     let current: bool = transaction
         .query_row(
             "SELECT is_active FROM products WHERE id=?1",
@@ -328,8 +326,7 @@ pub fn product_delete(
     session_id: &str,
     input: &DeleteInput,
 ) -> Result<DeleteResult> {
-    let (transaction, actor_id) =
-        store.authorized_transaction(session_id, TransactionBehavior::Immediate, Gate::Admin)?;
+    let (transaction, actor_id) = store.authorized_write(session_id, Gate::Admin)?;
     let id = input.id.value();
     let (name, is_active): (String, bool) = transaction
         .query_row(
@@ -403,8 +400,7 @@ pub fn variant_delete(
     session_id: &str,
     input: &DeleteInput,
 ) -> Result<DeleteResult> {
-    let (transaction, actor_id) =
-        store.authorized_transaction(session_id, TransactionBehavior::Immediate, Gate::Admin)?;
+    let (transaction, actor_id) = store.authorized_write(session_id, Gate::Admin)?;
     let id = input.id.value();
     let (name, is_active, has_history, product_id): (String, bool, bool, i64) = transaction
         .query_row(
@@ -454,12 +450,7 @@ pub fn variant_delete(
         )?;
     }
     // The size is gone or hidden, so the product may need a new price or switching off.
-    refresh_product(
-        &transaction,
-        product_id,
-        actor_id,
-        UtcMicros::now().value(),
-    )?;
+    refresh_product(&transaction, product_id, actor_id, UtcMicros::now().value())?;
     transaction.commit()?;
     Ok(result)
 }

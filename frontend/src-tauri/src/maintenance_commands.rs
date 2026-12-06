@@ -7,8 +7,7 @@ use crate::{
     db::{Identity, Paths},
     dto::{self, AppStatus, PublicEnvelope},
     error::{ApiError, Result},
-    settings,
-    setup,
+    settings, setup,
     state::{Gate, Generation, Store},
     time::UtcMicros,
 };
@@ -37,7 +36,11 @@ impl BackupSelection {
 /// Decode and authorize without creating files or changing Store authority.
 pub fn backup_create_begin(store: &mut Store, body: Value) -> Result<BackupSelection> {
     let request = dto::decode::<dto::AuthEnvelope<dto::Empty>>(body)?.request;
-    let generation = store.generation(&request.session_id)?;
+    backup_selection(store, &request.session_id)
+}
+
+fn backup_selection(store: &Store, session_id: &str) -> Result<BackupSelection> {
+    let generation = store.generation(session_id)?;
     let actor = store.authorize(&generation, Gate::Admin)?;
     let database = store.database.as_ref().ok_or_else(ApiError::internal)?;
     if database.identity.dataset_epoch != generation.dataset_epoch {
@@ -72,11 +75,22 @@ pub fn complete_backup_selection(
     selection: BackupSelection,
     selected: Result<Option<PathBuf>>,
 ) -> Result<Option<dto::BackupResult>> {
+    let database = revalidate_selection(store, &selection)?;
+    let Some(destination) = selected? else {
+        return Ok(None);
+    };
+    backup::create_manual_snapshot(database, &store.paths, &destination).map(Some)
+}
+
+fn revalidate_selection<'a>(
+    store: &'a Store,
+    selection: &BackupSelection,
+) -> Result<&'a crate::db::Database> {
     let actor = store.authorize(&selection.generation, Gate::Admin)?;
     let database = store.database.as_ref().ok_or_else(ApiError::internal)?;
     if actor.id != selection.actor
         || database.identity != selection.identity
-        || database.connection.path().map(PathBuf::from) != Some(selection.database_path)
+        || database.connection.path().map(PathBuf::from) != Some(selection.database_path.clone())
         || [
             (&store.paths.root, &selection.paths.root),
             (&store.paths.database, &selection.paths.database),
@@ -90,10 +104,39 @@ pub fn complete_backup_selection(
     {
         return Err(ApiError::new("stale_session", "Sign in again."));
     }
-    let Some(destination) = selected? else {
+    Ok(database)
+}
+
+pub fn backup_location_get(store: &Store, body: Value) -> Result<Option<String>> {
+    let request = dto::decode::<dto::AuthEnvelope<dto::Empty>>(body)?.request;
+    store.authorize(&store.generation(&request.session_id)?, Gate::Admin)?;
+    Ok(crate::daily_backup::second_location(&store.paths)?
+        .and_then(|path| path.into_os_string().into_string().ok()))
+}
+
+pub fn backup_location_begin(store: &Store, body: Value) -> Result<Option<BackupSelection>> {
+    let request = dto::decode::<dto::AuthEnvelope<dto::BackupLocationSet>>(body)?.request;
+    let selection = backup_selection(store, &request.session_id)?;
+    if request.input.clear {
+        store.before_write()?;
+        crate::daily_backup::set_second_location(&store.paths, None)?;
+        Ok(None)
+    } else {
+        Ok(Some(selection))
+    }
+}
+
+pub fn complete_backup_location(
+    store: &Store,
+    selection: BackupSelection,
+    selected: Result<Option<PathBuf>>,
+) -> Result<Option<String>> {
+    revalidate_selection(store, &selection)?;
+    let Some(folder) = selected? else {
         return Ok(None);
     };
-    backup::create_manual_snapshot(database, &store.paths, &destination).map(Some)
+    store.before_write()?;
+    crate::daily_backup::set_second_location(&store.paths, Some(&folder))
 }
 
 /// Decode before any service/state effects. Release Store after receiving this
@@ -117,10 +160,7 @@ pub enum RestorePreparation {
 }
 
 /// Named copies are prepared under Store without opening a native picker.
-pub fn restore_prepare_begin(
-    store: &mut Store,
-    body: Value,
-) -> Result<RestorePreparation> {
+pub fn restore_prepare_begin(store: &mut Store, body: Value) -> Result<RestorePreparation> {
     let input = dto::decode::<PublicEnvelope<dto::RestorePrepare>>(body)?.input;
     let session_id = input.session_id.as_deref();
     match input.daily_copy {
@@ -154,6 +194,7 @@ pub fn restore_apply(store: &mut Store, body: Value) -> Result<AppStatus> {
         input.session_id.as_deref(),
         input.username.as_deref(),
         input.password.as_deref(),
+        input.confirm_staff_changes,
     )
 }
 

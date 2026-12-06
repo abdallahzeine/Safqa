@@ -793,6 +793,52 @@ pub async fn backup_create(
 }
 
 #[tauri::command]
+pub async fn backup_location_get(
+    state: tauri::State<'_, AppState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<Option<String>> {
+    let body = json_body(&request)?;
+    state
+        .blocking(move |store| maintenance_commands::backup_location_get(store, body))
+        .await
+}
+
+#[tauri::command]
+pub async fn backup_location_set(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<Option<String>> {
+    let body = json_body(&request)?;
+    let action = state
+        .blocking(move |store| maintenance_commands::backup_location_begin(store, body))
+        .await?;
+    let Some(selection) = action else {
+        return Ok(None);
+    };
+    let title = match selection.language {
+        dto::Language::Ar => "???? ???? ????? ????????? ??????",
+        dto::Language::En => "Choose the second backup folder",
+    };
+    let selected = tauri::async_runtime::spawn_blocking(move || {
+        app.dialog().file().set_title(title).blocking_pick_folder()
+    })
+    .await
+    .map_err(|_| ApiError::internal())?;
+    let selected = selected
+        .map(|file| {
+            local_dialog_path(file)
+                .ok_or_else(|| ApiError::new("invalid_backup", "The backup location is invalid."))
+        })
+        .transpose();
+    state
+        .blocking(move |store| {
+            maintenance_commands::complete_backup_location(store, selection, selected)
+        })
+        .await
+}
+
+#[tauri::command]
 pub async fn daily_copies_list(
     state: tauri::State<'_, AppState>,
     request: tauri::ipc::Request<'_>,

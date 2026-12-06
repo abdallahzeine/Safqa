@@ -61,8 +61,10 @@ fn a_file_without_a_daily_copy_name_is_ignored() {
 fn recovery_lists_daily_copies_and_prepares_the_newest_by_name() {
     let mut shop = Shop::new();
     let older = shop.make_daily_copy(OLDER);
+    shop.freeze_clock(OLDER);
     shop.product("Tea", &[("Standard", "100.00")]);
     let newer = shop.make_daily_copy(NEWER);
+    shop.freeze_clock(NEWER);
     shop.product("Water", &[("Standard", "50.00")]);
     shop.stop();
     fs::OpenOptions::new()
@@ -146,6 +148,7 @@ fn a_damaged_database_comes_back_exactly_from_the_automatic_daily_copy() {
     shop.sell(&[(tea, 4, "1.50")], "1.00", "cash", Some("أحمد"));
     let debts = shop.call("debts_list", json!({})).unwrap();
     shop.receive(debts[0]["id"].as_i64().unwrap(), "2.00", "cash");
+    shop.freeze_clock("2026-11-22T07:00:00.000000Z");
     shop.call(
         "register_close",
         json!({"id": drawer, "counted_total": "26.00"}),
@@ -173,9 +176,10 @@ fn a_damaged_database_comes_back_exactly_from_the_automatic_daily_copy() {
     assert_eq!(status["reason"], "corrupt_database");
 
     let copies = shop.call("daily_copies_list", json!({})).unwrap();
-    assert_eq!(copies.as_array().unwrap().len(), 2);
+    assert_eq!(copies.as_array().unwrap().len(), 3);
     assert_eq!(copies[0]["created_at"], "2026-11-23T05:00:00.000000Z");
-    assert_eq!(copies[1]["created_at"], "2026-11-22T06:00:00.000000Z");
+    assert_eq!(copies[1]["created_at"], "2026-11-22T07:00:00.000000Z");
+    assert_eq!(copies[2]["created_at"], "2026-11-22T06:00:00.000000Z");
     let candidate = restore_daily_copy(&mut shop, &copies[0]);
     assert_eq!(
         candidate["counts"],
@@ -190,6 +194,7 @@ fn a_damaged_database_comes_back_exactly_from_the_automatic_daily_copy() {
 #[test]
 fn after_fifteen_days_fourteen_copies_remain_and_the_oldest_of_them_restores() {
     let mut shop = Shop::new();
+    shop.freeze_clock("2026-11-01T08:00:00.000000Z");
     let tea = shop.product("Tea", &[("Standard", "100.00")])[0];
     let morning = |day: u32| format!("2026-11-{day:02}T08:00:00.000000Z");
     // The copy of day N is written before that day's sale, so it holds N - 1 sales.
@@ -221,7 +226,7 @@ fn after_fifteen_days_fourteen_copies_remain_and_the_oldest_of_them_restores() {
         .expect("the data set folder")
         .unwrap()
         .path();
-    assert_eq!(fs::read_dir(epoch).unwrap().count(), 14);
+    common::wait_for(|| fs::read_dir(&epoch).unwrap().count() == 14);
 
     let candidate = restore_daily_copy(&mut shop, &copies[13]);
     assert_eq!(candidate["backup_created_at"], morning(2));

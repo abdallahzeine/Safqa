@@ -359,6 +359,13 @@ fn validate_version(
     {
         return Err(corrupt(version));
     }
+    #[cfg(windows)]
+    if meta
+        .get("order_high_water")
+        .is_some_and(|value| crate::local_storage::valid_order_mark(value).is_none())
+    {
+        return Err(corrupt(version));
+    }
     if let Some(value) = meta.get("last_daily_backup") {
         let marker: DailyMarker = serde_json::from_str(value).map_err(|_| corrupt(version))?;
         if chrono::NaiveDate::parse_from_str(&marker.shop_day, "%Y-%m-%d").is_err()
@@ -385,6 +392,11 @@ struct DailyMarker {
     dataset_epoch: String,
     relative_path: String,
     sha256: String,
+    #[cfg(windows)]
+    #[serde(default, rename = "fingerprint")]
+    _fingerprint: Option<crate::backup::Fingerprint>,
+    #[serde(default, rename = "created_at")]
+    _created_at: Option<UtcMicros>,
 }
 
 fn valid_hash(value: &str) -> bool {
@@ -584,21 +596,30 @@ fn verified_upgrade_backup(source: &Connection, paths: &Paths) -> Result<()> {
         .map_err(|_| ApiError::new("invalid_backup", "Upgrade source validation failed."))?;
     let directory = paths.backups.join("pre-upgrade");
     fs::create_dir_all(&directory)?;
+    #[cfg(windows)]
+    crate::local_storage::require_space(
+        &directory,
+        crate::local_storage::database_bytes(&source_snapshot)?.saturating_add(65536),
+    )?;
     let path = directory.join(format!("pre-upgrade-{}.sqlite3", Uuid::new_v4()));
     // Built under temporary names, so a final name only ever holds a verified copy.
     let pending = path.with_extension("sqlite3.pending");
     let hash = path.with_extension("sha256");
     let pending_hash = path.with_extension("sha256.pending");
-    let published =
-        write_upgrade_backup(&source_snapshot, &source_identity, &pending, &pending_hash).and_then(
-            |()| {
-                move_absent(&pending_hash, &hash)?;
-                // The copy itself goes last: once it has its name, the backup is complete.
-                move_absent(&pending, &path).inspect_err(|_| {
-                    let _ = fs::remove_file(&hash);
-                })
-            },
-        );
+    let published = write_upgrade_backup(
+        &source_snapshot,
+        &source_identity,
+        &pending,
+        &pending_hash,
+        paths,
+    )
+    .and_then(|()| {
+        move_absent(&pending_hash, &hash)?;
+        // The copy itself goes last: once it has its name, the backup is complete.
+        move_absent(&pending, &path).inspect_err(|_| {
+            let _ = fs::remove_file(&hash);
+        })
+    });
     if published.is_err() {
         let _ = fs::remove_file(&pending_hash);
         for suffix in SIDECAR_SUFFIXES {
@@ -626,6 +647,7 @@ fn write_upgrade_backup(
     source_identity: &Identity,
     path: &Path,
     hash_path: &Path,
+    _paths: &Paths,
 ) -> Result<()> {
     let file = OpenOptions::new().write(true).create_new(true).open(path)?;
     file.sync_all()?;
@@ -648,6 +670,11 @@ fn write_upgrade_backup(
     verify_backup_contents(source_snapshot, &destination)?;
     configure(&destination)?;
     let transaction = destination.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    #[cfg(windows)]
+    crate::local_storage::carry_order_mark(
+        &transaction,
+        crate::local_storage::order_mark(_paths, source_snapshot)?,
+    )?;
     transaction.execute("INSERT INTO app_meta(key,value) VALUES('backup_created_at_utc',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",[UtcMicros::now().wire()?])?;
     validate(&transaction)
         .map_err(|_| ApiError::new("invalid_backup", "Upgrade backup validation failed."))?;

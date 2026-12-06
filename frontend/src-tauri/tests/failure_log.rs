@@ -17,7 +17,7 @@ fn failures_path(shop: &Shop) -> PathBuf {
 fn open_drawer_then_break_daily_backup(shop: &mut Shop) {
     shop.open_drawer("0.00");
     let daily = shop.paths.backups.join("daily");
-    fs::rename(&daily, shop.paths.backups.join("opening-copy")).unwrap();
+    common::wait_for(|| fs::rename(&daily, shop.paths.backups.join("opening-copy")).is_ok());
     fs::write(daily, b"not a directory").unwrap();
 }
 
@@ -35,7 +35,7 @@ fn backup_failure() -> Value {
 }
 
 #[test]
-fn a_cashier_sale_survives_backup_failure_and_the_log_survives_restart() {
+fn a_cashier_sale_is_refused_without_a_verified_local_copy_and_the_log_survives_restart() {
     let mut shop = Shop::new();
     let tea = shop.product("Tea", &[("Standard", "2.35")])[0];
     shop.add_cashier("sara");
@@ -43,15 +43,16 @@ fn a_cashier_sale_survives_backup_failure_and_the_log_survives_restart() {
     shop.freeze_clock(NOW);
     open_drawer_then_break_daily_backup(&mut shop);
 
-    let sold = shop.sell_cash(&[(tea, 3, "2.35")], "7.05", "10.00");
-    assert_eq!(sold["sale"]["order_number"], 1);
-    assert_eq!(sold["sale"]["total"], "7.05");
-    assert_eq!(sold["sale"]["amount_paid"], "7.05");
-    assert_eq!(sold["sale"]["change"], "2.95");
-    assert_eq!(
-        shop.backup_warning(),
-        Some(&json!({"code": "invalid_backup"}))
+    let mut sale = common::sale_input(
+        &uuid::Uuid::new_v4().to_string(),
+        &[(tea, 3, "2.35")],
+        "7.05",
+        "cash",
+        None,
     );
+    sale["cash_received"] = json!("10.00");
+    assert_eq!(shop.call("sale_create", sale), Err("invalid_backup".into()));
+    assert_eq!(shop.call("sales_list", json!({})).unwrap(), json!([]));
     let expected = json!([backup_failure()]);
     assert_eq!(list(&mut shop, json!({})), expected);
 
@@ -105,7 +106,14 @@ fn crossing_a_thousand_lines_retains_the_newest_five_hundred_in_order() {
     let entry = |n| json!({"at_utc": NOW, "kind": "print_failed", "code": "printer_missing", "detail": format!("Entry {n}")});
     let lines: String = (1..=1000).map(|n| format!("{}\n", entry(n))).collect();
     fs::write(&path, lines).unwrap();
-    shop.sell_cash(&[(tea, 1, "2.35")], "2.35", "2.35");
+    let sale = common::sale_input(
+        &uuid::Uuid::new_v4().to_string(),
+        &[(tea, 1, "2.35")],
+        "2.35",
+        "cash",
+        None,
+    );
+    assert_eq!(shop.call("sale_create", sale), Err("invalid_backup".into()));
 
     let expected: Vec<_> = std::iter::once(backup_failure())
         .chain((502..=1000).rev().map(entry))
@@ -140,20 +148,22 @@ fn missing_log_is_empty_and_malformed_lines_are_skipped() {
 }
 
 #[test]
-fn an_unwritable_logs_directory_leaves_the_sale_and_warning_intact() {
+fn an_unwritable_logs_directory_preserves_the_primary_backup_error() {
     let mut shop = Shop::new();
     let tea = shop.product("Tea", &[("Standard", "2.35")])[0];
     shop.freeze_clock(NOW);
     open_drawer_then_break_daily_backup(&mut shop);
     fs::write(&shop.paths.logs, b"not a directory").unwrap();
 
-    let sold = shop.sell_cash(&[(tea, 2, "2.35")], "4.70", "5.00");
-    assert_eq!(sold["sale"]["total"], "4.70");
-    assert_eq!(sold["sale"]["change"], "0.30");
-    assert_eq!(
-        shop.backup_warning(),
-        Some(&json!({"code": "invalid_backup"}))
+    let sale = common::sale_input(
+        &uuid::Uuid::new_v4().to_string(),
+        &[(tea, 2, "2.35")],
+        "4.70",
+        "cash",
+        None,
     );
+    assert_eq!(shop.call("sale_create", sale), Err("invalid_backup".into()));
+    assert_eq!(shop.call("sales_list", json!({})).unwrap(), json!([]));
     assert_eq!(fs::read(&shop.paths.logs).unwrap(), b"not a directory");
 }
 
@@ -169,12 +179,7 @@ fn daily_backup_pruning_logs_the_exact_warning_counts() {
     shop.freeze_clock(NOW);
     shop.sell_cash(&[(tea, 1, "2.35")], "2.35", "2.35");
 
-    assert_eq!(
-        shop.backup_warning(),
-        Some(&json!({
-            "unrecognized": 1, "unverifiable": 0, "delete_failed": 0, "scan_failed": false
-        }))
-    );
+    common::wait_for(|| !list(&mut shop, json!({})).as_array().unwrap().is_empty());
     assert_eq!(
         list(&mut shop, json!({})),
         json!([{

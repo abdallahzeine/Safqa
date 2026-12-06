@@ -1,3 +1,4 @@
+import type { staffAccessChange } from '../api/contracts';
 import type { ErrorMessages, PosUser } from '../api/client';
 import type { RecordedCommand } from '../api/recorded';
 import type { RecoveryReason } from '../auth/bootScreen';
@@ -28,9 +29,11 @@ export interface Strings {
     time: string;
     problem: string;
     backupFailed: string;
+    secondaryFailed: string;
     backupPruning: string;
     messages: {
       daily_backup_failed: Record<'invalid_backup' | 'database_busy' | 'storage_error' | 'storage_full' | 'internal' | 'validation', string>;
+      secondary_backup_failed: Record<'invalid_backup' | 'storage_error' | 'storage_full' | 'pruning_warnings', string>;
       daily_backup_pruning: Record<'pruning_warnings', string>;
       startup_recovery: Record<RecoveryReason, string>;
       print_failed: Record<'printer_missing' | 'print_failed', string>;
@@ -509,6 +512,7 @@ export interface Strings {
   };
   /** Records from earlier that may or may not have been saved (the banner at the top of every page). */
   pending: {
+    notSaved: string;
     saved: Record<RecordedCommand, string>;
     waiting: Record<RecordedCommand, string>;
     retry: string;
@@ -517,6 +521,10 @@ export interface Strings {
     tryAgain: string;
   };
   backup: {
+    secondLocation: string;
+    noSecondLocation: string;
+    chooseLocation: string;
+    clearLocation: string;
     title: string;
     hint: string;
     backupNow: string;
@@ -566,6 +574,9 @@ export interface Strings {
   };
   /** What a chosen old-data or backup file contains (shared by setup, recovery and the backup panel). */
   candidate: {
+    staffChangesTitle: string;
+    staffComparisonUnavailable: string;
+    staffChanges: Record<(typeof staffAccessChange)['options'][number], string>;
     countsTitle: string;
     unknownCount: string;
     details: string;

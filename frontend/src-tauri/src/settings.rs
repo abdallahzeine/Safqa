@@ -61,8 +61,7 @@ pub fn get(store: &Store, session_id: &str) -> Result<Vec<Setting>> {
 }
 
 pub fn save(store: &Store, session_id: &str, input: &SettingsSave) -> Result<Vec<Setting>> {
-    let (transaction, _) =
-        store.authorized_transaction(session_id, TransactionBehavior::Immediate, Gate::Admin)?;
+    let (transaction, _) = store.authorized_write(session_id, Gate::Admin)?;
     let values = input
         .values
         .iter()

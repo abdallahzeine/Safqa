@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { api, errorMessage } from '../api/client';
 import { useAuth } from '../auth/AuthContext';
+import { useLoad } from '../hooks';
 import { useLanguage } from '../i18n/useLanguage';
 import { rememberRestored } from '../utils/restoredNotice';
 import CandidateSummary from './CandidateSummary';
@@ -19,9 +20,24 @@ export default function BackupPanel() {
   const { refreshStatus } = useAuth();
   const { showError, clearError } = useBanner();
   const { notify } = useToast();
-  const [working, setWorking] = useState<'backup' | 'file' | 'copy' | 'apply' | null>(null);
+  const [working, setWorking] = useState<'backup' | 'file' | 'copy' | 'apply' | 'location' | null>(null);
   // The backup the owner picked, waiting for a yes or a no.
   const [candidate, setCandidate] = useState<Candidate | null>(null);
+
+  const location = useLoad(api.backupLocationGet, null);
+
+  async function handleLocation(clear: boolean) {
+    setWorking('location');
+    clearError();
+    try {
+      await api.backupLocationSet({ clear });
+      location.reload();
+    } catch (err) {
+      showError(errorMessage(err, t));
+    } finally {
+      setWorking(null);
+    }
+  }
 
   async function handleBackup() {
     setWorking('backup');
@@ -61,7 +77,7 @@ export default function BackupPanel() {
     setWorking('apply');
     clearError();
     try {
-      await api.restoreApply({ candidate_id: picked.candidate_id });
+      await api.restoreApply({ candidate_id: picked.candidate_id, confirm_staff_changes: true });
     } catch (err) {
       showError(errorMessage(err, t));
       discardCandidate(picked);
@@ -87,6 +103,22 @@ export default function BackupPanel() {
           <Button loading={working === 'file'} disabled={working !== null} onClick={() => void handlePrepare()}>
             {t.backup.restore}
           </Button>
+        </div>
+        <div className="border-t border-base-300 pt-4">
+          <p className="font-medium">{t.backup.secondLocation}</p>
+          {location.error ? <p role="alert">{location.error}</p> : (
+            <p className="text-sm break-all" dir={location.data ? 'ltr' : undefined}>
+              {location.loading ? t.common.loading : location.data ?? t.backup.noSecondLocation}
+            </p>
+          )}
+          <div className="card-actions mt-2">
+            <Button loading={working === 'location'} disabled={working !== null} onClick={() => void handleLocation(false)}>
+              {t.backup.chooseLocation}
+            </Button>
+            {location.data !== null && (
+              <Button disabled={working !== null} onClick={() => void handleLocation(true)}>{t.backup.clearLocation}</Button>
+            )}
+          </div>
         </div>
         <div className="border-t border-base-300 pt-4">
           <DailyCopiesList disabled={working !== null} onPick={(name) => void handlePrepare(name)} />

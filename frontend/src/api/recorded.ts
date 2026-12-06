@@ -63,7 +63,7 @@ export function createRecorder(owner: PendingOperationOwner, storage: StorageSou
   }
 
   const pending = createPendingOperations(scope, typeof storage === 'function' ? storage : () => storage)
-  // Storage that cannot be read or written still works for this session, but a restart forgets it.
+  // Dispatch requires a reference that survived the storage write.
   let durability: 'persisted' | 'memory-only' = pending.loadStatus === 'ready' ? 'persisted' : 'memory-only'
   // Told whenever a request is kept because its outcome is unknown (the pending banner listens).
   const unsettledListeners = new Set<() => void>()
@@ -81,6 +81,13 @@ export function createRecorder(owner: PendingOperationOwner, storage: StorageSou
     }
     if (retained.status === 'reference-conflict') throw referenceConflict()
     durability = retained.durability
+    if (durability !== 'persisted') {
+      pending.removeResolved(retained.operation.input.client_reference)
+      throw new DesktopInvokeError({
+        kind: 'backend',
+        error: { code: 'storage_error', message: 'The pending request could not be saved.' },
+      })
+    }
 
     const { operation } = retained
     const reference = operation.input.client_reference

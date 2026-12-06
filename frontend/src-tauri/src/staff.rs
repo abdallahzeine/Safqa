@@ -75,6 +75,8 @@ pub fn list(store: &Store, session_id: &str) -> Result<Vec<PosUser>> {
 /// Create one flagged active account and its audit in an owned IMMEDIATE transaction.
 /// Fresh Admin authorization and writes share this connection and transaction.
 pub fn create(store: &mut Store, session_id: &str, input: &CreateUser) -> Result<PosUser> {
+    admin(store, session_id)?;
+    store.before_write()?;
     let database = store
         .database
         .as_ref()
@@ -145,6 +147,8 @@ pub fn create(store: &mut Store, session_id: &str, input: &CreateUser) -> Result
 /// Authorization, usable-owner protection and writes share one owned IMMEDIATE
 /// transaction. No Store authority changes, including after self-demotion.
 pub fn update(store: &mut Store, session_id: &str, input: &UpdateUser) -> Result<PosUser> {
+    admin(store, session_id)?;
+    store.before_write()?;
     let database = store
         .database
         .as_ref()

@@ -9,7 +9,7 @@ use serde_json::json;
 use uuid::Uuid;
 
 use crate::{
-    daily_backup::{self, DailyBackup, PruningWarnings},
+    daily_backup::{self, CopyKind, Pruning, PruningWarnings},
     db::Paths,
     dto::{
         CashKind, CashMovementCreate, CashMovementCreated, Id, MovementFilter, MovementKind,
@@ -43,6 +43,7 @@ const MOVEMENT_SELECT: &str = "SELECT id, session_id, kind, amount_cents, reason
 #[serde(untagged)]
 pub enum RegisterBackupWarning {
     Failed { code: &'static str },
+    Secondary { secondary_code: &'static str },
     Pruning(PruningWarnings),
 }
 
@@ -203,10 +204,24 @@ pub(crate) fn validate_reference(reference: &str) -> Result<()> {
 }
 
 pub(crate) fn daily_backup_warning(store: &Store) -> Result<Option<RegisterBackupWarning>> {
+    backup_warning(store, false)
+}
+
+fn backup_warning(store: &Store, after_close: bool) -> Result<Option<RegisterBackupWarning>> {
     let database = store.database.as_ref().ok_or_else(storage_error)?;
     let now = UtcMicros::now();
     Ok(
-        match daily_backup::ensure_daily_backup(database, &store.paths, now) {
+        match daily_backup::write_copy(
+            database,
+            &store.paths,
+            now,
+            if after_close {
+                CopyKind::ShiftClose
+            } else {
+                CopyKind::Daily
+            },
+            Pruning::Background(store.backup_events.as_ref()),
+        ) {
             Err(error) => {
                 failure_log::record(
                     &store.paths,
@@ -215,29 +230,14 @@ pub(crate) fn daily_backup_warning(store: &Store) -> Result<Option<RegisterBacku
                     error.code,
                     error.message,
                 );
-                Some(RegisterBackupWarning::Failed { code: error.code })
-            }
-            Ok(DailyBackup::Created { warnings, .. })
-                if warnings.unrecognized != 0
-                    || warnings.unverifiable != 0
-                    || warnings.delete_failed != 0
-                    || warnings.scan_failed =>
-            {
-                let detail = format!(
-                    "unrecognized={} unverifiable={} delete_failed={} scan_failed={}",
-                    warnings.unrecognized,
-                    warnings.unverifiable,
-                    warnings.delete_failed,
-                    u8::from(warnings.scan_failed),
-                );
-                failure_log::record(
-                    &store.paths,
-                    now,
-                    "daily_backup_pruning",
-                    "pruning_warnings",
-                    &detail,
-                );
-                Some(RegisterBackupWarning::Pruning(warnings))
+                let warning = RegisterBackupWarning::Failed { code: error.code };
+                if !after_close {
+                    if let Some(events) = &store.backup_events {
+                        events(&warning);
+                    }
+                    return Err(error);
+                }
+                Some(warning)
             }
             Ok(_) => None,
         },
@@ -367,11 +367,16 @@ pub fn close(
     let session = session_by_id(&transaction, id)?.ok_or_else(storage_error)?;
     let summary = totals.summary(&session)?;
     transaction.commit()?;
+    *backup_warning = backup_warning_after_close(store).or(backup_warning.take());
     Ok(RegisterClosed {
         session,
         summary,
         duplicate: false,
     })
+}
+
+fn backup_warning_after_close(store: &Store) -> Option<RegisterBackupWarning> {
+    backup_warning(store, true).ok().flatten()
 }
 
 enum CloseTarget {

@@ -24,7 +24,14 @@ export const en: Strings = {
     problem: 'Problem',
     backupFailed: "Today's backup copy failed",
     backupPruning: 'Some old backup copies could not be cleaned up',
+    secondaryFailed: 'The second backup copy could not be completed.',
     messages: {
+      secondary_backup_failed: {
+        invalid_backup: 'The second backup folder is unavailable or invalid.',
+        storage_error: 'The second backup could not be saved. Check the drive.',
+        storage_full: 'The second backup drive is full.',
+        pruning_warnings: 'Some older second-location copies could not be pruned.',
+      },
       daily_backup_failed: {
         invalid_backup: "Today's backup copy failed. The backup location is invalid.",
         database_busy: "Today's backup copy failed because the database was busy.",
@@ -526,6 +533,7 @@ export const en: Strings = {
     persistWarning: 'This cart cannot be saved. If the app closes, it will be lost.',
   },
   pending: {
+    notSaved: 'No saved record was found for this request.',
     saved: {
       customer_merge: 'Customer merge saved.',
       debt_payment_move: 'Payment move saved.',
@@ -556,6 +564,10 @@ export const en: Strings = {
     tryAgain: 'Try again',
   },
   backup: {
+    secondLocation: 'Second backup folder',
+    noSecondLocation: 'No second folder selected',
+    chooseLocation: 'Choose folder',
+    clearLocation: 'Remove folder',
     title: 'Backup and restore',
     hint: 'A backup is a copy of all the shop data in one file. Keep copies on a USB stick, not only on this PC.',
     backupNow: 'Back up now',
@@ -571,7 +583,7 @@ export const en: Strings = {
       'Everything recorded after this date will be replaced and cannot be brought back. Everyone will have to sign in again.',
     confirmRestore: 'Replace my data with this backup',
     dailyCopies: 'Daily copies',
-    dailyCopiesHint: 'The app keeps a copy by itself on the first sale of each day. Tap one to restore it.',
+    dailyCopiesHint: 'A copy is saved before the first change each day and after each drawer close. Select a copy to restore it.',
     dailyCopiesFailed: 'Could not load the daily copies.',
   },
   pageDescription: {
@@ -667,6 +679,15 @@ export const en: Strings = {
     },
   },
   candidate: {
+    staffChangesTitle: 'Staff access changes',
+    staffComparisonUnavailable: 'The current staff list is unavailable for comparison. The backup will replace staff access.',
+    staffChanges: {
+      removed: 'Account removed',
+      reactivated: 'Access restored',
+      deactivated: 'Access disabled',
+      role_changed: 'Role changes',
+      password_changed: 'Saved password or password-change requirement returns',
+    },
     countsTitle: 'Contains',
     unknownCount: 'Other records',
     details: 'Details',

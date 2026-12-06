@@ -5,7 +5,7 @@
 
 #[cfg(windows)]
 use crate::{
-    backup::{DailyDirectory, DailyFile},
+    backup::{DailyDirectory, DailyFile, Fingerprint, fingerprint},
     db::{Database, Paths},
     dto::BackupResult,
     error::{ApiError, Result},
@@ -46,6 +46,10 @@ struct Marker {
     dataset_epoch: String,
     relative_path: String,
     sha256: String,
+    #[serde(default)]
+    created_at: Option<UtcMicros>,
+    #[serde(default)]
+    fingerprint: Option<Fingerprint>,
 }
 
 #[cfg(windows)]
@@ -93,6 +97,17 @@ pub fn ensure_daily_backup(
     paths: &Paths,
     now: UtcMicros,
 ) -> Result<DailyBackup> {
+    write_copy(source, paths, now, CopyKind::Daily, Pruning::Immediate)
+}
+
+#[cfg(windows)]
+pub(crate) fn write_copy(
+    source: &Database,
+    paths: &Paths,
+    now: UtcMicros,
+    kind: CopyKind,
+    pruning: Pruning<'_>,
+) -> Result<DailyBackup> {
     if !source.connection.is_autocommit() {
         return Err(ApiError::new(
             "database_busy",
@@ -101,7 +116,6 @@ pub fn ensure_daily_backup(
     }
     let local = now.datetime()?.with_timezone(&chrono_tz::Asia::Damascus);
     let shop_day = local.format("%Y-%m-%d").to_string();
-    let directory = DailyDirectory::open(source, paths)?;
     let relative = format!(
         "backups/daily/{}/{}",
         source.identity.database_uuid, source.identity.dataset_epoch
@@ -114,16 +128,25 @@ pub fn ensure_daily_backup(
             |r| r.get(0),
         )
         .optional()?;
-    if let Some(marker) = saved.and_then(|s| serde_json::from_str::<Marker>(&s).ok()) {
-        if marker.shop_day == shop_day && marker.dataset_epoch == source.identity.dataset_epoch {
-            if let Some(name) = marker_name(&marker, Path::new(&relative)) {
-                if directory.marker_matches(name, &marker.sha256) {
-                    return Ok(DailyBackup::Skipped);
-                }
-            }
-        }
+    let previous = saved.and_then(|value| serde_json::from_str::<Marker>(&value).ok());
+    if matches!(kind, CopyKind::Daily)
+        && let Some(marker) = &previous
+        && marker.shop_day == shop_day
+        && marker.dataset_epoch == source.identity.dataset_epoch
+        && let Some(name) = marker_name(marker, Path::new(&relative))
+        && let Some(verified) = &marker.fingerprint
+        && fingerprint(&paths.root.join(&relative).join(name))
+            .is_ok_and(|current| &current == verified)
+    {
+        return Ok(DailyBackup::Skipped);
     }
-    let backup = directory.snapshot(source, now)?;
+    let directory = DailyDirectory::open(source, paths)?;
+    let created_at = previous
+        .filter(|marker| marker.shop_day == shop_day)
+        .and_then(|marker| marker.created_at)
+        .filter(|previous| *previous >= now)
+        .map_or(Ok(now), |previous| UtcMicros::new(previous.value() + 1))?;
+    let (backup, verified) = directory.snapshot(source, created_at)?;
     let name = Path::new(&backup.path)
         .file_name()
         .and_then(|s| s.to_str())
@@ -133,6 +156,8 @@ pub fn ensure_daily_backup(
         dataset_epoch: source.identity.dataset_epoch.clone(),
         relative_path: format!("{relative}/{name}"),
         sha256: backup.sha256.clone(),
+        created_at: Some(created_at),
+        fingerprint: Some(verified),
     };
     let value = serde_json::to_string(&marker).map_err(|_| ApiError::internal())?;
     let transaction =
@@ -140,30 +165,55 @@ pub fn ensure_daily_backup(
     transaction.execute(
         "INSERT INTO app_meta(key,value) VALUES('last_daily_backup',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [value])?;
     transaction.commit()?;
-    let warnings = prune(&directory, name);
+    let entries = retention_entries(&directory);
+    let warnings = match pruning {
+        Pruning::Immediate => {
+            enqueue_secondary(&directory, paths, &backup, None);
+            prune(&directory, name, entries)
+        }
+        Pruning::Background(events) => {
+            enqueue_secondary(&directory, paths, &backup, events);
+            enqueue_pruning(
+                directory.for_pruning(),
+                name.to_owned(),
+                paths.clone(),
+                now,
+                entries,
+                events.cloned(),
+            );
+            PruningWarnings::default()
+        }
+    };
     Ok(DailyBackup::Created { backup, warnings })
 }
 
 #[cfg(windows)]
-fn prune(directory: &DailyDirectory, marker_name: &str) -> PruningWarnings {
+pub(crate) type RetentionEntries = std::io::Result<Vec<std::io::Result<std::ffi::OsString>>>;
+
+#[cfg(windows)]
+pub(crate) fn retention_entries(directory: &DailyDirectory) -> RetentionEntries {
+    Ok(fs::read_dir(directory.path())?
+        .map(|entry| entry.map(|entry| entry.file_name()))
+        .collect())
+}
+
+#[cfg(windows)]
+pub(crate) fn prune(
+    directory: &DailyDirectory,
+    marker_name: &str,
+    entries: RetentionEntries,
+) -> PruningWarnings {
     let mut warnings = PruningWarnings::default();
-    let entries = match fs::read_dir(directory.path()) {
-        Ok(entries) => entries,
-        Err(_) => {
-            warnings.scan_failed = true;
-            return warnings;
-        }
+    let Ok(entries) = entries else {
+        warnings.scan_failed = true;
+        return warnings;
     };
     let mut verified: Vec<(String, DailyFile)> = Vec::new();
     for entry in entries {
-        let entry = match entry {
-            Ok(entry) => entry,
-            Err(_) => {
-                warnings.scan_failed = true;
-                continue;
-            }
+        let Ok(name) = entry else {
+            warnings.scan_failed = true;
+            continue;
         };
-        let name = entry.file_name();
         let Some(name) = name.to_str().filter(|name| daily_filename(name)) else {
             warnings.unrecognized += 1;
             continue;
@@ -189,4 +239,177 @@ fn prune(directory: &DailyDirectory, marker_name: &str) -> PruningWarnings {
         }
     }
     warnings
+}
+
+#[cfg(windows)]
+pub(crate) type BackupEvents =
+    std::sync::Arc<dyn Fn(&crate::register::RegisterBackupWarning) + Send + Sync>;
+
+#[cfg(windows)]
+pub(crate) fn second_location(paths: &Paths) -> Result<Option<std::path::PathBuf>> {
+    Ok(
+        crate::local_storage::read(&paths.root.join("backup-location"), 32768)?
+            .filter(|value| !value.is_empty())
+            .map(Into::into),
+    )
+}
+
+#[cfg(windows)]
+pub(crate) fn set_second_location(paths: &Paths, folder: Option<&Path>) -> Result<Option<String>> {
+    let value = folder
+        .map(|folder| {
+            crate::backup::validate_second_location(folder, paths)?;
+            folder
+                .to_str()
+                .map(str::to_owned)
+                .ok_or_else(ApiError::internal)
+        })
+        .transpose()?;
+    crate::local_storage::write(
+        &paths.root.join("backup-location"),
+        value.as_deref().unwrap_or_default(),
+    )?;
+    Ok(value)
+}
+
+#[cfg(windows)]
+fn enqueue_secondary(
+    directory: &DailyDirectory,
+    paths: &Paths,
+    backup: &BackupResult,
+    events: Option<&BackupEvents>,
+) {
+    use crate::backup::SecondaryCopy;
+    use crate::register::RegisterBackupWarning;
+    static WORKER: Worker = Worker::new();
+
+    let location = second_location(paths);
+    let paths = paths.clone();
+    let events = events.cloned();
+    let at = backup.created_at;
+    let warn = move |code: &'static str, detail: &str| {
+        crate::failure_log::record(&paths, at, "secondary_backup_failed", code, detail);
+        if let Some(events) = &events {
+            events(&RegisterBackupWarning::Secondary {
+                secondary_code: code,
+            });
+        }
+    };
+
+    let copy = location.and_then(|folder| {
+        folder
+            .map(|folder| SecondaryCopy::new(directory, backup, folder))
+            .transpose()
+    });
+    let copy = match copy {
+        Ok(Some(copy)) => copy,
+        Ok(None) => return,
+        Err(error) => return warn(error.code, error.message),
+    };
+    let queue_warning = warn.clone();
+    let job = Box::new(move || match copy.publish() {
+        Ok(warnings) if warnings.has_issues() => warn(
+            "pruning_warnings",
+            "Some secondary copies could not be pruned.",
+        ),
+        Ok(_) => {}
+        Err(error) => warn(error.code, error.message),
+    });
+    if !queue(&WORKER, "secondary-backup", job) {
+        queue_warning("storage_error", "The second backup could not be queued.");
+    }
+}
+
+#[cfg(windows)]
+impl PruningWarnings {
+    pub(crate) fn has_issues(&self) -> bool {
+        self.unrecognized != 0
+            || self.unverifiable != 0
+            || self.delete_failed != 0
+            || self.scan_failed
+    }
+}
+
+#[cfg(windows)]
+pub(crate) enum CopyKind {
+    Daily,
+    ShiftClose,
+}
+
+#[cfg(windows)]
+pub(crate) enum Pruning<'a> {
+    Immediate,
+    Background(Option<&'a BackupEvents>),
+}
+
+#[cfg(windows)]
+type Job = Box<dyn FnOnce() + Send>;
+#[cfg(windows)]
+type Worker = std::sync::OnceLock<Option<std::sync::mpsc::Sender<Job>>>;
+
+#[cfg(windows)]
+fn queue(worker: &Worker, name: &str, job: Job) -> bool {
+    let sender = worker.get_or_init(|| {
+        let (sender, receiver) = std::sync::mpsc::channel::<Job>();
+        std::thread::Builder::new()
+            .name(name.into())
+            .spawn(move || {
+                for job in receiver {
+                    job();
+                }
+            })
+            .ok()
+            .map(|_| sender)
+    });
+    sender
+        .as_ref()
+        .is_some_and(|sender| sender.send(job).is_ok())
+}
+
+#[cfg(windows)]
+fn enqueue_pruning(
+    directory: DailyDirectory,
+    name: String,
+    paths: Paths,
+    now: UtcMicros,
+    entries: RetentionEntries,
+    events: Option<BackupEvents>,
+) {
+    static WORKER: Worker = Worker::new();
+    // Freeze the list at publication. A delayed job cannot prune a newer write's marker.
+    let report = move |warnings: PruningWarnings| {
+        if !warnings.has_issues() {
+            return;
+        }
+        let detail = format!(
+            "unrecognized={} unverifiable={} delete_failed={} scan_failed={}",
+            warnings.unrecognized,
+            warnings.unverifiable,
+            warnings.delete_failed,
+            u8::from(warnings.scan_failed)
+        );
+        crate::failure_log::record(
+            &paths,
+            now,
+            "daily_backup_pruning",
+            "pruning_warnings",
+            &detail,
+        );
+        if let Some(events) = &events {
+            events(&crate::register::RegisterBackupWarning::Pruning(warnings));
+        }
+    };
+    let queue_report = report.clone();
+    if !queue(
+        &WORKER,
+        "backup-retention",
+        Box::new(move || {
+            report(prune(&directory, &name, entries));
+        }),
+    ) {
+        queue_report(PruningWarnings {
+            scan_failed: true,
+            ..Default::default()
+        });
+    }
 }

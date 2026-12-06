@@ -33,6 +33,8 @@ pub mod error;
 pub mod failure_log;
 pub mod import;
 pub mod legacy_snapshot;
+#[cfg(windows)]
+mod local_storage;
 pub mod maintenance;
 pub mod maintenance_commands;
 #[cfg(feature = "maintenance-cli")]
@@ -121,9 +123,13 @@ pub fn run() {
                 error::ApiError::new("storage_error", "Application storage is unavailable.")
             })?;
             let root = data_root(std::env::var_os("SAFQA_DATA_DIR"), app_local);
-            app.manage(state::AppState::new(state::Store::startup(
-                db::Paths::app_local(root),
-            )));
+            let mut store = state::Store::startup(db::Paths::app_local(root));
+            let handle = app.handle().clone();
+            store.backup_events = Some(std::sync::Arc::new(move |warning| {
+                use tauri::Emitter;
+                let _ = handle.emit("safqa:daily-backup-warning", warning);
+            }));
+            app.manage(state::AppState::new(store));
             let config = app
                 .config()
                 .app

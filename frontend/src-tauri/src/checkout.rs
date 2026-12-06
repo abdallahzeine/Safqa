@@ -192,7 +192,11 @@ pub fn sale_create(
         return Ok(replay);
     }
 
-    let prepared = prepare_sale(&transaction, &request)?;
+    let mut prepared = prepare_sale(&transaction, &request)?;
+    prepared.order_number = crate::local_storage::order_mark(&store.paths, &transaction)?
+        .checked_add(1)
+        .filter(|number| *number <= crate::dto::MAX_SAFE_ID)
+        .ok_or_else(storage_error)?;
     let now = UtcMicros::now();
     let result = write_sale(&transaction, reference, &request, &prepared, now)?;
     operations::save(
@@ -204,6 +208,7 @@ pub fn sale_create(
         &result,
         now,
     )?;
+    crate::local_storage::reserve_order_mark(&store.paths, prepared.order_number)?;
     transaction.commit()?;
     Ok(result)
 }

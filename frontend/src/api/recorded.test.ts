@@ -435,3 +435,13 @@ test('a recorder refuses a write after a dataset switch with the same session', 
   expect(write).not.toHaveBeenCalled()
   expect(storage.length).toBe(0)
 })
+
+test('a sale is never sent if its pending reference cannot be kept on disk', async () => {
+  const recorder = createRecorder(owner, () => undefined)
+  fake.reply('sale_create', created)
+
+  await expect(recorder.run('sale_create', saleInput)).rejects.toSatisfy(
+    (error: unknown) => apiErrorCode(error) === 'storage_error',
+  )
+  expect(fake.calls('sale_create')).toHaveLength(0)
+})

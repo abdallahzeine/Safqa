@@ -131,8 +131,22 @@ fn samples() -> Value {
         .call("customers_list", json!({"search":"079"}))
         .unwrap();
 
+    let backup_location_get = shop.call("backup_location_get", json!({})).unwrap();
+    let backup_location_set = shop
+        .call("backup_location_set", json!({"clear":true}))
+        .unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("shop-backup.sqlite3");
+    shop.backup_to(&file).unwrap();
+    shop.add_cashier("sara");
+    let mut restore_prepare = shop.restore_prepare_from(&file).unwrap();
+    restore_prepare["candidate_id"] = json!(DATASET_EPOCH);
+
     json!({
         "outputs": {
+            "backup_location_get": backup_location_get,
+            "backup_location_set": backup_location_set,
+            "restore_prepare": restore_prepare,
             "app_status": app_status,
             "sale_create": sale_create,
             "sale_return": sale_return,

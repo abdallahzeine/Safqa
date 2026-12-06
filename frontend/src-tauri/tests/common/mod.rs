@@ -28,6 +28,17 @@ use std::sync::Arc;
 use tempfile::TempDir;
 use uuid::Uuid;
 
+pub fn wait_for(mut ready: impl FnMut() -> bool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !ready() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "backup worker timed out"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
 pub fn cancel_input(id: &Value) -> Value {
     json!({"id": id, "reason": "Wrong order", "client_reference": Uuid::new_v4().to_string()})
 }
@@ -305,6 +316,15 @@ impl Shop {
             ),
             "setup_create" => reply(maintenance_commands::setup_create(store, body)),
             "import_apply" => reply(maintenance_commands::import_apply(store, body)),
+            "backup_location_get" => reply(maintenance_commands::backup_location_get(store, body)),
+            "backup_location_set" => {
+                match maintenance_commands::backup_location_begin(store, body)? {
+                    None => reply(Ok(None::<String>)),
+                    Some(_) => {
+                        panic!("use shop.select_second_backup_folder for the folder dialog")
+                    }
+                }
+            }
             "daily_copies_list" => reply(maintenance_commands::daily_copies_list(store, body)),
             "failure_log_list" => reply(failure_log::failure_log_list(store, body)),
             "restore_prepare" => match maintenance_commands::restore_prepare_begin(store, body)? {
@@ -484,6 +504,22 @@ impl Shop {
 
     /// Back up the shop into `path`, like the owner choosing it in the Save dialog.
     /// Needs the owner logged in. Returns `{path, sha256, schema_version, created_at}`.
+    pub fn select_second_backup_folder(&mut self, path: &Path) -> Result<Value, String> {
+        let body = self.envelope("backup_location_set", json!({}));
+        let store = self.running();
+        let Some(selection) = maintenance_commands::backup_location_begin(store, body)
+            .map_err(|error| error.code.to_owned())?
+        else {
+            panic!("expected the folder dialog");
+        };
+        reply(maintenance_commands::complete_backup_location(
+            store,
+            selection,
+            Ok(Some(path.to_owned())),
+        ))
+        .map_err(|error| error.code.to_owned())
+    }
+
     pub fn backup_to(&mut self, path: &Path) -> Result<Value, String> {
         let body = self.envelope("backup_create", json!({}));
         let store = self.running();

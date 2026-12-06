@@ -196,11 +196,7 @@ fn correct(
     command: &str,
     request: Request,
 ) -> Result<CorrectionResult> {
-    let (tx, actor) = store.authorized_transaction_with_actor(
-        session,
-        TransactionBehavior::Immediate,
-        Gate::Admin,
-    )?;
+    let (tx, actor) = store.authorized_write_with_actor(session, Gate::Admin)?;
     let canonical = request.canonical(actor.id)?;
     if let Some(OperationResult::CustomerCorrection(mut saved)) =
         operations::retry(&tx, &actor, command, &request.reference, &canonical)?
@@ -288,11 +284,7 @@ pub fn customers_list(store: &Store, body: Value) -> Result<Vec<Account>> {
 
 pub fn customer_create(store: &Store, body: Value) -> Result<Account> {
     let request = dto::decode::<AuthEnvelope<Details>>(body)?.request;
-    let (tx, _) = store.authorized_transaction(
-        &request.session_id,
-        TransactionBehavior::Immediate,
-        Gate::Staff,
-    )?;
+    let (tx, _) = store.authorized_write(&request.session_id, Gate::Staff)?;
     let (name, phone, note) = fields(
         &request.input.name,
         request.input.phone.as_deref(),
@@ -310,11 +302,7 @@ pub fn customer_create(store: &Store, body: Value) -> Result<Account> {
 
 pub fn customer_update(store: &Store, body: Value) -> Result<Account> {
     let request = dto::decode::<AuthEnvelope<Update>>(body)?.request;
-    let (tx, actor) = store.authorized_transaction(
-        &request.session_id,
-        TransactionBehavior::Immediate,
-        Gate::Admin,
-    )?;
+    let (tx, actor) = store.authorized_write(&request.session_id, Gate::Admin)?;
     let input = request.input;
     let (name, phone, note) = fields(&input.name, input.phone.as_deref(), input.note.as_deref())?;
     let before = account(&tx, input.id)?;

@@ -385,6 +385,7 @@ const doc = z.strictObject({ lines: docLine.array() })
 const printerInfo = z.strictObject({ name: text, is_default: flag })
 const printed = z.strictObject({ printed: z.literal(true) })
 
+export const staffAccessChange = z.enum(['removed', 'reactivated', 'deactivated', 'role_changed', 'password_changed'])
 const candidate = z.strictObject({
   candidate_id: candidateId,
   kind: z.enum(['legacy_import', 'backup_restore']),
@@ -397,6 +398,7 @@ const candidate = z.strictObject({
   anomalies: z.strictObject({ code: text, entity: text, id: nullableId }).array(),
   report_path: text,
   requires_owner_login: flag,
+  staff_changes: z.strictObject({ username: text, changes: staffAccessChange.array() }).array().nullable().optional(),
 }).nullable()
 const backupResult = z.strictObject({
   path: text,
@@ -678,6 +680,7 @@ const failureLogEntry = z.strictObject({
 })
 export const dailyBackupWarningSchema = z.union([
   z.strictObject({ code: text }),
+  z.strictObject({ secondary_code: text }),
   z.strictObject({
     unrecognized: z.number().int().nonnegative(),
     unverifiable: z.number().int().nonnegative(),
@@ -687,7 +690,7 @@ export const dailyBackupWarningSchema = z.union([
 ])
 const restorePrepare = maintenanceSession.extend({ daily_copy: text.optional(), ...importPrepare.shape })
 const candidateDiscard = candidateById.extend(maintenanceSession.shape)
-const restoreApply = candidateDiscard.extend(login.partial().shape)
+const restoreApply = candidateDiscard.extend({ ...login.partial().shape, confirm_staff_changes: flag.optional() })
 
 function publicCommand<
   const Family extends 'public' | 'dual-mode',
@@ -765,6 +768,8 @@ export const commandSchemas = {
   import_prepare: publicCommand('public', importPrepare, candidate),
   import_apply: publicCommand('public', importApply, appStatusSchema),
   backup_create: authenticatedCommand(empty, backupResult),
+  backup_location_get: authenticatedCommand(empty, text.nullable()),
+  backup_location_set: authenticatedCommand(z.strictObject({ clear: flag.optional() }), text.nullable()),
   daily_copies_list: publicCommand('dual-mode', maintenanceSession, dailyCopies),
   failure_log_list: publicCommand('dual-mode', failureLogList, failureLogEntry.array()),
   restore_prepare: publicCommand('dual-mode', restorePrepare, candidate),

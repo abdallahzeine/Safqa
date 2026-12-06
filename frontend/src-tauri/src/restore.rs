@@ -66,7 +66,9 @@ mod windows {
     }
     fn validation_error(failure: db::OpenFailure) -> ApiError {
         if matches!(failure.reason, RecoveryReason::NewerSchema)
-            || failure.schema_version.is_some_and(|v| !(1..=SCHEMA_VERSION).contains(&v))
+            || failure
+                .schema_version
+                .is_some_and(|v| !(1..=SCHEMA_VERSION).contains(&v))
         {
             unsupported()
         } else {
@@ -377,7 +379,9 @@ mod windows {
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
         let inspected = inspect_backup(&connection);
-        let closed = connection.close().map_err(|(_, error)| ApiError::from(error));
+        let closed = connection
+            .close()
+            .map_err(|(_, error)| ApiError::from(error));
         let (_, created_at) = inspected?;
         closed?;
         no_sidecars(path)?;
@@ -404,6 +408,10 @@ mod windows {
         let mut frozen = regular(selected_backup)?;
         let original_id = file_id(&frozen)?;
         let original_metadata = frozen.metadata()?;
+        crate::local_storage::require_space(
+            &owned.root,
+            original_metadata.len().saturating_add(65536),
+        )?;
         no_sidecars(selected_backup)?;
         closed_header(&mut frozen)?;
         let original_hash = db::file_sha256(selected_backup)?;

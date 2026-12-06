@@ -41,6 +41,8 @@ pub struct Store {
     pub(crate) discarded_candidate: Option<DiscardedCandidate>,
     /// Where paper goes. Tests swap in a fake one; it outlives every restart of the store.
     pub printer: Arc<dyn PrinterPort>,
+    #[cfg(windows)]
+    pub(crate) backup_events: Option<crate::daily_backup::BackupEvents>,
 }
 
 #[derive(Clone)]
@@ -64,6 +66,8 @@ impl Store {
     pub fn startup(paths: Paths) -> Self {
         let mut store = Self {
             paths,
+            #[cfg(windows)]
+            backup_events: None,
             database: None,
             mode: Mode::FirstRun,
             session: Cell::new(None),
@@ -306,6 +310,37 @@ impl Store {
             return Err(ApiError::new("stale_session", "Sign in again."));
         }
         Ok((transaction, actor))
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn before_write(&self) -> Result<()> {
+        if let Some(warning) = crate::register::daily_backup_warning(self)?
+            && let Some(events) = &self.backup_events
+        {
+            events(&warning);
+        }
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn authorized_write(
+        &self,
+        session_id: &str,
+        gate: Gate,
+    ) -> Result<(Transaction<'_>, Id)> {
+        let (transaction, actor) = self.authorized_write_with_actor(session_id, gate)?;
+        Ok((transaction, actor.id))
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn authorized_write_with_actor(
+        &self,
+        session_id: &str,
+        gate: Gate,
+    ) -> Result<(Transaction<'_>, PosUser)> {
+        self.authorize(&self.generation(session_id)?, gate)?;
+        self.before_write()?;
+        self.authorized_transaction_with_actor(session_id, TransactionBehavior::Immediate, gate)
     }
 
     // Called under the same store lock as the eventual operation, including after dialogs.

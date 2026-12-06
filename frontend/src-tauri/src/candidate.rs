@@ -57,8 +57,13 @@ pub struct RestoreSelection {
 }
 
 enum Payload {
-    Legacy { report: PathBuf, sha256: String },
-    Restore,
+    Legacy {
+        report: PathBuf,
+        sha256: String,
+    },
+    Restore {
+        staff_changes: Option<Vec<crate::dto::StaffChange>>,
+    },
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -153,7 +158,7 @@ fn same_path(a: &Path, b: &Path) -> bool {
 fn legacy_report(candidate: &PreparedCandidate) -> Result<(&Path, &str)> {
     match &candidate.payload {
         Payload::Legacy { report, sha256 } => Ok((report, sha256)),
-        Payload::Restore => Err(expired()),
+        Payload::Restore { .. } => Err(expired()),
     }
 }
 
@@ -296,7 +301,7 @@ fn owned_directory(candidate: &PreparedCandidate) -> Result<()> {
     let owned = directory(&candidate.directory, false)?;
     let (prefix, database_name) = match candidate.payload {
         Payload::Legacy { .. } => ("legacy-import", DATABASE_NAME),
-        Payload::Restore => ("restore", "restore.sqlite3"),
+        Payload::Restore { .. } => ("restore", "restore.sqlite3"),
     };
     if staging != candidate.staging
         || owned != candidate.directory
@@ -545,6 +550,7 @@ fn build_legacy_import(
             .collect::<Result<_>>()?,
         report_path: legacy_report(&candidate)?.0.to_string_lossy().into_owned(),
         requires_owner_login: true,
+        staff_changes: None,
     };
     Ok((candidate, response))
 }
@@ -650,9 +656,11 @@ pub fn complete_restore_selection(
 #[cfg(windows)]
 fn restore_preview(connection: &Connection) -> Result<(Option<String>, BTreeMap<String, u64>)> {
     let shop_name = connection
-        .query_row("SELECT value FROM settings WHERE key='shop_name'", [], |r| {
-            r.get::<_, String>(0)
-        })
+        .query_row(
+            "SELECT value FROM settings WHERE key='shop_name'",
+            [],
+            |r| r.get::<_, String>(0),
+        )
         .optional()?;
     let counts = connection.query_row(
         "SELECT (SELECT count(*) FROM products),
@@ -683,6 +691,84 @@ fn restore_preview(connection: &Connection) -> Result<(Option<String>, BTreeMap<
     Ok((shop_name, named))
 }
 
+#[cfg(windows)]
+fn restore_staff_changes(
+    store: &Store,
+    backup: &Connection,
+) -> Result<Option<Vec<crate::dto::StaffChange>>> {
+    use crate::dto::{StaffAccessChange::*, StaffChange};
+
+    #[derive(PartialEq, Eq)]
+    struct Access {
+        active: bool,
+        admin: bool,
+        password_hash: String,
+        must_change_password: bool,
+    }
+
+    fn staff(connection: &Connection) -> Result<BTreeMap<String, Access>> {
+        let mut statement = connection.prepare(
+            "SELECT u.username, u.is_active, (u.is_superuser OR p.role='admin'),
+                    u.password_hash, p.must_change_password
+             FROM users u JOIN user_profiles p ON p.user_id=u.id",
+        )?;
+        Ok(statement
+            .query_map([], |row| {
+                Ok((
+                    row.get(0)?,
+                    Access {
+                        active: row.get(1)?,
+                        admin: row.get(2)?,
+                        password_hash: row.get(3)?,
+                        must_change_password: row.get(4)?,
+                    },
+                ))
+            })?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    let Some(database) = store.database.as_ref() else {
+        return Ok(None);
+    };
+    let live = staff(&database.connection)?;
+    let saved = staff(backup)?;
+    let names: std::collections::BTreeSet<_> = live.keys().chain(saved.keys()).collect();
+    let mut result = Vec::new();
+    for username in names {
+        let changes = match (live.get(username), saved.get(username)) {
+            (Some(_), None) => vec![Removed],
+            (None, Some(after)) if after.active => vec![Reactivated],
+            (Some(before), Some(after)) => {
+                let mut changes = Vec::new();
+                if before.active != after.active {
+                    changes.push(if after.active {
+                        Reactivated
+                    } else {
+                        Deactivated
+                    });
+                }
+                if before.admin != after.admin {
+                    changes.push(RoleChanged);
+                }
+                if before.password_hash != after.password_hash
+                    || before.must_change_password != after.must_change_password
+                {
+                    changes.push(PasswordChanged);
+                }
+                changes
+            }
+            _ => Vec::new(),
+        };
+        if !changes.is_empty() {
+            result.push(StaffChange {
+                username: username.clone(),
+                changes,
+            });
+        }
+    }
+    Ok(Some(result))
+}
+
 /// Rust-held selection only. Eligibility precedes all filesystem creation/cleanup.
 /// Caller holds the Store lock; a dialog caller must also recheck its captured generation.
 #[cfg(windows)]
@@ -706,14 +792,16 @@ pub fn prepare_restore_candidate(
         .and_then(|name| name.strip_prefix("restore-"))
         .and_then(|name| Uuid::parse_str(name).ok())
         .ok_or_else(expired)?;
-    let candidate = PreparedCandidate {
+    let mut candidate = PreparedCandidate {
         id,
         binding: store.candidate_binding,
         staging: directory(&store.paths.staging, false)?,
         directory: owned,
         database,
         scope: expected.clone(),
-        payload: Payload::Restore,
+        payload: Payload::Restore {
+            staff_changes: None,
+        },
         identity: prepared.identity().clone(),
         sha256: prepared.sha256().to_owned(),
     };
@@ -721,6 +809,7 @@ pub fn prepare_restore_candidate(
     // The same read-only connection also reads the preview shown before the owner confirms.
     let (_guard, connection) = readonly(&candidate).map_err(|_| expired())?;
     let (shop_name, counts) = restore_preview(&connection)?;
+    let staff_changes = restore_staff_changes(store, &connection)?;
     connection.close().map_err(|_| expired())?;
     image_unchanged(&candidate).map_err(|_| expired())?;
     if scope(store, session_id)? != expected {
@@ -745,7 +834,9 @@ pub fn prepare_restore_candidate(
         anomalies: Vec::new(),
         report_path: String::new(),
         requires_owner_login: public,
+        staff_changes: staff_changes.clone(),
     };
+    candidate.payload = Payload::Restore { staff_changes };
     store.candidate = Some(candidate);
     Ok(response)
 }
@@ -756,7 +847,7 @@ fn restore_held<'a>(
     expected: &Scope,
 ) -> Result<&'a PreparedCandidate> {
     let candidate = held(store, candidate_id, expected)?;
-    if !matches!(candidate.payload, Payload::Restore) {
+    if !matches!(candidate.payload, Payload::Restore { .. }) {
         return Err(expired());
     }
     Ok(candidate)
@@ -870,6 +961,7 @@ pub fn apply_restore(
     session_id: Option<&str>,
     username: Option<&str>,
     password: Option<&str>,
+    confirm_staff_changes: bool,
 ) -> Result<crate::dto::AppStatus> {
     use crate::maintenance::{self, CorruptRestoreOutcome, PreparedImage, RestoreOutcome};
 
@@ -884,6 +976,18 @@ pub fn apply_restore(
     }
     let candidate = restore_held(store, candidate_id, &expected)?;
     let (_image_guard, connection) = readonly(candidate).map_err(|_| expired())?;
+    if let Payload::Restore { staff_changes } = &candidate.payload {
+        let current = restore_staff_changes(store, &connection)?;
+        if &current != staff_changes {
+            return Err(expired());
+        }
+        if current.is_some_and(|changes| !changes.is_empty()) && !confirm_staff_changes {
+            return Err(ApiError::validation(
+                "confirm_staff_changes",
+                "Confirm the staff access changes before restoring.",
+            ));
+        }
+    }
     // This is the protected decision, not the earlier read-only authorization helper.
     // Ready never reads candidate credentials as a substitute for live authority.
     let decision = if matches!(expected, Scope::FirstRun | Scope::Recovery) {
@@ -1306,6 +1410,7 @@ impl crate::state::AppState {
         session_id: Option<String>,
         username: Option<String>,
         password: Option<String>,
+        confirm_staff_changes: bool,
     ) -> Result<crate::dto::AppStatus> {
         self.blocking(move |store| {
             apply_restore(
@@ -1314,6 +1419,7 @@ impl crate::state::AppState {
                 session_id.as_deref(),
                 username.as_deref(),
                 password.as_deref(),
+                confirm_staff_changes,
             )
         })
         .await
