@@ -6,6 +6,7 @@ import { openPendingFile } from '../api/pendingFile'
 import { createRecorder, type Recorder } from '../api/recorded'
 import { clearSavedPage } from '../utils/pageStorage'
 import type { BootStatus } from './bootScreen'
+import { shouldOpenRecorder } from './recorderOpening'
 
 interface AuthContextValue {
   /** The shop's state. `null` only while the first `app_status` call is running. */
@@ -146,8 +147,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // The recorder starts once this person's saved list of unconfirmed requests is read from disk.
   const recorderKey = dataset && userId && sessionId ? `${dataset}:${userId}:${sessionId}` : null
   const [opened, setOpened] = useState<{ key: string; recorder: Recorder } | null>(null)
+  const sessionLocked = authSession?.locked === true
+  const openedKey = opened?.key ?? null
   useEffect(() => {
-    if (!dataset || !userId || recorderKey === null) return
+    if (!dataset || !userId || !shouldOpenRecorder(recorderKey, openedKey, sessionLocked)) return
     let live = true
     const owner = { dataset_epoch: dataset, user_id: userId }
     void openPendingFile(owner).then(storage => {
@@ -156,7 +159,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return () => {
       live = false
     }
-  }, [dataset, userId, recorderKey])
+  }, [dataset, userId, recorderKey, openedKey, sessionLocked])
   const recorder = opened !== null && opened.key === recorderKey ? opened.recorder : null
 
   const value = useMemo<AuthContextValue>(

@@ -5,9 +5,9 @@ import { fake } from '../test/fakeInvoke'
 import { memoryStorage } from '../test/memoryStorage'
 import { api, apiErrorCode, clearSession, setSession } from './client'
 import { appStatusSchema, idSchema } from './contracts'
-import { pendingOperationsKey } from '../utils/pendingOperations'
+import { pendingOperationsKey, type PendingOperation } from '../utils/pendingOperations'
 import { openPendingFile } from './pendingFile'
-import { createRecorder } from './recorded'
+import { createRecorder, type ResolvedOperation } from './recorded'
 
 const SESSION = '7d1c9e52-3b4a-4f60-8a1d-5e2f9c0b7a34'
 const REFERENCE = '0b1f6a3e-8c2d-4e5f-9a7b-1c3d5e7f9a2b'
@@ -158,4 +158,132 @@ test('requests an older version left in WebView storage move into the file', asy
   expect(savedValues()).toEqual([stored])
   expect(localStorage.getItem(pendingOperationsKey(owner))).toBeNull()
   expect((await recorder.resolve()).map(found => found.state)).toEqual(['absent'])
+})
+
+// ---------------------------------------------------------------- the idle lock and signing out
+
+const REFERENCE_2 = '5d4c3b2a-1f0e-4d9c-8b7a-6f5e4d3c2b1a'
+const otherInput = { ...saleInput, client_reference: REFERENCE_2 }
+const committed = { state: 'committed', command: 'sale_create', result: { ...created, duplicate: true } }
+const lockedError = { code: 'session_locked', message: 'The till is locked. Enter your password to continue.' }
+
+// The stored request behind a lookup result that was not a saved record.
+function operationOf(found: ResolvedOperation | undefined): PendingOperation {
+  if (found === undefined || found.state === 'committed') throw new Error('the request should still be stored')
+  return found.operation
+}
+
+// Rust's file for this person: load returns what the last save wrote.
+function rustFile(initial: string | null) {
+  let value = initial
+  const open = () => {
+    fake.reply('pending_operations_load', () => value)
+    fake.reply('pending_operations_save', (args: Saved) => {
+      value = args.request.input.value
+      return null
+    })
+  }
+  open()
+  return {
+    get references() {
+      return value === null ? [] : (JSON.parse(value) as { operations: { input: { client_reference: string } }[] })
+        .operations.map(operation => operation.input.client_reference)
+    },
+    /** The till locks: every gated call, the file included, is refused. */
+    lock() {
+      for (const command of ['pending_operations_save', 'pending_operations_load', 'operation_lookup', 'sale_create']) {
+        fake.fail(command, lockedError)
+      }
+    },
+    /** The same person types the password again. */
+    unlock: open,
+  }
+}
+
+test('a sale whose outcome is unknown is kept when a retry meets the lock, and is found after unlock', async () => {
+  const file = rustFile(stored)
+  const recorder = createRecorder(owner, await openPendingFile(owner))
+  file.lock()
+
+  const [found] = await recorder.resolve()
+  expect(found.state).toBe('error')
+  const error = await recorder.retrySame(operationOf(found)).catch((reason: unknown) => reason)
+
+  expect(apiErrorCode(error)).toBe('session_locked')
+  expect(recorder.holds(REFERENCE)).toBe(true)
+  expect(file.references).toEqual([REFERENCE])
+
+  file.unlock()
+  fake.reply('operation_lookup', committed)
+  expect(await recorder.resolve()).toEqual([committed])
+  await vi.waitFor(() => expect(file.references).toEqual([]))
+})
+
+test.each(['database_busy', 'must_change_password', 'forbidden', 'maintenance_in_progress', 'recovery_required'])(
+  'a retry refused with %s before Rust checks the reference keeps the stored sale',
+  async code => {
+    rustFile(stored)
+    const recorder = createRecorder(owner, await openPendingFile(owner))
+    fake.reply('operation_lookup', { state: 'absent' })
+    const [found] = await recorder.resolve()
+    fake.fail('sale_create', { code, message: 'Refused.' })
+
+    const error = await recorder.retrySame(operationOf(found)).catch((reason: unknown) => reason)
+
+    expect(apiErrorCode(error)).toBe(code)
+    expect(recorder.holds(REFERENCE)).toBe(true)
+    expect(await recorder.resolve()).toEqual([{ state: 'absent', operation: operationOf(found) }])
+  },
+)
+
+test('a stored sale is not dropped when the lock stops its list from being saved before a retry', async () => {
+  const file = rustFile(JSON.stringify({ owner, operations: [
+    { command: 'sale_create', input: saleInput },
+    { command: 'sale_create', input: otherInput },
+  ] }))
+  const recorder = createRecorder(owner, await openPendingFile(owner))
+  fake.reply('operation_lookup', { state: 'absent' })
+  const [first, second] = await recorder.resolve()
+  file.lock()
+  // Discarding one request changes the list, but the lock stops it from reaching the file.
+  recorder.discard(operationOf(second).input.client_reference)
+
+  const error = await recorder.retrySame(operationOf(first)).catch((reason: unknown) => reason)
+
+  expect(apiErrorCode(error)).toBe('session_locked')
+  expect(fake.calls('sale_create')).toHaveLength(0)
+  expect(recorder.holds(REFERENCE)).toBe(true)
+  file.unlock()
+  fake.reply('operation_lookup', committed)
+  expect(await recorder.resolve()).toEqual([committed])
+})
+
+test('a new sale refused by the lock is not kept: nothing was sent, so nothing was saved', async () => {
+  const file = rustFile(null)
+  const recorder = createRecorder(owner, await openPendingFile(owner))
+  file.lock()
+
+  const error = await recorder.run('sale_create', saleInput).catch((reason: unknown) => reason)
+
+  expect(apiErrorCode(error)).toBe('session_locked')
+  expect(fake.calls('sale_create')).toHaveLength(0)
+  expect(recorder.holds(REFERENCE)).toBe(false)
+  expect(file.references).toEqual([])
+})
+
+test('a stored sale is kept when a retry finds the person signed out, and is found at the next sign-in', async () => {
+  const file = rustFile(stored)
+  const recorder = createRecorder(owner, await openPendingFile(owner))
+  fake.reply('operation_lookup', { state: 'absent' })
+  const [found] = await recorder.resolve()
+  fake.fail('sale_create', { code: 'stale_session', message: 'Sign in again.' })
+
+  const error = await recorder.retrySame(operationOf(found)).catch((reason: unknown) => reason)
+
+  expect(apiErrorCode(error)).toBe('stale_session')
+  expect(file.references).toEqual([REFERENCE])
+  setSession('9e8d7c6b-5a49-4382-a1b0-c9d8e7f6a5b4', owner.user_id)
+  fake.reply('operation_lookup', committed)
+  const next = createRecorder(owner, await openPendingFile(owner))
+  expect(await next.resolve()).toEqual([committed])
 })

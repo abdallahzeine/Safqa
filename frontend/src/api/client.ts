@@ -89,6 +89,7 @@ let sessionUserId: PosUser['id'] | null = null
 let datasetEpoch: AppStatus['dataset_epoch'] = null
 const signedOutListeners = new Set<() => void>()
 const lockedListeners = new Set<() => void>()
+const unlockedListeners = new Set<() => void>()
 
 export function setSession(id: string, userId: PosUser['id'] | null = null): void {
   session = id
@@ -129,6 +130,14 @@ export function onLocked(fn: () => void): () => void {
   lockedListeners.add(fn)
   return () => {
     lockedListeners.delete(fn)
+  }
+}
+
+/** Calls `fn` after the same person unlocks the till. Returns the way to stop listening. */
+export function onUnlocked(fn: () => void): () => void {
+  unlockedListeners.add(fn)
+  return () => {
+    unlockedListeners.delete(fn)
   }
 }
 
@@ -234,7 +243,11 @@ export const api = {
   // The idle lock and the owner recovery code
   activity: () => authed('auth_activity', {}),
   lock: () => authed('auth_lock', {}),
-  unlock: (password: string) => authed('auth_unlock', { password }),
+  unlock: async (password: string) => {
+    const session = await authed('auth_unlock', { password })
+    for (const fn of [...unlockedListeners]) fn()
+    return session
+  },
   recover: (recoveryCode: string, newPassword: string) =>
     desktopInvoke('auth_recover', { input: { recovery_code: recoveryCode, new_password: newPassword } }),
   recoveryCodeGet: () => authed('recovery_code_get', {}),

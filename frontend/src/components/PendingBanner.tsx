@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
-import { apiErrorCode, errorMessage } from '../api/client'
+import { apiErrorCode, errorMessage, onUnlocked } from '../api/client'
 import type { ErrorCode, SaleCreated } from '../api/client'
 import type { Recorder, RecordedCommand, ResolvedOperation } from '../api/recorded'
 import { useAuth } from '../auth/AuthContext'
@@ -101,6 +101,13 @@ export function PendingProvider({ children }: { children: ReactNode }) {
     return found
   }, [recorder, apply])
 
+  // Lookups fail while the till is locked. Once the same person unlocks, look again and say what was saved.
+  useEffect(() => onUnlocked(() => {
+    if (!recorder) return
+    setProblems({})
+    void recorder.resolve().then(found => apply(found, true), () => undefined)
+  }), [recorder, apply])
+
   // Any screen's request that ends with an unknown outcome (sale, debt, drawer): look it up, so the banner shows it.
   useEffect(() => recorder?.onUnsettled(() => void check()), [recorder, check])
 
@@ -138,6 +145,9 @@ export function PendingProvider({ children }: { children: ReactNode }) {
           setProblems(prev => ({ ...prev, [reference]: code }))
         } else if (code === 'stale_recorder') {
           showError(errorMessage(err, t))
+        } else if (recorder.holds(reference)) {
+          // Refused before Rust checked it (locked, signed out, busy): still stored, still to be looked up.
+          setProblems(prev => ({ ...prev, [reference]: code }))
         } else {
           // Rust said no, and the recorder has forgotten the request.
           forget(operation)

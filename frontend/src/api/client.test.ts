@@ -14,7 +14,7 @@ import { clearMocks, mockIPC } from '@tauri-apps/api/mocks'
 import { fake } from '../test/fakeInvoke'
 import {
   activeVariants, api, apiErrorCode, authed, clearSession, currentSession,
-  errorMessage, onLocked, onSignedOut, parseAuditDetails, retryAfterSeconds, setSession, variantLabel,
+  errorMessage, onLocked, onSignedOut, onUnlocked, parseAuditDetails, retryAfterSeconds, setSession, variantLabel,
 } from './client'
 import { ar } from '../i18n/ar'
 import { en } from '../i18n/en'
@@ -126,6 +126,25 @@ test('a locked session keeps its id, tells the lock listeners and asks for the p
   } finally {
     stopLocked()
     stopSignedOut()
+  }
+})
+
+test('a successful unlock tells the unlock listeners, so unconfirmed requests are looked up again', async () => {
+  setSession(OWNER_SESSION)
+  const unlocked = vi.fn()
+  const stop = onUnlocked(unlocked)
+  try {
+    fake.fail('auth_unlock', { code: 'invalid_credentials', message: 'Wrong password.' })
+    await api.unlock('wrong').catch(() => undefined)
+    expect(unlocked).not.toHaveBeenCalled()
+
+    fake.reply('auth_unlock', { session_id: OWNER_SESSION, locked: false, user: {
+      id: 1, username: 'owner', role: 'admin', is_active: true, must_change_password: false, is_admin: true,
+    } })
+    await api.unlock('password1')
+    expect(unlocked).toHaveBeenCalledTimes(1)
+  } finally {
+    stop()
   }
 })
 

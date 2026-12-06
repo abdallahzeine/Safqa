@@ -1,7 +1,7 @@
 // "Save each sale once": the five commands that carry a client_reference go through here.
 // The request is written to storage BEFORE it is sent. If the reply is lost, the request
 // stays, and resolve() later asks Rust (operation_lookup) whether it was saved.
-import { authed, currentRecorderSession } from './client'
+import { apiErrorCode, authed, currentRecorderSession } from './client'
 import type { CommandInput, CommandOutput, OperationLookup } from './contracts'
 import { DesktopInvokeError } from './desktopInvoke'
 import { isFileStorage } from './pendingFile'
@@ -46,6 +46,24 @@ function wasRejected(err: unknown): boolean {
   return failure.kind === 'backend' && failure.error.code !== 'outcome_unknown'
 }
 
+// Refusals that come before Rust looks at the request's reference: the lock, a sign-out, a busy or
+// broken store. They say only that this try did nothing. An earlier try with the same reference may
+// still have been saved, so a request stored before this try stays stored and is looked up later.
+const BEFORE_REFERENCE_CHECK: ReadonlySet<string> = new Set([
+  'session_locked', 'unauthenticated', 'stale_session', 'must_change_password', 'forbidden',
+  'recovery_required', 'maintenance_in_progress', 'database_busy', 'storage_full', 'storage_error', 'internal',
+])
+
+// The person cannot act right now: the till is locked or they are signed out.
+const SESSION_REFUSALS: ReadonlySet<string> = new Set(['session_locked', 'unauthenticated', 'stale_session'])
+
+function refusedBeforeReferenceCheck(err: unknown): boolean {
+  if (!(err instanceof DesktopInvokeError)) return false
+  const { failure } = err
+  if (failure.kind === 'invalid_request') return true
+  return failure.kind === 'backend' && BEFORE_REFERENCE_CHECK.has(failure.error.code)
+}
+
 /** The same reference is in use for other contents: a new request needs a new reference. */
 export function referenceConflict(): DesktopInvokeError {
   return new DesktopInvokeError({
@@ -78,6 +96,8 @@ export function createRecorder(owner: PendingOperationOwner, storage: StorageSou
     void flush().catch(() => undefined)
     return outcome
   }
+  const holds = (reference: string) =>
+    pending.list().some(operation => operation.input.client_reference === reference)
   // Dispatch requires a reference that survived the storage write.
   let durability: 'persisted' | 'memory-only' = pending.loadStatus === 'ready' ? 'persisted' : 'memory-only'
   // Told whenever a request is kept because its outcome is unknown (the pending banner listens).
@@ -88,6 +108,8 @@ export function createRecorder(owner: PendingOperationOwner, storage: StorageSou
     input: CommandInput<Command>,
   ): Promise<CommandOutput<Command>> {
     assertCurrent()
+    // Stored before this try: an earlier try may have been saved, so only a real answer forgets it.
+    const storedBefore = holds((input as { client_reference: string }).client_reference)
     let retained
     try {
       retained = pending.retain({ command, input } as Parameters<typeof pending.retain>[0])
@@ -95,28 +117,34 @@ export function createRecorder(owner: PendingOperationOwner, storage: StorageSou
       throw new DesktopInvokeError({ kind: 'invalid_request' })
     }
     if (retained.status === 'reference-conflict') throw referenceConflict()
+    const { operation } = retained
+    const reference = operation.input.client_reference
     durability = retained.durability
+    let flushError: unknown = null
     if (durability === 'persisted') {
       try {
         await flush()
-      } catch {
+      } catch (err) {
+        flushError = err
         durability = 'memory-only'
       }
     }
     if (durability !== 'persisted') {
-      forget(retained.operation.input.client_reference)
+      if (!storedBefore) forget(reference)
+      // The lock or a sign-out stopped the save: say that, not "could not be saved".
+      if (SESSION_REFUSALS.has(apiErrorCode(flushError))) throw flushError
       throw new DesktopInvokeError({
         kind: 'backend',
         error: { code: 'storage_error', message: 'The pending request could not be saved.' },
       })
     }
 
-    const { operation } = retained
-    const reference = operation.input.client_reference
     assertCurrent()
     const result = await authed(command, operation.input as CommandInput<Command>).catch(err => {
       if (isCurrent()) {
-        if (wasRejected(err)) forget(reference)
+        if (storedBefore && refusedBeforeReferenceCheck(err)) {
+          /* kept: it is looked up after unlock or at the next sign-in */
+        } else if (wasRejected(err)) forget(reference)
         else for (const listener of [...unsettledListeners]) listener()
       }
       throw err
@@ -154,6 +182,9 @@ export function createRecorder(owner: PendingOperationOwner, storage: StorageSou
     },
 
     lookup,
+
+    /** True while this request is stored, i.e. its outcome is still to be confirmed. */
+    holds,
 
     /** Asks Rust about every stored request. Requests that were saved are removed. */
     async resolve(): Promise<ResolvedOperation[]> {

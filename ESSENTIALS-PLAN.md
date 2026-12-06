@@ -332,3 +332,15 @@ A password change now refuses the current password with `same_password`. Product
 Added the `security` Rust workflow file (15 tests), a recovery-code unit test, and Vitest tests for the idle tracker, password rules, audit sentences, idle setting and lock/recovery client calls. Updated the Staff test for `locked` in `auth_me` and the desktop setup reply, the shared test helper (new commands, recovery code, `idle_clock`, `freeze_clock` keeps the session active, schema rollback drops `recovery_codes`), the shop settings defaults test, the boot screen and client contract session fixtures, the setup contract reply, and the command count. Regenerated the wire samples. Updated the local product spec.
 
 Rust passed 218 tests, with 2 manual printer tests ignored and 0 failures. Vitest passed 171. TypeScript passed. ESLint and Clippy reported existing warnings only (1 and 17). The desktop screens were not exercised interactively.
+
+### Merge note
+
+Merged the Phase 4 review branch (durable pending file, Arabic texts, staff confirmation, leftover copies, order mark seed) into Phase 5. Both sides' commands are kept: 70 in the inventory, with 6 from Phase 5 and 2 from the review. The wire samples were regenerated. Sign-in keeps both changes: the lock flag from Phase 5, and owner sign-in while the daily copy fails from the review.
+
+Lock gap: a retry of a stored request that is refused before Rust checks the reference no longer forgets it. That covers the lock, a sign-out, `must_change_password`, `forbidden`, maintenance, recovery and a busy or broken store, because an earlier try may already have been saved. A brand-new request refused this way is still forgotten, since nothing was sent. If the lock stops the list from being saved before a retry, the stored request stays too, and the refusal says the till is locked rather than "could not be saved". After the same person unlocks, the pending banner looks every stored request up again and says what was saved. A new sign-in already does this from the file. A window reloaded while locked now waits for the unlock before it reads the pending file. Before, the read was refused and that sign-in's recorder refused every write.
+
+Arabic check: `ar.ts` and the Arabic texts in Rust have no lost letters after the review's fix. Both checks are now stricter. They fail on any "?" in an Arabic text, a "?" next to an Arabic letter in Rust, the replacement character, or Latin mojibake such as "Ø§". Each check has a self-test with broken samples.
+
+Spec "Back up the shop data" now uses the review's wording, plus the lock and sign-out case.
+
+Rust passed 227 tests, with 2 manual printer tests ignored and 0 failures. Vitest passed 194. TypeScript passed. ESLint and Clippy reported only the existing warnings: 1 and 17. The lock screen and the banner's re-check after unlock were not exercised interactively.

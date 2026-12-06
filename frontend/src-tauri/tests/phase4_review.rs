@@ -287,6 +287,43 @@ fn an_owner_whose_old_password_needs_updating_can_sign_in_while_the_daily_copy_f
     );
 }
 
+fn is_arabic(c: char) -> bool {
+    ('\u{0600}'..='\u{06FF}').contains(&c)
+}
+
+/// A file saved in the wrong encoding turns Arabic letters into "?", into the replacement
+/// character, or into Latin look-alikes such as "Ø§". Arabic asks with "؟", never "?".
+fn lost_arabic_letters(line: &str) -> bool {
+    let chars: Vec<char> = line.chars().collect();
+    let near_arabic = |i: usize| {
+        let before = chars[..i].iter().rev().find(|c| **c != ' ');
+        let after = chars[i + 1..].iter().find(|c| **c != ' ');
+        before.is_some_and(|c| is_arabic(*c)) || after.is_some_and(|c| is_arabic(*c))
+    };
+    let mojibake = |pair: &[char]| {
+        matches!(pair[0], 'Ø' | 'Ù' | 'Ú' | 'Û')
+            && (('\u{0080}'..='\u{02FF}').contains(&pair[1])
+                || ('\u{2010}'..='\u{203A}').contains(&pair[1]))
+    };
+    line.contains('\u{FFFD}')
+        || line.contains("\"???")
+        || line.contains("???\"")
+        || chars.iter().enumerate().any(|(i, c)| *c == '?' && near_arabic(i))
+        || chars.windows(2).any(mojibake)
+}
+
+#[test]
+fn the_lost_letter_check_catches_question_marks_replacement_characters_and_mojibake() {
+    assert!(lost_arabic_letters(r#"Ar => "???? ????","#));
+    assert!(lost_arabic_letters(r#"Ar => "اختر ?لمجلد","#));
+    assert!(lost_arabic_letters("Ar => \"نسخ \u{FFFD}\","));
+    assert!(lost_arabic_letters(r#"Ar => "Ø§Ø®ØªØ±","#));
+    assert!(!lost_arabic_letters(r#"Ar => "هل تريد المتابعة؟","#));
+    assert!(!lost_arabic_letters(
+        r#"receipt_setting(t, "shop_name", "صفقة", &mut keys)?;"#
+    ));
+}
+
 #[test]
 fn arabic_texts_in_rust_were_not_saved_as_question_marks() {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
@@ -301,7 +338,7 @@ fn arabic_texts_in_rust_were_not_saved_as_question_marks() {
             }
             let text = std::fs::read_to_string(&path).unwrap();
             for (number, line) in text.lines().enumerate() {
-                if line.contains("\"???") {
+                if lost_arabic_letters(line) {
                     broken.push(format!("{}:{}", path.display(), number + 1));
                 }
             }

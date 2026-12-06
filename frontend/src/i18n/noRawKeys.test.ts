@@ -19,13 +19,21 @@ test('Arabic texts contain only the permitted Latin tokens', () => {
   expect(findRawText(ar, 'ar')).toEqual([]);
 });
 
+// A file saved in the wrong encoding turns every Arabic letter into "?", into the replacement
+// character, or into Latin look-alikes such as "Ø§". Arabic asks with "؟", so a plain "?" is never right.
+const lostLetters = /[?�]|[ØÙÚÛ][-ÿŒ-ƒ‐-›]/u;
+
 function findLostLetters(value: unknown, key: string): string[] {
-  if (typeof value === 'string') return /\?{2,}/.test(value) ? [key] : [];
+  if (typeof value === 'string') return lostLetters.test(value) ? [key] : [];
   if (value === null || typeof value !== 'object') return [];
   return Object.entries(value).flatMap(([child, text]) => findLostLetters(text, `${key}.${child}`));
 }
 
-// A file saved in the wrong encoding turns every Arabic letter into "?".
-test('Arabic texts were not saved as question marks', () => {
+test('the lost-letter check catches question marks, replacement characters and mojibake', () => {
+  const samples = { runs: '???? ????', one: 'اختر ?لمجلد', replaced: 'نسخ �', mojibake: 'Ø§Ø®ØªØ±', fine: 'هل تريد المتابعة؟ {amount}' };
+  expect(findLostLetters(samples, 's')).toEqual(['s.runs', 's.one', 's.replaced', 's.mojibake']);
+});
+
+test('Arabic texts were not saved as question marks or broken letters', () => {
   expect(findLostLetters(ar, 'ar')).toEqual([]);
 });
