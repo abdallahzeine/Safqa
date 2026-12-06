@@ -220,7 +220,8 @@ Required behavior:
 | `register_close` | Existing session, drawer ID, counted cash and note | Existing close result. A newly saved close publishes another verified copy containing the close. A post-commit backup failure is reported separately. An identical retry returns the saved close without closing twice. |
 | `sale_create`, restore and snapshot publication | Existing checkout and restore inputs | New sales reserve a number above both the dataset and PC high-water marks. Reference replays keep their saved numbers. Backup images carry the high-water mark, including after a restore. |
 | `restore_prepare`, `restore_apply` | Existing inputs, plus optional `confirm_staff_changes: true` on apply | Preview includes access changes by username and states whether the live staff list was available. A ready shop with staff changes requires explicit acknowledgment. Recovery uses owner sign-in and the restore confirmation when the comparison is unavailable. Returns `validation` for missing acknowledgment or `candidate_expired` for a changed comparison. |
-| Recorded operation submit and startup lookup | Existing actor, dataset, command, reference and input | Durable WebView storage precedes dispatch. If storage cannot retain the request, returns `storage_error` without invoking the write. A returning cashier gets saved, absent, conflicting or still unconfirmed outcomes for retained requests. |
+| Recorded operation submit and startup lookup | Existing actor, dataset, command, reference and input | The request list is flushed to Rust's file (`pending_operations_save`) before dispatch. If it cannot be saved, or the list could not be read at sign-in, returns `storage_error` without invoking the write. A returning cashier gets saved, absent, conflicting or still unconfirmed outcomes for retained requests. *(Changed in review.)* |
+| `pending_operations_load`, `pending_operations_save` | Signed-in session. Save takes `{value: string \| null}`. | Load returns this person's saved list for this dataset, or null. Save replaces it in `pending-requests/<dataset>-<user>.json` under the app data root, flushes it to disk, then returns null. Null clears it. Over 1 MiB returns `validation`; no session returns `unauthenticated`. *(Added in review.)* |
 | Backup and restore space checks | Destination volume, source size and workspace needed | Insufficient space returns `storage_full` before writing the copy or retiring live data. Secondary failures are reported independently. |
 
 ### Done
@@ -234,3 +235,41 @@ Added five Rust backup workflows, one free-space check and one Vitest durability
 The drawer stays closed if the post-close backup fails, and Safqa reports the failure. Closing the app during a background transfer can leave the second copy unfinished. Native dialogs and removable hardware were not exercised interactively.
 
 Rust passed 202 tests, with 2 manual printer tests ignored and 0 failures. Vitest passed 159 tests. TypeScript, ESLint and Clippy passed. ESLint and Clippy reported existing warnings only. The maintenance CLI also compiled with its feature enabled.
+
+### Review
+
+Reviewed against points 1–9, the function table and the guarantees from earlier phases.
+
+| # | Finding in plain words | Severity | Fixed or left open (and why) |
+|---|---|---|---|
+| 1 | Every Arabic text added in Phase 4 was saved as question marks: the second folder, staff changes, second-copy failures, the daily copies hint and the Arabic title of the folder picker. The restore preview also showed "?" between a name and its changes. | High | Fixed. The texts are written again. New tests fail if an Arabic text, or an Arabic string in the Rust code, turns into question marks. |
+| 2 | Unconfirmed requests were kept only in WebView storage. WebView2 can write that to disk seconds later, so a crash right after a payment could lose the request. | High | Fixed. Rust keeps each person's list in a file and answers only after the file is flushed. The recorder waits for that before it sends anything. If the save fails, or the list can't be read at sign-in, the request is refused. A list left in WebView storage by the earlier build moves into the file. |
+| 3 | If the daily copy was failing, an owner whose password came from the old shop data could not sign in at all, because upgrading the password counted as a write. They could not reach the failure log or restore. | Medium | Fixed. Sign-in skips the upgrade that day and logs the copy failure. The upgrade happens at a later sign-in. |
+| 4 | The backup panel always sent the staff confirmation, so Rust's check never stopped a restore. | Medium | Fixed. When staff access would change, the owner must tick "I understand these staff access changes" before Restore is enabled. Only then is the confirmation sent. |
+| 5 | Half-written copies stayed in the automatic folder and the second folder for good. A copy is left half-written when the app closes mid-copy or a check fails. After that, every copy reported a warning about unknown files. | Medium | Fixed. The next copy deletes leftovers in each folder, at a moment when no other copy can be writing there. Retention ignores them. Copies are still written under a temporary name and renamed only after they are verified. Retention still keeps the newest 14 verified copies, including the newest one. |
+| 6 | A shop created before Phase 4 had no order mark until its next sale. If its database then broke and an older backup was restored in recovery, order numbers could repeat. | Medium | Fixed. At startup the mark is raised to the shop's highest order number. It is never lowered. |
+| 7 | Second-copy failures could log the codes `database_busy` and `internal`, which had no text. The failure log would show the raw code. | Low | Fixed in `en.ts` and `ar.ts`. |
+| 8 | Tests were missing for several requirements: the first staff, settings, customer and password-reset write of a day; the close copy reaching the second folder; a staff member turned off; and a restore with no staff changes. | Low | Fixed. Tests added. |
+| 9 | Every sale reads the order mark file. If that file is damaged, sales and backups are refused with a storage error until it is fixed. | Low | Left open. Refusing is safer than guessing a number. The file is replaced in one step, so damage needs outside interference. |
+| 10 | Free space is checked before a backup, the second-folder copy, restore staging and the pre-restore copy. Only a unit test covers `storage_full`. | Low | Left open. Tests can't practically fill a real disk. |
+
+Checked and sound:
+- Order numbers: restore onto the same PC; a fresh install, which takes the mark from the backup; a legacy import, where the mark is carried at activation; a crash between reserving a number and committing, which only leaves a gap; and two windows, which single-instance and the write lock prevent.
+- A same-day sale does not re-read the backup file. A test locks the file to prove it.
+- A drawer close makes its own copy.
+- Restore without confirmation is refused when staff access would change.
+
+Tests: Rust passed 210, with 2 manual printer tests ignored and 0 failures (8 new). Vitest passed 167 (8 new). TypeScript passed. ESLint and Clippy reported only the existing warnings: 1 and 17. The new Rust tests were written before the fixes, but they were first run after them, because a cold build takes a long time on this machine.
+
+Proposed wording for the spec section "Back up the shop data". The spec file itself was not edited.
+
+> **7. Back up the shop data**
+> - **Who:** owner.
+> - **When:** regularly and before anything big. Safqa verifies a local copy before the first change each day. That includes changes to items, prices, staff, customers and settings. It also makes a fresh copy after each drawer close.
+> - **How:**
+>   - In **Settings**, choose a second folder, such as a USB drive. Safqa verifies the second copy in the background. Both folders keep the most recent 14 copies of each set of shop data. If the second drive is missing or full, Safqa warns you and records the failure, and selling carries on with the verified local copy. A copy cut short when the app closed is cleared by the next copy.
+>   - Press **Back up now** to save a separate backup file. Safqa checks for enough free space before backing up or restoring.
+>   - Press **Restore** and choose a file or an automatic copy. Check the date, the contents and how the restore will change staff access. If staff access will change, tick the box to confirm before restoring. If the current staff list is unavailable, Safqa tells you. Everyone signs in again after a restore.
+>   - Order numbers continue from the highest number Safqa has used on this PC. Safqa keeps that number outside the shop database, raises it when the app starts, and carries it in new backup files.
+>   - Before sending a sale or other recorded action, Safqa saves the request to a file on this PC. If the app closed before the action was confirmed, sign in again to see whether it was saved. The app keeps the request until it finds the record or you discard it.
+>   - If today's copy fails, an owner can still sign in to see the failure and restore.

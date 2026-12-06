@@ -230,6 +230,8 @@
         "sale_id": 1
       }
     ],
+    "pending_operations_load": "{\"operations\":[]}",
+    "pending_operations_save": null,
     "register_current": {
       "last_counted_total": null,
       "session": {

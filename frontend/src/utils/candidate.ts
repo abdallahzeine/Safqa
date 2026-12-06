@@ -62,3 +62,22 @@ export function groupWarnings(anomalies: readonly { code: string }[]): WarningGr
 export function labelFor(table: Readonly<Record<string, string>>, key: string, fallback: string): string {
   return Object.hasOwn(table, key) ? table[key] : fallback
 }
+
+type StaffChanges = { staff_changes?: readonly unknown[] | null }
+
+/** True when the restore preview lists staff whose access the restore would change. */
+export function needsStaffAcknowledgment(candidate: StaffChanges): boolean {
+  return (candidate.staff_changes?.length ?? 0) > 0
+}
+
+/**
+ * What to send to `restore_apply` from the backup panel. When staff access would change, Rust
+ * refuses unless the owner acknowledged it, so this is null until the owner has ticked the box.
+ */
+export function restoreApplyInput<Id>(
+  candidate: StaffChanges & { candidate_id: Id },
+  acknowledged: boolean,
+): { candidate_id: Id; confirm_staff_changes?: true } | null {
+  if (!needsStaffAcknowledgment(candidate)) return { candidate_id: candidate.candidate_id }
+  return acknowledged ? { candidate_id: candidate.candidate_id, confirm_staff_changes: true } : null
+}

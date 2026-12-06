@@ -3,6 +3,7 @@ import { api, errorMessage } from '../api/client';
 import { useAuth } from '../auth/AuthContext';
 import { useLoad } from '../hooks';
 import { useLanguage } from '../i18n/useLanguage';
+import { needsStaffAcknowledgment, restoreApplyInput } from '../utils/candidate';
 import { rememberRestored } from '../utils/restoredNotice';
 import CandidateSummary from './CandidateSummary';
 import type { Candidate } from './CandidateSummary';
@@ -23,6 +24,8 @@ export default function BackupPanel() {
   const [working, setWorking] = useState<'backup' | 'file' | 'copy' | 'apply' | 'location' | null>(null);
   // The backup the owner picked, waiting for a yes or a no.
   const [candidate, setCandidate] = useState<Candidate | null>(null);
+  // The owner ticked "I understand these staff access changes" for this candidate.
+  const [staffAcknowledged, setStaffAcknowledged] = useState(false);
 
   const location = useLoad(api.backupLocationGet, null);
 
@@ -59,6 +62,7 @@ export default function BackupPanel() {
     clearError();
     try {
       // null: the owner closed the file dialog, so the modal stays closed.
+      setStaffAcknowledged(false);
       setCandidate(await api.restorePrepare(dailyCopy === undefined ? {} : { daily_copy: dailyCopy }));
     } catch (err) {
       showError(errorMessage(err, t));
@@ -74,10 +78,12 @@ export default function BackupPanel() {
   }
 
   async function handleApply(picked: Candidate) {
+    const input = restoreApplyInput(picked, staffAcknowledged);
+    if (input === null) return;
     setWorking('apply');
     clearError();
     try {
-      await api.restoreApply({ candidate_id: picked.candidate_id, confirm_staff_changes: true });
+      await api.restoreApply(input);
     } catch (err) {
       showError(errorMessage(err, t));
       discardCandidate(picked);
@@ -137,7 +143,12 @@ export default function BackupPanel() {
               <button type="button" className="btn btn-sm" disabled={working === 'apply'} onClick={() => discardCandidate(candidate)}>
                 {t.common.cancel}
               </button>
-              <Button className="btn-error btn-sm" loading={working === 'apply'} onClick={() => void handleApply(candidate)}>
+              <Button
+                className="btn-error btn-sm"
+                loading={working === 'apply'}
+                disabled={restoreApplyInput(candidate, staffAcknowledged) === null}
+                onClick={() => void handleApply(candidate)}
+              >
                 {t.backup.confirmRestore}
               </Button>
             </>
@@ -145,6 +156,18 @@ export default function BackupPanel() {
         >
           <div className="flex flex-col gap-3 py-2 text-sm">
             <CandidateSummary candidate={candidate} />
+            {needsStaffAcknowledgment(candidate) && (
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  className="checkbox checkbox-sm"
+                  checked={staffAcknowledged}
+                  disabled={working === 'apply'}
+                  onChange={(event) => setStaffAcknowledged(event.target.checked)}
+                />
+                <span>{t.candidate.confirmStaffChanges}</span>
+              </label>
+            )}
             <div role="alert" className="alert alert-error alert-soft">
               <span>{t.backup.warning}</span>
             </div>

@@ -51,6 +51,8 @@ commands.allow = [
   "printers_list",
   "print_document",
   "operation_lookup",
+  "pending_operations_load",
+  "pending_operations_save",
   "app_status",
   "recovery_retry",
   "setup_create",

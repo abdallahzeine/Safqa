@@ -131,6 +131,13 @@ fn samples() -> Value {
         .call("customers_list", json!({"search":"079"}))
         .unwrap();
 
+    let pending_operations_save = shop
+        .call(
+            "pending_operations_save",
+            json!({"value": "{\"operations\":[]}"}),
+        )
+        .unwrap();
+    let pending_operations_load = shop.call("pending_operations_load", json!({})).unwrap();
     let backup_location_get = shop.call("backup_location_get", json!({})).unwrap();
     let backup_location_set = shop
         .call("backup_location_set", json!({"clear":true}))
@@ -144,6 +151,8 @@ fn samples() -> Value {
 
     json!({
         "outputs": {
+            "pending_operations_load": pending_operations_load,
+            "pending_operations_save": pending_operations_save,
             "backup_location_get": backup_location_get,
             "backup_location_set": backup_location_set,
             "restore_prepare": restore_prepare,

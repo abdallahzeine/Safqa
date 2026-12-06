@@ -67,7 +67,7 @@ export default function CandidateSummary({ candidate }: { candidate: Candidate }
             <ul>
               {candidate.staff_changes.map(({ username, changes }) => (
                 <li key={username}>
-                  <bdi>{username}</bdi>{' ? '}{changes.map(change => t.candidate.staffChanges[change]).join(' ? ')}
+                  <bdi>{username}</bdi>{': '}{changes.map(change => t.candidate.staffChanges[change]).join(' · ')}
                 </li>
               ))}
             </ul>

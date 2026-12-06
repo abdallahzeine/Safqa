@@ -76,6 +76,40 @@ pub(crate) fn daily_filename(name: &str) -> bool {
         })
 }
 
+/// A copy that was still being written: `.safqa-manual-<id>.sqlite3.pending` (and its SQLite
+/// side files) in the automatic folder, or `.safqa-copy-<id>.pending` in the second folder.
+#[cfg(windows)]
+pub(crate) fn unfinished_copy(name: &str) -> bool {
+    let name = ["-journal", "-wal", "-shm"]
+        .iter()
+        .find_map(|suffix| name.strip_suffix(suffix))
+        .unwrap_or(name);
+    name.strip_prefix(".safqa-manual-")
+        .and_then(|rest| rest.strip_suffix(".sqlite3.pending"))
+        .or_else(|| {
+            name.strip_prefix(".safqa-copy-")
+                .and_then(|rest| rest.strip_suffix(".pending"))
+        })
+        .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok_and(|parsed| parsed.to_string() == id))
+}
+
+/// Delete copies left half-written when the app closed or a copy failed. Call only while no
+/// copy into `folder` can be running: under the store lock for the automatic folder, and on
+/// the second-folder worker for the second folder. Plain files only; never a link.
+#[cfg(windows)]
+pub(crate) fn remove_unfinished_copies(folder: &Path) {
+    let Ok(entries) = fs::read_dir(folder) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if entry.file_name().to_str().is_some_and(unfinished_copy)
+            && entry.file_type().is_ok_and(|kind| kind.is_file())
+        {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
 #[cfg(windows)]
 fn marker_name<'a>(marker: &'a Marker, relative: &Path) -> Option<&'a str> {
     let tail = Path::new(&marker.relative_path)
@@ -141,6 +175,7 @@ pub(crate) fn write_copy(
         return Ok(DailyBackup::Skipped);
     }
     let directory = DailyDirectory::open(source, paths)?;
+    remove_unfinished_copies(directory.path());
     let created_at = previous
         .filter(|marker| marker.shop_day == shop_day)
         .and_then(|marker| marker.created_at)
@@ -214,6 +249,10 @@ pub(crate) fn prune(
             warnings.scan_failed = true;
             continue;
         };
+        // A copy being written right now (or left over, removed by the next copy) is not a stranger.
+        if name.to_str().is_some_and(unfinished_copy) {
+            continue;
+        }
         let Some(name) = name.to_str().filter(|name| daily_filename(name)) else {
             warnings.unrecognized += 1;
             continue;

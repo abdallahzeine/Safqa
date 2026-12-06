@@ -4,6 +4,7 @@
 import { authed, currentRecorderSession } from './client'
 import type { CommandInput, CommandOutput, OperationLookup } from './contracts'
 import { DesktopInvokeError } from './desktopInvoke'
+import { isFileStorage } from './pendingFile'
 import {
   createPendingOperations,
   pendingOperationLookupInput,
@@ -34,7 +35,7 @@ export type ResolvedOperation =
 
 export type Recorder = ReturnType<typeof createRecorder>
 
-type StorageSource = PendingOperationStorage | (() => PendingOperationStorage | undefined)
+type StorageSource = PendingOperationStorage | undefined | (() => PendingOperationStorage | undefined)
 
 // Only a reply that says "not done" lets us forget the request. A lost or unreadable reply
 // (or anything we do not understand) may hide a saved sale, so those keep it.
@@ -62,7 +63,21 @@ export function createRecorder(owner: PendingOperationOwner, storage: StorageSou
     if (!isCurrent()) throw new DesktopInvokeError({ kind: 'stale_recorder' })
   }
 
-  const pending = createPendingOperations(scope, typeof storage === 'function' ? storage : () => storage)
+  let backing: PendingOperationStorage | undefined
+  try {
+    backing = typeof storage === 'function' ? storage() : storage
+  } catch {
+    backing = undefined
+  }
+  const pending = createPendingOperations(scope, () => backing)
+  // A file-backed list must reach the disk before a request is sent. Others are written at once.
+  const flush = (): Promise<void> => (isFileStorage(backing) ? backing.flush() : Promise.resolve())
+  // Forgetting a request can be written later: if it is lost, the next lookup finds the record again.
+  const forget = (reference: PendingOperation['input']['client_reference']) => {
+    const outcome = pending.removeResolved(reference)
+    void flush().catch(() => undefined)
+    return outcome
+  }
   // Dispatch requires a reference that survived the storage write.
   let durability: 'persisted' | 'memory-only' = pending.loadStatus === 'ready' ? 'persisted' : 'memory-only'
   // Told whenever a request is kept because its outcome is unknown (the pending banner listens).
@@ -81,8 +96,15 @@ export function createRecorder(owner: PendingOperationOwner, storage: StorageSou
     }
     if (retained.status === 'reference-conflict') throw referenceConflict()
     durability = retained.durability
+    if (durability === 'persisted') {
+      try {
+        await flush()
+      } catch {
+        durability = 'memory-only'
+      }
+    }
     if (durability !== 'persisted') {
-      pending.removeResolved(retained.operation.input.client_reference)
+      forget(retained.operation.input.client_reference)
       throw new DesktopInvokeError({
         kind: 'backend',
         error: { code: 'storage_error', message: 'The pending request could not be saved.' },
@@ -94,13 +116,13 @@ export function createRecorder(owner: PendingOperationOwner, storage: StorageSou
     assertCurrent()
     const result = await authed(command, operation.input as CommandInput<Command>).catch(err => {
       if (isCurrent()) {
-        if (wasRejected(err)) pending.removeResolved(reference)
+        if (wasRejected(err)) forget(reference)
         else for (const listener of [...unsettledListeners]) listener()
       }
       throw err
     })
     assertCurrent()
-    pending.removeResolved(reference)
+    forget(reference)
     return result
   }
 
@@ -112,7 +134,7 @@ export function createRecorder(owner: PendingOperationOwner, storage: StorageSou
     if (reply === null) return { state: 'error', operation }
     if (reply.state !== 'committed') return { state: reply.state, operation }
     if (reply.command !== operation.command) return { state: 'mismatch', operation }
-    pending.removeResolved(operation.input.client_reference)
+    forget(operation.input.client_reference)
     return reply
   }
 
@@ -149,7 +171,7 @@ export function createRecorder(owner: PendingOperationOwner, storage: StorageSou
     /** Forgets a stored request. True if it was there. */
     discard(reference: PendingOperation['input']['client_reference']): boolean {
       assertCurrent()
-      const outcome = pending.removeResolved(reference)
+      const outcome = forget(reference)
       return outcome === 'removed' || outcome === 'removed-from-memory'
     },
   }

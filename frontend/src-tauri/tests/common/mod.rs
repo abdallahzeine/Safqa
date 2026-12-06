@@ -308,6 +308,12 @@ impl Shop {
                 reply(print_commands::print_prepare(store, body).and_then(|job| job.send()))
             }
             "operation_lookup" => reply(operation_commands::operation_lookup(store, body)),
+            "pending_operations_load" => {
+                reply(operation_commands::pending_operations_load(store, body))
+            }
+            "pending_operations_save" => {
+                reply(operation_commands::pending_operations_save(store, body))
+            }
             "app_status" => {
                 reply(dto::decode::<PublicEnvelope<Empty>>(body).and_then(|_| store.status()))
             }

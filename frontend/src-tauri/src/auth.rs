@@ -105,9 +105,13 @@ pub fn login(store: &mut Store, input: &Login) -> Result<AuthSession> {
         is_admin: row.5 || role == Role::Admin,
     };
     transaction.commit()?;
-    if verification.needs_rehash {
-        #[cfg(windows)]
-        store.before_write()?;
+    // Upgrading an old hash is optional. Without today's verified copy, sign in without it (the
+    // failure is logged and shown) so the owner can still reach the failure log and restore.
+    #[cfg(windows)]
+    let may_write = !verification.needs_rehash || store.before_write().is_ok();
+    #[cfg(not(windows))]
+    let may_write = true;
+    if verification.needs_rehash && may_write {
         let transaction =
             Transaction::new_unchecked(&database.connection, TransactionBehavior::Immediate)?;
         let replacement = password::rehash_verified_password(&input.password, &row.2)?;

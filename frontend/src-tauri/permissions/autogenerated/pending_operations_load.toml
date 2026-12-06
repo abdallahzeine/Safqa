@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-pending-operations-load"
+description = "Enables the pending_operations_load command without any pre-configured scope."
+commands.allow = ["pending_operations_load"]
+
+[[permission]]
+identifier = "deny-pending-operations-load"
+description = "Denies the pending_operations_load command without any pre-configured scope."
+commands.deny = ["pending_operations_load"]
