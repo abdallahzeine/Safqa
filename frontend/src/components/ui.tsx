@@ -8,6 +8,25 @@ import { Minus, Plus } from 'lucide-react';
 import { useLanguage } from '../i18n/useLanguage';
 import { badgeClass } from '../utils/status';
 
+/**
+ * A keyboard shortcut hint drawn as a flat keycap. Key names are never translated:
+ * pass them as printed on a keyboard ("F2", "Enter", "Esc", "Ctrl"). A combo is an
+ * array, one keycap per key. Decorative: the button carries aria-keyshortcuts.
+ */
+export function KeyHint({ keys }: { keys: string | readonly string[] }) {
+  const list = typeof keys === 'string' ? [keys] : keys;
+  return (
+    <span dir="ltr" aria-hidden="true" className="inline-flex items-center gap-0.5 align-middle">
+      {list.map((key, index) => (
+        <span key={index} className="inline-flex items-center gap-0.5">
+          {index > 0 && <span className="text-xs opacity-70">+</span>}
+          <kbd className="keycap">{key}</kbd>
+        </span>
+      ))}
+    </span>
+  );
+}
+
 export function LoadingBlock({ rows = 5 }: { rows?: number }) {
   const { t } = useLanguage();
   return (

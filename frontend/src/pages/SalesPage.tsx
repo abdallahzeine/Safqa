@@ -14,7 +14,7 @@ import PrintWarning from '../components/PrintWarning';
 import { useBanner } from '../components/useBanner';
 import { useDocumentPrint, type PrinterSettingsLink } from '../components/useDocumentPrint';
 import { useEmptyText } from '../components/useEmptyText';
-import { Async, Button, Choice, EmptyBox, Field, Modal, Panel, QtyStepper, Row } from '../components/ui';
+import { Async, Button, Choice, EmptyBox, Field, KeyHint, Modal, Panel, QtyStepper, Row } from '../components/ui';
 import { useDebounced, useLoad } from '../hooks';
 import { useLanguage } from '../i18n/useLanguage';
 import { useShopSettings } from '../settings/ShopSettingsProvider';
@@ -513,7 +513,7 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
   const payButton = (
     <Button className="btn-primary btn-lg shrink-0" loading={busy} disabled={!canOpenCheckout} aria-keyshortcuts="F2" onClick={openPay}>
       {t.checkout.title}
-      <kbd aria-hidden="true" className="kbd kbd-sm text-base-content">{t.sales.payShortcut}</kbd>
+      <KeyHint keys="F2" />
     </Button>
   );
   const cartContents = (
@@ -818,7 +818,7 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
                     onClick={() => choosePayment(id)}
                   >
                     {label}
-                    <kbd aria-hidden="true" className="kbd kbd-sm">{index + 1}</kbd>
+                    <KeyHint keys={String(index + 1)} />
                   </Button>
                 ))}
               </div>

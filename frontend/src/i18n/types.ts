@@ -37,6 +37,8 @@ export interface Strings {
       daily_backup_pruning: Record<'pruning_warnings', string>;
       startup_recovery: Record<RecoveryReason, string>;
       print_failed: Record<'printer_missing' | 'print_failed', string>;
+      register_receipt: Record<'closed_expected_mismatch', string>;
+      receipt_settings: Record<'default_used', string>;
     };
   };
   common: {
@@ -455,7 +457,6 @@ export interface Strings {
   };
   sales: {
     allProducts: string;
-    payShortcut: string;
     pickerSearch: string;
     cartTitle: string;
     emptyCart: string;

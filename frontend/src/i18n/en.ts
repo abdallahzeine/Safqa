@@ -57,6 +57,12 @@ export const en: Strings = {
         printer_missing: 'The selected printer was not found.',
         print_failed: 'The document could not be printed.',
       },
+      register_receipt: {
+        closed_expected_mismatch: "A closed drawer's saved total no longer matches its records.",
+      },
+      receipt_settings: {
+        default_used: 'A receipt setting was missing, so the default text was used.',
+      },
     },
   },
   common: {
@@ -463,7 +469,6 @@ export const en: Strings = {
   },
   sales: {
     allProducts: 'All',
-    payShortcut: 'F2',
     pickerSearch: 'Search products…',
     cartTitle: 'Current sale',
     emptyCart: 'Tap a product to add it to the cart.',

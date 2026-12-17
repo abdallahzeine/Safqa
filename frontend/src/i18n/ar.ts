@@ -57,6 +57,12 @@ export const ar: Strings = {
         printer_missing: 'لم يتم العثور على الطابعة المحددة.',
         print_failed: 'تعذّرت طباعة المستند.',
       },
+      register_receipt: {
+        closed_expected_mismatch: 'المجموع المحفوظ لدرج مغلق لم يعد يطابق سجلاته.',
+      },
+      receipt_settings: {
+        default_used: 'كان أحد إعدادات الإيصال ناقصاً، فاستُخدم النص الافتراضي.',
+      },
     },
   },
   common: {
@@ -463,7 +469,6 @@ export const ar: Strings = {
   },
   sales: {
     allProducts: 'الكل',
-    payShortcut: 'إف ٢',
     pickerSearch: 'ابحث عن منتج…',
     cartTitle: 'البيع الحالي',
     emptyCart: 'اضغط على منتج لإضافته إلى السلة.',
