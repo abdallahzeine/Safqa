@@ -16,7 +16,6 @@ function line(variant: number, price: string, quantity: number): CartLine {
   }
 }
 
-// A reply as Rust sends it, checked by the real contract.
 function reply(duplicate: boolean, cashAttached: boolean | null) {
   return parseCommandOutput('sale_create', {
     sale: {
@@ -54,44 +53,34 @@ test('checkoutStatus compares paid with the total', () => {
   expect(checkoutStatus(10000, 12000)).toBe('overpaid')
 })
 
-test('buildSaleInput sorts lines by variant and includes the validated cash payment', () => {
-  const input = buildSaleInput(
+test('buildSaleInput sorts lines by variant and includes cash or customer details', () => {
+  const cashInput = buildSaleInput(
     [line(7, '5.00', 2), line(3, '1.50', 1)],
     { method: 'cash', amount_paid: '11.50', cash_received: '20.00' },
     REFERENCE,
   )
+  expect(cashInput.lines.map(l => l.variant)).toEqual([3, 7])
+  expect(cashInput.lines[0]).toEqual({ variant: 3, quantity: 1, expected_unit_price: '1.50' })
+  expect(cashInput.amount_paid).toBe('11.50')
+  expect(cashInput.cash_received).toBe('20.00')
+  expect(cashInput.client_reference).toBe(REFERENCE)
+  expect(cashInput.method).toBe('cash')
 
-  expect(input.lines.map(l => l.variant)).toEqual([3, 7])
-  expect(input.lines[0]).toEqual({ variant: 3, quantity: 1, expected_unit_price: '1.50' })
-  expect(input.amount_paid).toBe('11.50')
-  expect(input.cash_received).toBe('20.00')
-  expect(input.client_reference).toBe(REFERENCE)
-  expect(input.method).toBe('cash')
-})
-
-test('buildSaleInput includes the selected customer ID for an unpaid sale', () => {
-  const input = buildSaleInput(
+  const debtInput = buildSaleInput(
     [line(3, '1.50', 1)],
     { method: 'cash', amount_paid: '0.00', customer_id: 8 },
     REFERENCE,
   )
-
-  expect(input.customer_id).toBe(8)
+  expect(debtInput.customer_id).toBe(8)
 })
 
-test('checkoutResult asks for a print only when auto print is on and the sale is new', () => {
+test('checkoutResult prints only new sales when auto-print is on and flags cash outside a shift', () => {
   const settings = { autoPrint: true }
 
-  expect(checkoutResult(reply(false, true), settings, false).shouldPrint).toBe(true)
+  expect(checkoutResult(reply(false, true), settings, false)).toMatchObject({ shouldPrint: true, note: null })
   expect(checkoutResult(reply(true, true), settings, false).shouldPrint).toBe(false)
   expect(checkoutResult(reply(false, true), settings, true).shouldPrint).toBe(false)
-})
-
-test('checkoutResult flags a cash sale that missed the drawer', () => {
-  const settings = { autoPrint: true }
-
   expect(checkoutResult(reply(false, false), settings, false).note).toBe('outside_shift')
-  expect(checkoutResult(reply(false, true), settings, false).note).toBeNull()
 })
 
 test('a rejected sale updates only the changed size and flags the discontinued size', () => {

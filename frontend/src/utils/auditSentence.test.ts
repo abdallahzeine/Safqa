@@ -6,36 +6,25 @@ function sentence(action: string, entity_type: string, details: object, entity_l
   return auditSentence({ action, entity_type, entity_label, details: JSON.stringify(details) }, en);
 }
 
-test('names the cancelled sale by its order number', () => {
+test('describes sales, debt payments, drawer opens, and unknown actions', () => {
   expect(sentence('cancel', 'sale', { order_number: 20 })).toBe('cancelled sale #20');
-});
-
-test('says whether a user was turned off or on', () => {
-  expect(sentence('update', 'user', { is_active: false }, 'temp1')).toBe('turned off user temp1');
-  expect(sentence('update', 'user', { is_active: true }, 'temp1')).toBe('turned on user temp1');
-});
-
-test('describes a password reset', () => {
-  expect(sentence('update', 'user', { password_reset: true }, 'temp1')).toBe('reset the password of temp1');
-});
-
-test('names the user who was added', () => {
-  expect(sentence('create', 'user', { username: 'cashier', role: 'user' })).toBe('added user cashier');
-});
-
-test('shows the amount received and the customer who paid', () => {
   expect(sentence('payment', 'debt', { amount: '250.25', method: 'cash', remaining: '0.00' }, 'أحمد'))
     .toBe('received 250.25 from أحمد');
-});
-
-test('describes an unknown action in plain language', () => {
+  expect(sentence('create', 'register_session', { opening_difference: '-1.50' }))
+    .toBe('opened the drawer with an opening difference of -1.50');
   expect(sentence('unknown', 'product', { name: 'Soap', internal: { price_cents: 400000 } }))
     .toBe('changed product Soap');
 });
 
-test('describes the opening difference in the drawer audit', () => {
-  expect(sentence('create', 'register_session', { opening_difference: '-1.50' }))
-    .toBe('opened the drawer with an opening difference of -1.50');
+test('describes staff creation, activation changes, password resets, and recovery codes', () => {
+  expect(sentence('create', 'user', { username: 'cashier', role: 'user' })).toBe('added user cashier');
+  expect(sentence('update', 'user', { is_active: false }, 'temp1')).toBe('turned off user temp1');
+  expect(sentence('update', 'user', { is_active: true }, 'temp1')).toBe('turned on user temp1');
+  expect(sentence('update', 'user', { password_reset: true }, 'temp1')).toBe('reset the password of temp1');
+  expect(sentence('update', 'user', { recovery_code_created: true }, 'owner'))
+    .toBe('made a new recovery code for owner');
+  expect(sentence('update', 'user', { password_recovered: true }, 'owner'))
+    .toBe('reset the password of owner with the recovery code');
 });
 
 test('describes catalog changes with old and new values', () => {
@@ -68,11 +57,4 @@ test('describes settings changes in plain words', () => {
     .toBe('changed the printer from Windows default to Counter');
   expect(sentence('update', 'setting', { key: 'mystery', from: 'a', to: 'b' }))
     .toBe('changed a setting');
-});
-
-test('describes the recovery code without showing it', () => {
-  expect(sentence('update', 'user', { recovery_code_created: true }, 'owner'))
-    .toBe('made a new recovery code for owner');
-  expect(sentence('update', 'user', { password_recovered: true }, 'owner'))
-    .toBe('reset the password of owner with the recovery code');
 });

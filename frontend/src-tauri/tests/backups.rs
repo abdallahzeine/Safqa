@@ -1,0 +1,1331 @@
+//! Manual backups, automatic daily copies, second backup folder, retention, restore previews,
+//! restore refusals, interrupted restores, upgrade backups, and order numbers after restore.
+
+mod common;
+
+use common::{OWNER, OWNER_PASSWORD, Shop, sale_input, wait_for};
+use rusqlite::{Connection, params};
+use safqa::{
+    db,
+    maintenance::{self, PreparedImage},
+    migrations::SCHEMA_VERSION,
+    restore,
+};
+use serde_json::{Value, json};
+use std::{
+    fs::{self, OpenOptions},
+    os::windows::fs::OpenOptionsExt,
+    path::{Path, PathBuf},
+};
+use tempfile::TempDir;
+
+fn setting_value(settings: &Value, key: &str) -> Option<String> {
+    settings
+        .as_array()
+        .expect("settings array")
+        .iter()
+        .find(|s| s["key"].as_str() == Some(key))
+        .and_then(|s| s["value"].as_str())
+        .map(str::to_owned)
+}
+
+const OLDER: &str = "2026-11-20T10:00:00.123456Z";
+const NEWER: &str = "2026-11-21T10:00:00.654321Z";
+const PREVIEW_SHOP_NAME: &str = "متجر صفقة";
+
+fn sales_count(shop: &mut Shop) -> usize {
+    let sales = shop.call("sales_list", json!({})).expect("sales_list");
+    sales.as_array().expect("a list of sales").len()
+}
+
+fn state(shop: &mut Shop) -> String {
+    let status = shop.call("app_status", json!({})).expect("app_status");
+    status["state"].as_str().expect("state text").to_owned()
+}
+
+fn product_names(shop: &mut Shop) -> Vec<String> {
+    let products = shop
+        .call("products_list", json!({}))
+        .expect("products_list");
+    products
+        .as_array()
+        .expect("a list of products")
+        .iter()
+        .map(|product| product["name"].as_str().expect("product name").to_owned())
+        .collect()
+}
+
+fn file_name(path: &Path) -> &str {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .expect("copy name")
+}
+
+fn write_garbage(path: &Path) {
+    let bytes: Vec<u8> = (0..8192u32).map(|i| (i * 7 % 251) as u8).collect();
+    fs::write(path, bytes).expect("write the garbage file");
+}
+
+fn truncate_database(shop: &Shop) -> Vec<u8> {
+    let database = OpenOptions::new()
+        .write(true)
+        .open(&shop.paths.database)
+        .expect("open the stopped shop database");
+    assert!(database.metadata().expect("database metadata").len() > 4096);
+    database
+        .set_len(4096)
+        .expect("cut the database to one page");
+    fs::read(&shop.paths.database).expect("read the damaged database")
+}
+
+fn daily_folder(shop: &Shop) -> PathBuf {
+    let database = fs::read_dir(shop.root().join("backups/daily"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    fs::read_dir(database)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path()
+}
+
+fn entry_names(folder: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+fn copy_count(shop: &mut Shop) -> usize {
+    shop.call("daily_copies_list", json!({}))
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .len()
+}
+
+fn shop_data(shop: &mut Shop) -> Value {
+    let mut read = |command: &str| shop.call(command, json!({})).expect(command);
+    json!({
+        "products": read("products_list"),
+        "sales": read("sales_list"),
+        "debts": read("debts_list"),
+        "drawers": read("register_sessions"),
+        "movements": read("register_movements"),
+        "settings": read("settings_get"),
+        "staff": read("users_list"),
+    })
+}
+
+fn restore_daily_copy(shop: &mut Shop, copy: &Value) -> Value {
+    let candidate = shop
+        .call("restore_prepare", json!({"daily_copy": copy["name"]}))
+        .expect("prepare the daily copy");
+    let status = shop
+        .call(
+            "restore_apply",
+            json!({"candidate_id": candidate["candidate_id"], "username": OWNER, "password": OWNER_PASSWORD}),
+        )
+        .expect("restore_apply");
+    assert_eq!(status["state"], "ready");
+    shop.restart();
+    shop.login(OWNER, OWNER_PASSWORD);
+    candidate
+}
+
+fn shop_ready_to_restore() -> (Shop, Value, TempDir) {
+    let mut shop = Shop::new();
+    shop.product("Tea", &[("Standard", "1.00")]);
+    let folder = tempfile::tempdir().expect("backup folder");
+    let backup = folder.path().join("backup.sqlite3");
+    shop.backup_to(&backup).expect("backup");
+    let candidate = shop.restore_prepare_from(&backup).expect("restore_prepare");
+    (shop, candidate, folder)
+}
+
+fn stopped_v1_shop() -> Shop {
+    let mut shop = Shop::new();
+    shop.stop();
+    let connection = Connection::open(&shop.paths.database).expect("open the test shop");
+    common::remove_return_schema(&connection);
+    connection
+        .execute_batch(
+            "ALTER TABLE sales DROP COLUMN cash_received_cents;
+             ALTER TABLE register_sessions DROP COLUMN opening_difference_cents;
+             DELETE FROM schema_migrations WHERE version > 1;
+             PRAGMA user_version = 1;",
+        )
+        .expect("recreate the v1 schema");
+    drop(connection);
+    fs::remove_dir_all(&shop.paths.recovery).expect("remove setup records");
+    shop
+}
+
+// ---------------------------------------------------------------- manual backup and restore
+
+#[test]
+fn restoring_a_backup_removes_what_was_sold_after_it() {
+    let mut shop = Shop::new();
+    let tea = shop.product("Tea", &[("Standard", "100.00")])[0];
+    let backup_folder = tempfile::tempdir().expect("temp folder for the backup");
+    let backup_file = backup_folder.path().join("test-backup.sqlite3");
+    let second_folder = tempfile::tempdir().expect("second backup folder");
+    shop.select_second_backup_folder(second_folder.path())
+        .expect("set the second backup folder");
+
+    shop.backup_to(&backup_file).expect("backup_create");
+    assert!(backup_file.exists(), "the backup file was written");
+
+    shop.open_drawer("0.00");
+    shop.sell(&[(tea, 1, "100.00")], "100.00", "cash", None);
+    assert_eq!(sales_count(&mut shop), 1);
+
+    let candidate = shop
+        .restore_prepare_from(&backup_file)
+        .expect("restore_prepare");
+    assert!(!candidate.is_null(), "restore_prepare shows a candidate");
+    let candidate_id = candidate["candidate_id"].as_str().expect("candidate id");
+    let old_session = shop.session().expect("logged in");
+    let status = shop
+        .call(
+            "restore_apply",
+            json!({"candidate_id": candidate_id, "username": OWNER, "password": OWNER_PASSWORD}),
+        )
+        .expect("restore_apply");
+    assert_eq!(status["state"], "ready");
+
+    shop.set_session(Some(old_session));
+    assert_eq!(
+        shop.call("settings_get", json!({})),
+        Err("unauthenticated".to_string())
+    );
+
+    shop.login(OWNER, OWNER_PASSWORD);
+    assert_eq!(sales_count(&mut shop), 0);
+
+    // docs/level-understanding.md — "Back up the shop data": the second folder is this PC's choice,
+    // so a restore keeps it until the owner clears it.
+    assert_eq!(
+        shop.call("backup_location_get", json!({})).unwrap(),
+        json!(second_folder.path())
+    );
+    assert_eq!(
+        shop.call("backup_location_set", json!({"clear": true}))
+            .unwrap(),
+        Value::Null
+    );
+    shop.restart();
+    shop.login(OWNER, OWNER_PASSWORD);
+    assert_eq!(
+        shop.call("backup_location_get", json!({})).unwrap(),
+        Value::Null
+    );
+}
+
+#[test]
+fn a_file_that_is_not_a_backup_is_refused_and_nothing_changes() {
+    let mut shop = Shop::new();
+    shop.product("Tea", &[("Standard", "100.00")]);
+    let backup_folder = tempfile::tempdir().expect("temp folder for the fake backup");
+    let not_a_backup = backup_folder.path().join("garbage.sqlite3");
+    write_garbage(&not_a_backup);
+
+    let refused = shop.restore_prepare_from(&not_a_backup);
+
+    assert_eq!(refused, Err("invalid_backup".to_string()));
+    assert_eq!(state(&mut shop), "ready");
+    let settings = shop.call("settings_get", json!({})).unwrap();
+    assert_eq!(
+        settings
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|setting| setting["key"] == "shop_name")
+            .unwrap()["value"],
+        "Test"
+    );
+    assert_eq!(product_names(&mut shop), vec!["Tea".to_string()]);
+}
+
+#[test]
+fn a_newer_backup_is_refused_without_touching_the_current_shop() {
+    let mut shop = Shop::new();
+    let tea = shop.product("Tea", &[("Standard", "2.55")])[0];
+    shop.sell(&[(tea, 2, "2.55")], "5.10", "card", None);
+    let backup_folder = tempfile::tempdir().unwrap();
+    let file = backup_folder.path().join("newer.sqlite3");
+    let backup = shop.backup_to(&file).unwrap();
+    assert_eq!(backup["schema_version"], SCHEMA_VERSION);
+    let candidate = Connection::open(&file).unwrap();
+    candidate
+        .pragma_update(None, "user_version", SCHEMA_VERSION + 1)
+        .unwrap();
+    candidate.close().unwrap();
+
+    let before = shop.call("app_status", json!({})).unwrap();
+    assert_eq!(
+        shop.restore_prepare_from(&file),
+        Err("unsupported_schema".into())
+    );
+    shop.restart();
+    shop.login(OWNER, OWNER_PASSWORD);
+    assert_eq!(shop.call("app_status", json!({})).unwrap(), before);
+    let history = shop.call("sales_list", json!({})).unwrap();
+    assert_eq!(history.as_array().unwrap().len(), 1);
+    assert_eq!(history[0]["total"], "5.10");
+}
+
+#[test]
+fn an_occupied_backup_destination_keeps_the_old_file_and_a_discarded_preview_cannot_restore() {
+    let mut shop = Shop::new();
+    shop.product("Tea", &[("Standard", "2.55")]);
+    let backup_folder = tempfile::tempdir().unwrap();
+    let file = backup_folder.path().join("last-week.sqlite3");
+    let first = shop.backup_to(&file).unwrap();
+    let bytes = fs::read(&file).unwrap();
+    shop.product("Cake", &[("Slice", "3.20")]);
+
+    assert_eq!(shop.backup_to(&file), Err("invalid_backup".into()));
+    assert_eq!(fs::read(&file).unwrap(), bytes);
+    let candidate = shop.restore_prepare_from(&file).unwrap();
+    assert_eq!(candidate["backup_created_at"], first["created_at"]);
+    assert_eq!(candidate["counts"]["products"], 1);
+    let input = json!({"candidate_id": candidate["candidate_id"]});
+    assert_eq!(
+        shop.call("candidate_discard", input.clone()).unwrap(),
+        Value::Null
+    );
+    assert_eq!(shop.call("candidate_discard", input).unwrap(), Value::Null);
+    assert_eq!(
+        shop.call_err(
+            "restore_apply",
+            json!({
+                "candidate_id": candidate["candidate_id"], "username": OWNER, "password": OWNER_PASSWORD,
+            })
+        )
+        .0,
+        "candidate_expired"
+    );
+    shop.restart();
+    shop.login(OWNER, OWNER_PASSWORD);
+    assert_eq!(
+        product_names(&mut shop),
+        vec!["Cake".to_string(), "Tea".to_string()]
+    );
+}
+
+#[test]
+fn a_checkout_left_pending_on_newer_data_does_not_appear_in_a_restored_older_shop() {
+    let mut shop = Shop::new();
+    let tea = shop.product("Tea", &[("Standard", "100.00")])[0];
+    shop.add_cashier("sara");
+    let folder = tempfile::tempdir().unwrap();
+    let older = folder.path().join("older.sqlite3");
+    shop.backup_to(&older).unwrap();
+    let newer_data = shop.call("app_status", json!({})).unwrap()["dataset_epoch"].clone();
+
+    shop.login("sara", "password2");
+    let reference = uuid::Uuid::new_v4().to_string();
+    let request = sale_input(&reference, &[(tea, 1, "100.00")], "100.00", "card", None);
+    let _lost_reply = shop.call("sale_create", request.clone()).unwrap();
+    assert_eq!(sales_count(&mut shop), 1);
+    let sara_session = shop.session();
+
+    shop.login(OWNER, OWNER_PASSWORD);
+    let owner_session = shop.session();
+    let candidate = shop.restore_prepare_from(&older).unwrap();
+    shop.call(
+        "restore_apply",
+        json!({"candidate_id": candidate["candidate_id"], "username": OWNER, "password": OWNER_PASSWORD}),
+    )
+    .unwrap();
+
+    let restored = shop.call("app_status", json!({})).unwrap()["dataset_epoch"].clone();
+    assert_ne!(restored, newer_data);
+    for old in [sara_session, owner_session] {
+        shop.set_session(old);
+        assert_eq!(
+            shop.call("sale_create", request.clone()),
+            Err("unauthenticated".to_string())
+        );
+    }
+    shop.set_session(None);
+    shop.restart();
+    shop.login("sara", "password2");
+    assert_eq!(
+        shop.lookup("sale_create", &request).unwrap(),
+        json!({"state": "absent"})
+    );
+    assert_eq!(sales_count(&mut shop), 0);
+}
+
+#[test]
+fn a_cashier_cannot_manage_backups_or_restore_the_shop() {
+    let mut shop = Shop::new();
+    shop.add_cashier("sara");
+    let folder = tempfile::tempdir().unwrap();
+    let backup = folder.path().join("backup.sqlite3");
+    shop.backup_to(&backup).unwrap();
+    let second = folder.path().join("second");
+    fs::create_dir(&second).unwrap();
+
+    shop.login("sara", "password2");
+    assert_eq!(
+        shop.backup_to(&folder.path().join("cashier.sqlite3")),
+        Err("forbidden".into())
+    );
+    assert_eq!(
+        shop.call_err("backup_location_get", json!({})).0,
+        "forbidden"
+    );
+    assert_eq!(
+        shop.select_second_backup_folder(&second),
+        Err("forbidden".into())
+    );
+    assert_eq!(
+        shop.call_err("backup_location_set", json!({"clear": true}))
+            .0,
+        "forbidden"
+    );
+    assert_eq!(
+        shop.call_err("daily_copies_list", json!({})).0,
+        "forbidden"
+    );
+    assert_eq!(shop.restore_prepare_from(&backup), Err("forbidden".into()));
+}
+
+// ---------------------------------------------------------------- daily copies, second folder, retention
+
+#[test]
+fn daily_copies_are_listed_newest_first_by_their_saved_dates() {
+    let mut shop = Shop::new();
+    let older = shop.make_daily_copy(OLDER);
+    let candidate = shop.restore_prepare_from(&older).expect("prepare restore");
+    shop.call(
+        "restore_apply",
+        json!({"candidate_id": candidate["candidate_id"]}),
+    )
+    .expect("restore the copy to start a new epoch");
+    shop.login(OWNER, OWNER_PASSWORD);
+    let newer = shop.make_daily_copy(NEWER);
+    assert_ne!(older.parent(), newer.parent());
+
+    let copies = shop
+        .call("daily_copies_list", json!({}))
+        .expect("list copies");
+
+    assert_eq!(
+        copies,
+        json!([
+            {"name": file_name(&newer), "created_at": NEWER},
+            {"name": file_name(&older), "created_at": OLDER},
+        ])
+    );
+}
+
+#[test]
+fn a_file_without_a_daily_copy_name_is_ignored() {
+    let mut shop = Shop::new();
+    let copy = shop.make_daily_copy(OLDER);
+    let other_file = copy.with_file_name("manual.sqlite3");
+    fs::copy(&copy, &other_file)
+        .expect("put a readable backup with a different name beside the copy");
+
+    let copies = shop
+        .call("daily_copies_list", json!({}))
+        .expect("list copies");
+
+    assert_eq!(
+        copies,
+        json!([{"name": file_name(&copy), "created_at": OLDER}])
+    );
+}
+
+#[test]
+fn a_damaged_database_comes_back_exactly_from_the_automatic_daily_copy() {
+    let mut shop = Shop::new();
+    shop.freeze_clock("2026-11-22T06:00:00.000000Z");
+    let tea = shop.product("شاي", &[("كوب", "1.50"), ("إبريق", "6.00")])[0];
+    shop.add_cashier("sara");
+    let drawer = shop.open_drawer("20.00");
+    shop.sell(&[(tea, 2, "1.50")], "3.00", "cash", None);
+    shop.sell(&[(tea, 4, "1.50")], "1.00", "cash", Some("أحمد"));
+    let debts = shop.call("debts_list", json!({})).unwrap();
+    shop.receive(debts[0]["id"].as_i64().unwrap(), "2.00", "cash");
+    shop.freeze_clock("2026-11-22T07:00:00.000000Z");
+    shop.call(
+        "register_close",
+        json!({"id": drawer, "counted_total": "26.00"}),
+    )
+    .unwrap();
+    let before = shop_data(&mut shop);
+    assert_eq!(before["sales"].as_array().unwrap().len(), 2);
+    assert_eq!(before["debts"][0]["remaining_balance"], "3.00");
+    assert_eq!(before["drawers"][0]["expected_total"], "26.00");
+
+    shop.freeze_clock("2026-11-23T05:00:00.000000Z");
+    shop.sell(&[(tea, 1, "1.50")], "1.50", "card", None);
+    assert_eq!(shop.backup_warning(), None);
+
+    shop.stop();
+    truncate_database(&shop);
+    shop.start();
+    let status = shop.call("app_status", json!({})).unwrap();
+    assert_eq!(status["state"], "recovery");
+    assert_eq!(status["reason"], "corrupt_database");
+
+    let copies = shop.call("daily_copies_list", json!({})).unwrap();
+    assert_eq!(copies.as_array().unwrap().len(), 3);
+    assert_eq!(copies[0]["created_at"], "2026-11-23T05:00:00.000000Z");
+    assert_eq!(copies[1]["created_at"], "2026-11-22T07:00:00.000000Z");
+    assert_eq!(copies[2]["created_at"], "2026-11-22T06:00:00.000000Z");
+    let candidate = restore_daily_copy(&mut shop, &copies[0]);
+    assert_eq!(candidate["kind"], "backup_restore");
+    assert_eq!(candidate["source_filename"], copies[0]["name"]);
+    assert_eq!(candidate["backup_created_at"], "2026-11-23T05:00:00.000000Z");
+    assert_eq!(candidate["shop_name"], "Test");
+    assert_eq!(candidate["requires_owner_login"], true);
+    assert_eq!(
+        candidate["counts"],
+        json!({"products": 1, "sales": 2, "open_debts": 1, "users": 2})
+    );
+
+    assert_eq!(shop_data(&mut shop), before);
+}
+
+#[test]
+fn after_fifteen_days_fourteen_copies_remain_and_the_oldest_of_them_restores() {
+    let mut shop = Shop::new();
+    shop.freeze_clock("2026-11-01T08:00:00.000000Z");
+    let external = tempfile::tempdir().unwrap();
+    shop.select_second_backup_folder(external.path()).unwrap();
+    let tea = shop.product("Tea", &[("Standard", "100.00")])[0];
+    let morning = |day: u32| format!("2026-11-{day:02}T08:00:00.000000Z");
+    for day in 1..=15 {
+        shop.freeze_clock(&morning(day));
+        shop.sell(&[(tea, 1, "100.00")], "100.00", "card", None);
+        assert_eq!(shop.backup_warning(), None, "day {day}");
+    }
+
+    shop.restart();
+    shop.login(OWNER, OWNER_PASSWORD);
+    let copies = shop.call("daily_copies_list", json!({})).unwrap();
+    let dates: Vec<&str> = copies
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|copy| copy["created_at"].as_str().unwrap())
+        .collect();
+    assert_eq!(dates, (2..=15).rev().map(morning).collect::<Vec<_>>());
+    let epoch = daily_folder(&shop);
+    wait_for(|| fs::read_dir(&epoch).unwrap().count() == 14);
+    // docs/level-understanding.md — "Back up the shop data": both folders keep the most recent 14 copies.
+    let secondary = external
+        .path()
+        .join("Safqa-backups")
+        .join(epoch.strip_prefix(shop.paths.backups.join("daily")).unwrap());
+    // Fourteen files in the second folder is also true on day 14, before day 15 is copied, so wait
+    // until its names are exactly the main folder's.
+    let expected = entry_names(&epoch);
+    wait_for(|| secondary.is_dir() && entry_names(&secondary) == expected);
+
+    let candidate = restore_daily_copy(&mut shop, &copies[13]);
+    assert_eq!(candidate["backup_created_at"], morning(2));
+    assert_eq!(candidate["counts"]["sales"], 1);
+    let history = shop.call("sales_list", json!({})).unwrap();
+    assert_eq!(history.as_array().unwrap().len(), 1);
+    assert_eq!(history[0]["order_number"], 1);
+    assert_eq!(history[0]["total"], "100.00");
+    assert_eq!(history[0]["occurred_at"], morning(1));
+}
+
+#[test]
+fn catalogue_write_makes_a_daily_copy_and_following_sales_do_not_read_it() {
+    let mut shop = Shop::new();
+    shop.freeze_clock("2026-11-22T06:00:00.000000Z");
+    // docs/level-understanding.md — "Back up the shop data": the first write of the day makes the copy.
+    assert_eq!(shop.call("daily_copies_list", json!({})).unwrap(), json!([]));
+    let tea = shop.product("Tea", &[("Cup", "1.50")])[0];
+    let copies = shop.call("daily_copies_list", json!({})).unwrap();
+    assert_eq!(copies.as_array().unwrap().len(), 1);
+    let file = daily_folder(&shop).join(copies[0]["name"].as_str().unwrap());
+    shop.sell(&[(tea, 1, "1.50")], "1.50", "card", None);
+
+    let mut locked = None;
+    wait_for(|| {
+        locked = OpenOptions::new()
+            .write(true)
+            .share_mode(2)
+            .open(&file)
+            .ok();
+        locked.is_some()
+    });
+    assert!(fs::File::open(&file).is_err());
+    let sale = shop.sell(&[(tea, 1, "1.50")], "1.50", "card", None);
+    assert_eq!(sale["sale"]["order_number"], 2);
+    drop(locked);
+    assert_eq!(shop.call("daily_copies_list", json!({})).unwrap(), copies);
+}
+
+#[test]
+fn the_first_staff_settings_and_customer_write_of_each_day_makes_the_daily_copy() {
+    let mut shop = Shop::new();
+    let days = [
+        "2026-11-22T06:00:00.000000Z",
+        "2026-11-23T06:00:00.000000Z",
+        "2026-11-24T06:00:00.000000Z",
+        "2026-11-25T06:00:00.000000Z",
+        "2026-11-26T06:00:00.000000Z",
+    ];
+    let writes: [(&str, Value); 5] = [
+        (
+            "user_create",
+            json!({"username": "sara", "password": "password1", "role": "user"}),
+        ),
+        ("user_update", json!({"id": 2, "is_active": false})),
+        ("settings_save", json!({"values": {"language": "en"}})),
+        ("customer_create", json!({"name": "Ali", "phone": "079222"})),
+        (
+            "auth_reset_password",
+            json!({"user_id": 2, "new_password": "password3"}),
+        ),
+    ];
+    for (day, (command, input)) in days.iter().zip(writes) {
+        shop.freeze_clock(day);
+        let before = copy_count(&mut shop);
+        shop.call(command, input).unwrap();
+        assert_eq!(copy_count(&mut shop), before + 1, "{command} on {day}");
+    }
+}
+
+#[test]
+fn closing_a_shift_makes_a_copy_in_both_folders_that_restores_the_closed_drawer() {
+    let mut shop = Shop::new();
+    shop.freeze_clock("2026-11-22T06:00:00.000000Z");
+    let tea = shop.product("Tea", &[("Cup", "1.50")])[0];
+    let external = tempfile::tempdir().unwrap();
+    shop.select_second_backup_folder(external.path()).unwrap();
+    let drawer = shop.open_drawer("10.00");
+    shop.sell(&[(tea, 1, "1.50")], "1.50", "cash", None);
+    let relative = daily_folder(&shop)
+        .strip_prefix(shop.paths.backups.join("daily"))
+        .unwrap()
+        .to_owned();
+    let secondary = external.path().join("Safqa-backups").join(relative);
+
+    shop.freeze_clock("2026-11-22T09:00:00.000000Z");
+    shop.call(
+        "register_close",
+        json!({"id": drawer, "counted_total": "11.50"}),
+    )
+    .unwrap();
+    let copies = shop.call("daily_copies_list", json!({})).unwrap();
+    assert_eq!(copies[0]["created_at"], "2026-11-22T09:00:00.000000Z");
+    let newest = copies[0]["name"].as_str().unwrap().to_owned();
+    wait_for(|| secondary.join(&newest).is_file());
+    assert_eq!(
+        fs::read(daily_folder(&shop).join(&newest)).unwrap(),
+        fs::read(secondary.join(&newest)).unwrap()
+    );
+
+    let candidate = shop
+        .call("restore_prepare", json!({"daily_copy": newest}))
+        .unwrap();
+    assert_eq!(candidate["counts"]["sales"], 1);
+    shop.call(
+        "restore_apply",
+        json!({"candidate_id": candidate["candidate_id"]}),
+    )
+    .unwrap();
+    shop.login(OWNER, OWNER_PASSWORD);
+    let drawers = shop.call("register_sessions", json!({})).unwrap();
+    assert_eq!(drawers[0]["status"], "closed");
+}
+
+#[test]
+fn the_second_folder_gets_a_verified_copy_and_an_unplug_does_not_block_sales() {
+    let mut shop = Shop::new();
+    shop.freeze_clock("2026-11-22T06:00:00.000000Z");
+    let tea = shop.product("Tea", &[("Cup", "1.50")])[0];
+    let external = tempfile::tempdir().unwrap();
+    let second = external.path().join("second");
+    fs::create_dir(&second).unwrap();
+    assert_eq!(
+        shop.select_second_backup_folder(&second).unwrap(),
+        json!(second)
+    );
+    shop.restart();
+    shop.login(OWNER, OWNER_PASSWORD);
+    assert_eq!(
+        shop.call("backup_location_get", json!({})).unwrap(),
+        json!(second)
+    );
+
+    shop.freeze_clock("2026-11-23T06:00:00.000000Z");
+    shop.sell(&[(tea, 1, "1.50")], "1.50", "card", None);
+    let copies = shop.call("daily_copies_list", json!({})).unwrap();
+    let primary = daily_folder(&shop).join(copies[0]["name"].as_str().unwrap());
+    let relative = primary
+        .strip_prefix(shop.paths.backups.join("daily"))
+        .unwrap();
+    let secondary = second.join("Safqa-backups").join(relative);
+    wait_for(|| secondary.is_file());
+    assert_eq!(fs::read(&primary).unwrap(), fs::read(&secondary).unwrap());
+    let moved = external.path().join("disconnected");
+    wait_for(|| fs::rename(&second, &moved).is_ok());
+
+    shop.freeze_clock("2026-11-24T06:00:00.000000Z");
+    let sale = shop.sell(&[(tea, 1, "1.50")], "1.50", "card", None);
+    assert_eq!(sale["sale"]["order_number"], 2);
+    wait_for(|| {
+        shop.call("failure_log_list", json!({}))
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["kind"] == "secondary_backup_failed")
+    });
+    assert_eq!(
+        shop.call("backup_location_set", json!({"clear": true}))
+            .unwrap(),
+        Value::Null
+    );
+    assert_eq!(
+        shop.call("backup_location_get", json!({})).unwrap(),
+        Value::Null
+    );
+}
+
+#[test]
+fn half_written_copies_are_cleared_and_never_reported_as_strangers() {
+    let mut shop = Shop::new();
+    shop.freeze_clock("2026-11-22T06:00:00.000000Z");
+    let tea = shop.product("Tea", &[("Cup", "1.50")])[0];
+    let external = tempfile::tempdir().unwrap();
+    shop.select_second_backup_folder(external.path()).unwrap();
+
+    let primary = daily_folder(&shop);
+    let relative = primary
+        .strip_prefix(shop.paths.backups.join("daily"))
+        .unwrap()
+        .to_owned();
+    let secondary = external.path().join("Safqa-backups").join(&relative);
+    fs::create_dir_all(&secondary).unwrap();
+    let primary_leftover = primary.join(format!(
+        ".safqa-manual-{}.sqlite3.pending",
+        uuid::Uuid::new_v4()
+    ));
+    let secondary_leftover =
+        secondary.join(format!(".safqa-copy-{}.pending", uuid::Uuid::new_v4()));
+    fs::write(&primary_leftover, b"cut off").unwrap();
+    fs::write(&secondary_leftover, b"cut off").unwrap();
+
+    shop.freeze_clock("2026-11-23T06:00:00.000000Z");
+    shop.sell(&[(tea, 1, "1.50")], "1.50", "card", None);
+    assert!(!primary_leftover.exists());
+    // Count only finished copies: a copy still being written sits in the folder as a `.pending` file.
+    let finished_copies = |folder: &Path| {
+        entry_names(folder)
+            .iter()
+            .filter(|name| name.starts_with("auto-"))
+            .count()
+    };
+    wait_for(|| !secondary_leftover.exists() && finished_copies(&secondary) == 1);
+
+    shop.freeze_clock("2026-11-24T06:00:00.000000Z");
+    shop.sell(&[(tea, 1, "1.50")], "1.50", "card", None);
+    wait_for(|| finished_copies(&secondary) == 2);
+    assert!(entry_names(&primary).iter().all(|name| name.starts_with("auto-")));
+    assert_eq!(shop.call("failure_log_list", json!({})).unwrap(), json!([]));
+}
+
+// ---------------------------------------------------------------- restore preview, staff confirmation, order numbers
+
+fn backup_of_the_preview_shop() -> (TempDir, PathBuf, Value) {
+    let mut shop = Shop::new();
+    shop.add_cashier("cashier");
+    shop.call(
+        "settings_save",
+        json!({"values": {"shop_name": PREVIEW_SHOP_NAME}}),
+    )
+    .expect("settings_save");
+    let tea = shop.product("Tea", &[("Standard", "100.00")])[0];
+    let water = shop.product("Water", &[("Standard", "50.00")])[0];
+    shop.open_drawer("500.00");
+
+    shop.sell(&[(tea, 1, "100.00")], "100.00", "cash", None);
+    shop.sell(&[(water, 1, "50.00")], "50.00", "card", None);
+    shop.sell(&[(tea, 1, "100.00")], "0.00", "cash", Some("محمد"));
+
+    let later = shop.sell(&[(water, 1, "50.00")], "0.00", "cash", Some("Sara"));
+    shop.cancel(&json!(later["sale"]["id"]))
+        .expect("sale_cancel");
+    let ali = shop.debt("Ali", "50.00");
+    shop.receive(
+        ali["debt"]["id"].as_i64().expect("debt id"),
+        "50.00",
+        "cash",
+    );
+
+    let folder = tempfile::tempdir().expect("temp folder for the backup");
+    let file = folder.path().join("test-backup.sqlite3");
+    let made = shop.backup_to(&file).expect("backup_create");
+    let created_at = made["created_at"].clone();
+    assert!(created_at.is_string(), "the backup has a date");
+    (folder, file, created_at)
+}
+
+fn assert_preview(candidate: &Value, created_at: &Value) {
+    assert_eq!(candidate["kind"], "backup_restore");
+    assert_eq!(&candidate["backup_created_at"], created_at);
+    assert_eq!(candidate["shop_name"], PREVIEW_SHOP_NAME);
+    assert_eq!(
+        candidate["counts"],
+        json!({"products": 2, "sales": 3, "open_debts": 1, "users": 2})
+    );
+}
+
+#[test]
+fn restore_preview_shows_the_same_date_name_and_counts_from_settings_first_open_and_recovery() {
+    let (_folder, file, created_at) = backup_of_the_preview_shop();
+
+    // 1. Settings (owner signed in)
+    let mut settings_shop = Shop::new();
+    settings_shop.product("Soap", &[("Standard", "10.00")]);
+    let settings_candidate = settings_shop
+        .restore_prepare_from(&file)
+        .expect("restore_prepare from settings");
+    assert_preview(&settings_candidate, &created_at);
+    assert_eq!(settings_candidate["requires_owner_login"], false);
+
+    // 2. First open (no shop yet)
+    let mut first_open_shop = Shop::empty();
+    assert_eq!(state(&mut first_open_shop), "first_run");
+    let first_open_candidate = first_open_shop
+        .restore_prepare_from(&file)
+        .expect("restore_prepare from first open");
+    assert_preview(&first_open_candidate, &created_at);
+    assert_eq!(first_open_candidate["requires_owner_login"], true);
+    // ESSENTIALS-PLAN.md Phase 4: with no staff in the shop yet there is nothing to compare.
+    assert_eq!(first_open_candidate["staff_changes"], Value::Null);
+
+    // 3. Recovery (damaged shop) — wrong owner password refused, right password restores.
+    let mut recovery_shop = Shop::new();
+    let tea = recovery_shop.product("Tea", &[("Standard", "100.00")])[0];
+    recovery_shop.sell(&[(tea, 1, "100.00")], "100.00", "card", None);
+    recovery_shop.stop();
+    truncate_database(&recovery_shop);
+    recovery_shop.start();
+    let status = recovery_shop.call("app_status", json!({})).unwrap();
+    assert_eq!(status["state"], "recovery");
+
+    let candidate = recovery_shop
+        .restore_prepare_from(&file)
+        .expect("restore_prepare from recovery");
+    assert_preview(&candidate, &created_at);
+    assert_eq!(candidate["requires_owner_login"], true);
+    assert_eq!(candidate["staff_changes"], Value::Null);
+
+    let candidate_id = &candidate["candidate_id"];
+    assert_eq!(
+        recovery_shop
+            .call_err(
+                "restore_apply",
+                json!({
+                    "candidate_id": candidate_id, "username": OWNER, "password": "wrongpass",
+                })
+            )
+            .0,
+        "invalid_credentials"
+    );
+    assert_eq!(
+        recovery_shop.call("app_status", json!({})).unwrap(),
+        status
+    );
+    let ready = recovery_shop
+        .call(
+            "restore_apply",
+            json!({
+                "candidate_id": candidate_id, "username": OWNER, "password": OWNER_PASSWORD,
+            }),
+        )
+        .unwrap();
+    assert_eq!(ready["state"], "ready");
+    recovery_shop.restart();
+    assert_eq!(recovery_shop.call("app_status", json!({})).unwrap(), ready);
+    recovery_shop.login(OWNER, OWNER_PASSWORD);
+    let report = recovery_shop
+        .call("sales_report", json!({"preset": "allTime"}))
+        .unwrap();
+    assert_eq!(report["summary"]["order_count"], 4);
+    assert_eq!(report["summary"]["total_sales"], "300.00");
+    assert_eq!(report["net_sales"], "250.00");
+    assert_eq!(report["cancelled"], json!({"count": 1, "total": "50.00"}));
+    let accounts = recovery_shop
+        .call("customers_list", json!({"search": "محمد"}))
+        .unwrap();
+    let id = accounts[0]["id"].as_i64().expect("restored customer ID");
+    assert_eq!(
+        recovery_shop.call("debts_outstanding", json!({})).unwrap(),
+        json!([
+            {"customer_id": id, "customer_name": "محمد", "customer_phone": null, "total_outstanding": "100.00", "count": 1}
+        ])
+    );
+}
+
+#[test]
+fn restore_preview_does_not_count_a_cancelled_sales_debt_as_open() {
+    let mut shop = Shop::new();
+    let tea = shop.product("Tea", &[("Standard", "7.00")])[0];
+    shop.debt("Ali", "3.00");
+    let sold = shop.sell(&[(tea, 1, "7.00")], "7.00", "card", None);
+    shop.cancel(&json!(sold["sale"]["id"]))
+        .expect("sale_cancel");
+    Connection::open(&shop.paths.database)
+        .expect("open the test shop")
+        .execute(
+            "INSERT INTO debts (customer_name, sale_id, original_amount_cents,
+                remaining_balance_cents, status, notes, created_by, created_at, updated_at)
+             SELECT 'Sara', id, 700, 700, 'open', '', created_by, occurred_at, occurred_at
+             FROM sales WHERE id=?1",
+            params![sold["sale"]["id"].as_i64().expect("sale id")],
+        )
+        .expect("leftover debt");
+
+    let folder = tempfile::tempdir().expect("backup folder");
+    let backup = folder.path().join("backup.sqlite3");
+    shop.backup_to(&backup).expect("backup");
+
+    let candidate = shop.restore_prepare_from(&backup).expect("restore_prepare");
+    assert_eq!(candidate["counts"]["open_debts"], 1);
+}
+
+#[test]
+fn restoring_staff_access_lists_every_change_and_requires_confirmation_only_when_staff_changed() {
+    let mut shop = Shop::new();
+    shop.add_cashier("sara");
+    let folder = tempfile::tempdir().unwrap();
+
+    // Backup with sara active.
+    let active_backup = folder.path().join("staff-active.sqlite3");
+    shop.backup_to(&active_backup).unwrap();
+
+    // Backup with sara deactivated.
+    shop.call("user_update", json!({"id": 2, "is_active": false}))
+        .unwrap();
+    let deactivated_backup = folder.path().join("staff-off.sqlite3");
+    shop.backup_to(&deactivated_backup).unwrap();
+
+    // Reactivate sara and preview the deactivated backup: lists "deactivated".
+    shop.call("user_update", json!({"id": 2, "is_active": true}))
+        .unwrap();
+    let preview = shop.restore_prepare_from(&deactivated_backup).unwrap();
+    assert_eq!(
+        preview["staff_changes"],
+        json!([{"username": "sara", "changes": ["deactivated"]}])
+    );
+    shop.call(
+        "candidate_discard",
+        json!({"candidate_id": preview["candidate_id"]}),
+    )
+    .unwrap();
+
+    // Identical staff needs no confirmation.
+    let same = folder.path().join("same.sqlite3");
+    shop.backup_to(&same).unwrap();
+    let preview = shop.restore_prepare_from(&same).unwrap();
+    assert_eq!(preview["staff_changes"], json!([]));
+    shop.call(
+        "restore_apply",
+        json!({"candidate_id": preview["candidate_id"]}),
+    )
+    .unwrap();
+    shop.login(OWNER, OWNER_PASSWORD);
+
+    // Changing sara's role/status/password and adding eli requires confirmation to restore active_backup.
+    shop.call(
+        "user_update",
+        json!({"id": 2, "is_active": false, "role": "admin"}),
+    )
+    .unwrap();
+    shop.call(
+        "auth_reset_password",
+        json!({"user_id": 2, "new_password": "password3"}),
+    )
+    .unwrap();
+    shop.add_cashier("eli");
+    let preview = shop.restore_prepare_from(&active_backup).unwrap();
+    assert_eq!(
+        preview["staff_changes"],
+        json!([
+            {"username": "eli", "changes": ["removed"]},
+            {"username": "sara", "changes": ["reactivated", "role_changed", "password_changed"]},
+        ])
+    );
+    assert_eq!(
+        shop.call(
+            "restore_apply",
+            json!({"candidate_id": preview["candidate_id"]})
+        ),
+        Err("validation".into())
+    );
+    shop.call(
+        "restore_apply",
+        json!({
+            "candidate_id": preview["candidate_id"], "confirm_staff_changes": true
+        }),
+    )
+    .unwrap();
+
+    // Sara is a cashier again with her old password, and eli is gone.
+    shop.set_session(None);
+    shop.login("sara", "password2");
+    assert_eq!(
+        shop.call("auth_me", json!({})).unwrap()["user"]["role"],
+        "user"
+    );
+    shop.logout();
+    assert_eq!(
+        shop.call_err(
+            "auth_login",
+            json!({"username": "eli", "password": "password2"})
+        )
+        .0,
+        "invalid_credentials"
+    );
+}
+
+#[test]
+fn order_numbers_survive_an_older_restore_and_follow_its_backup_to_a_fresh_pc() {
+    let mut shop = Shop::new();
+    let tea = shop.product("Tea", &[("Cup", "1.50")])[0];
+    let folder = tempfile::tempdir().unwrap();
+    let old = folder.path().join("old.sqlite3");
+    shop.backup_to(&old).unwrap();
+    for order in 1..=2 {
+        assert_eq!(
+            shop.sell(&[(tea, 1, "1.50")], "1.50", "card", None)["sale"]["order_number"],
+            order
+        );
+    }
+    let candidate = shop.restore_prepare_from(&old).unwrap();
+    shop.call(
+        "restore_apply",
+        json!({"candidate_id": candidate["candidate_id"]}),
+    )
+    .unwrap();
+    shop.restart();
+    shop.login(OWNER, OWNER_PASSWORD);
+    let carried = folder.path().join("carried.sqlite3");
+    shop.backup_to(&carried).unwrap();
+
+    let mut fresh = Shop::empty();
+    let preview = fresh.restore_prepare_from(&carried).unwrap();
+    fresh
+        .call(
+            "restore_apply",
+            json!({
+                "candidate_id": preview["candidate_id"], "username": OWNER, "password": OWNER_PASSWORD
+            }),
+        )
+        .unwrap();
+    fresh.login(OWNER, OWNER_PASSWORD);
+    for target in [&mut shop, &mut fresh] {
+        assert_eq!(
+            target.sell(&[(tea, 1, "1.50")], "1.50", "card", None)["sale"]["order_number"],
+            3
+        );
+    }
+}
+
+#[test]
+fn a_shop_from_before_the_order_mark_gets_it_when_the_app_starts() {
+    let mut shop = Shop::new();
+    let tea = shop.product("Tea", &[("Cup", "1.50")])[0];
+    shop.sell(&[(tea, 1, "1.50")], "1.50", "card", None);
+    shop.sell(&[(tea, 1, "1.50")], "1.50", "card", None);
+    let mark = shop.root().join("order-high-water");
+    fs::remove_file(&mark).unwrap();
+
+    shop.restart();
+    assert_eq!(fs::read_to_string(&mark).unwrap(), "2");
+    fs::write(&mark, "1").unwrap();
+    shop.restart();
+    assert_eq!(fs::read_to_string(&mark).unwrap(), "2");
+    fs::write(&mark, "40").unwrap();
+    shop.restart();
+    assert_eq!(fs::read_to_string(&mark).unwrap(), "40");
+    shop.login(OWNER, OWNER_PASSWORD);
+    assert_eq!(
+        shop.sell(&[(tea, 1, "1.50")], "1.50", "card", None)["sale"]["order_number"],
+        41
+    );
+}
+
+// ---------------------------------------------------------------- restore preparation, interruptions, upgrade backups
+
+#[test]
+fn a_failed_pre_restore_backup_leaves_the_shop_ready_with_its_data() {
+    let (mut shop, candidate, _folder) = shop_ready_to_restore();
+    let before = shop.call("app_status", json!({})).expect("app_status");
+    fs::create_dir_all(&shop.paths.backups).expect("backups");
+    fs::write(shop.paths.backups.join("pre-restore"), b"not a folder").expect("block");
+
+    assert!(
+        shop.call(
+            "restore_apply",
+            json!({"candidate_id": candidate["candidate_id"]})
+        )
+        .is_err()
+    );
+
+    assert_eq!(shop.call("app_status", json!({})).unwrap(), before);
+    shop.set_session(None);
+    shop.login(OWNER, OWNER_PASSWORD);
+    let products = shop.call("products_list", json!({})).expect("products");
+    assert_eq!(products.as_array().unwrap().len(), 1);
+    assert_eq!(products[0]["name"], "Tea");
+}
+
+#[test]
+fn an_unfinished_storage_operation_still_sends_the_shop_to_recovery() {
+    let (mut shop, candidate, _folder) = shop_ready_to_restore();
+    let operation = fs::read_dir(&shop.paths.recovery)
+        .expect("recovery folder")
+        .next()
+        .expect("the setup record")
+        .expect("entry")
+        .path();
+    fs::remove_file(operation.join("complete.json")).expect("remove completion");
+
+    assert!(
+        shop.call(
+            "restore_apply",
+            json!({"candidate_id": candidate["candidate_id"]})
+        )
+        .is_err()
+    );
+
+    assert_eq!(state(&mut shop), "recovery");
+}
+
+#[test]
+fn restore_interrupted_before_publication_reports_interruption() {
+    let mut shop = Shop::new();
+    let tea = shop.product("Tea", &[("Standard", "100.00")])[0];
+    shop.sell(&[(tea, 1, "100.00")], "100.00", "card", None);
+    let backup_folder = tempfile::tempdir().expect("temp folder for the backup");
+    let backup = backup_folder.path().join("test-backup.sqlite3");
+    shop.backup_to(&backup).expect("backup_create");
+    shop.stop();
+    let damaged = truncate_database(&shop);
+
+    let image = restore::build_staging(&shop.paths, &backup).expect("stage the restore image");
+    let prepared = maintenance::prepare_corrupt_restore(
+        &shop.paths,
+        PreparedImage {
+            path: image.path(),
+            identity: image.identity(),
+            sha256: image.sha256(),
+        },
+    )
+    .expect("prepare the restore");
+    drop(prepared);
+
+    shop.start();
+
+    let status = shop.call("app_status", json!({})).expect("app_status");
+    assert_eq!(status["state"], "recovery");
+    assert_eq!(status["reason"], "replacement_interrupted");
+    assert_eq!(
+        fs::read(&shop.paths.database).expect("database kept"),
+        damaged
+    );
+}
+
+#[test]
+fn manifestless_corrupt_preparation_preserves_evidence_and_allows_restore() {
+    let mut shop = Shop::new();
+    let tea = shop.product("Tea", &[("Standard", "100.00")])[0];
+    shop.sell(&[(tea, 1, "100.00")], "100.00", "card", None);
+    let folder = tempfile::tempdir().unwrap();
+    let backup = folder.path().join("test-backup.sqlite3");
+    shop.backup_to(&backup).unwrap();
+    shop.stop();
+    let damaged = truncate_database(&shop);
+
+    let id = uuid::Uuid::new_v4();
+    let incomplete = shop.paths.recovery.join(id.to_string());
+    fs::create_dir_all(incomplete.join("evidence")).unwrap();
+    fs::create_dir(incomplete.join("originals")).unwrap();
+    fs::write(incomplete.join("evidence").join("safqa.db"), &damaged).unwrap();
+
+    shop.start();
+
+    let status = shop.call("app_status", json!({})).expect("app_status");
+    assert_eq!(status["state"], "recovery");
+    assert_eq!(status["reason"], "corrupt_database");
+    let candidate = shop.restore_prepare_from(&backup).unwrap();
+    let restored = shop
+        .call(
+            "restore_apply",
+            json!({
+                "candidate_id": candidate["candidate_id"],
+                "username": OWNER, "password": OWNER_PASSWORD,
+            }),
+        )
+        .unwrap();
+    assert_eq!(restored["state"], "ready");
+    assert!(!incomplete.exists());
+    let kept = shop
+        .paths
+        .staging
+        .join(format!("abandoned-preparation-{id}"));
+    assert_eq!(
+        fs::read(kept.join("evidence").join("safqa.db")).unwrap(),
+        damaged
+    );
+}
+
+#[test]
+fn a_failed_pre_upgrade_backup_opens_recovery_without_changing_the_database() {
+    let mut shop = stopped_v1_shop();
+    if shop.paths.backups.exists() {
+        fs::remove_dir_all(&shop.paths.backups).expect("remove backups");
+    }
+    fs::write(&shop.paths.backups, b"not a folder").expect("block the backups path");
+    let before = fs::read(&shop.paths.database).expect("database");
+
+    shop.start();
+
+    let status = shop.call("app_status", json!({})).expect("app_status");
+    assert_eq!(status["state"], "recovery");
+    assert_eq!(status["reason"], "storage_error");
+    assert_eq!(status["schema_version"], 1);
+    assert_eq!(fs::read(&shop.paths.database).expect("database"), before);
+    assert_eq!(
+        fs::read(&shop.paths.backups).expect("blocking file"),
+        b"not a folder"
+    );
+}
+
+#[test]
+fn a_database_upgrade_keeps_its_verified_pre_upgrade_copy_and_hash() {
+    let mut shop = stopped_v1_shop();
+
+    shop.start();
+
+    let status = shop.call("app_status", json!({})).expect("app_status");
+    assert_eq!(status["state"], "ready");
+    assert_eq!(status["schema_version"], SCHEMA_VERSION);
+    let mut files: Vec<_> = fs::read_dir(shop.paths.backups.join("pre-upgrade"))
+        .expect("pre-upgrade folder")
+        .map(|entry| entry.expect("entry").path())
+        .collect();
+    files.sort();
+    let [hash, copy] = files.as_slice() else {
+        panic!("expected the copy and its hash, got {files:?}");
+    };
+    assert_eq!(copy.extension().unwrap(), "sqlite3");
+    assert_eq!(*hash, copy.with_extension("sha256"));
+    assert_eq!(
+        fs::read_to_string(hash).expect("hash"),
+        db::file_sha256(copy).expect("copy hash")
+    );
+    assert_eq!(db::inspect(copy).expect("valid copy").schema_version, 1);
+}
+
+// docs/level-understanding.md — "The very first time the app opens -> Restore a backup"
+#[test]
+fn restore_on_first_open_brings_back_data_settings_idle_time_recovery_code_and_order_sequence() {
+    let mut source = Shop::new();
+    source.freeze_clock("2026-06-15T10:00:00.000000Z");
+    source
+        .call(
+            "settings_save",
+            json!({"values": {
+                "shop_name": "Restored Cafe",
+                "currency": "EUR",
+                "idle_lock_minutes": "7",
+                "day_ends_at": "02:00",
+            }}),
+        )
+        .expect("configure source");
+    let tea = source.product("Tea", &[("Cup", "3.00")])[0];
+    source.sell(&[(tea, 1, "3.00")], "3.00", "card", None);
+    source.sell(&[(tea, 2, "3.00")], "6.00", "card", None);
+    let source_code = source.recovery_code().to_owned();
+
+    let backup_dir = tempfile::tempdir().expect("backup dir");
+    let backup_file = backup_dir.path().join("shop.sqlite3");
+    source.backup_to(&backup_file).expect("backup source");
+
+    // Fresh PC on first_run restores the backup file.
+    let mut fresh = Shop::empty();
+    assert_eq!(
+        fresh.call("app_status", json!({})).expect("status")["state"],
+        "first_run"
+    );
+    let preview = fresh
+        .restore_prepare_from(&backup_file)
+        .expect("prepare restore");
+    assert_eq!(preview["shop_name"], "Restored Cafe");
+    assert_eq!(preview["requires_owner_login"], true);
+    assert_eq!(preview["counts"]["sales"], 2);
+    assert_eq!(preview["counts"]["products"], 1);
+    let candidate_id = preview["candidate_id"].clone();
+
+    // Wrong owner password refuses and leaves fresh PC on first_run.
+    assert_eq!(
+        fresh
+            .call_err(
+                "restore_apply",
+                json!({"candidate_id": candidate_id, "username": OWNER, "password": "wrong_password"})
+            )
+            .0,
+        "invalid_credentials"
+    );
+    assert_eq!(
+        fresh.call("app_status", json!({})).expect("still first_run")["state"],
+        "first_run"
+    );
+
+    // Correct owner credentials publish the restored shop.
+    let ready = fresh
+        .call(
+            "restore_apply",
+            json!({"candidate_id": candidate_id, "username": OWNER, "password": OWNER_PASSWORD}),
+        )
+        .expect("apply restore");
+    assert_eq!(ready["state"], "ready");
+
+    fresh.login(OWNER, OWNER_PASSWORD);
+    let settings = fresh.call("settings_get", json!({})).expect("settings");
+    assert_eq!(setting_value(&settings, "shop_name").as_deref(), Some("Restored Cafe"));
+    assert_eq!(setting_value(&settings, "currency").as_deref(), Some("EUR"));
+    assert_eq!(setting_value(&settings, "idle_lock_minutes").as_deref(), Some("7"));
+    assert_eq!(setting_value(&settings, "day_ends_at").as_deref(), Some("02:00"));
+
+    // Next sale continues after order 2 (gets order 3).
+    let restored_tea = fresh.call("variants_list", json!({"is_active": true})).unwrap()[0]["id"]
+        .as_i64()
+        .unwrap();
+    let sale3 = fresh.sell(&[(restored_tea, 1, "3.00")], "3.00", "card", None);
+    assert_eq!(sale3["sale"]["order_number"], 3);
+
+    // The backup's recovery code works on the restored shop.
+    fresh.logout();
+    let recovered = fresh
+        .call(
+            "auth_recover",
+            json!({"recovery_code": source_code, "new_password": "fresh_owner_pw1"}),
+        )
+        .expect("source recovery code works on restored shop");
+    assert_eq!(recovered["username"], OWNER);
+}

@@ -51,7 +51,7 @@ test('a cashier never sees another cashier\'s cart', () => {
   expect(createCartPersistence(ownerB, () => storage).load()).toEqual({ kind: 'missing' })
 })
 
-test('the cash typed in the Pay panel comes back with the cart', () => {
+test('the same cashier gets the cart lines and typed cash back', () => {
   const storage = memoryStorage()
   const draft: CartDraftInput = { ...twoLines, checkout: { ...twoLines.checkout, received: '5000' } }
   expect(createCartPersistence(ownerA, () => storage).save(draft)).toEqual({ kind: 'saved' })
@@ -59,13 +59,15 @@ test('the cash typed in the Pay panel comes back with the cart', () => {
   const loaded = createCartPersistence(ownerA, () => storage).load()
 
   expect(loaded.kind).toBe('loaded')
-  if (loaded.kind === 'loaded') expect(loaded.draft.checkout.received).toBe('5000')
+  if (loaded.kind === 'loaded') {
+    expect(loaded.draft.lines.map(l => l.variant)).toEqual([3, 7])
+    expect(loaded.draft.checkout.received).toBe('5000')
+  }
 })
 
 test('a cart saved before the typed cash was kept still loads, with nothing typed', () => {
   const storage = memoryStorage()
   createCartPersistence(ownerA, () => storage).save(twoLines)
-  // Write it the way the older app did: the checkout part has no `received` at all.
   const key = storage.key(0)!
   const old = JSON.parse(storage.getItem(key)!)
   delete old.checkout.received
@@ -77,18 +79,5 @@ test('a cart saved before the typed cash was kept still loads, with nothing type
   if (loaded.kind === 'loaded') {
     expect(loaded.draft.lines).toHaveLength(2)
     expect(loaded.draft.checkout.received).toBe('')
-  }
-})
-
-test('the same cashier gets the cart back', () => {
-  const storage = memoryStorage()
-  createCartPersistence(ownerA, () => storage).save(twoLines)
-
-  const loaded = createCartPersistence(ownerA, () => storage).load()
-
-  expect(loaded.kind).toBe('loaded')
-  if (loaded.kind === 'loaded') {
-    expect(loaded.draft.lines).toHaveLength(2)
-    expect(loaded.draft.lines.map(l => l.variant)).toEqual([3, 7])
   }
 })

@@ -1,0 +1,1423 @@
+//! Receipts, close-outs, statements, printed reports, and thermal printing.
+
+mod common;
+
+use chrono::{DateTime, Duration, Utc};
+use common::{OWNER, OWNER_PASSWORD, Shop, sale_input};
+use rusqlite::Connection;
+use safqa::printer::FakeFailure;
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+fn setting_value(settings: &Value, key: &str) -> Option<String> {
+    settings
+        .as_array()
+        .expect("settings array")
+        .iter()
+        .find(|s| s["key"].as_str() == Some(key))
+        .and_then(|s| s["value"].as_str())
+        .map(str::to_owned)
+}
+
+fn doc_text(doc: &Value) -> String {
+    doc["lines"]
+        .as_array()
+        .expect("doc lines")
+        .iter()
+        .map(|line| match line["type"].as_str() {
+            Some("text") => line["text"].as_str().unwrap_or("").to_owned(),
+            Some("row") => format!(
+                "{} {}",
+                line["label"].as_str().unwrap_or(""),
+                line["value"].as_str().unwrap_or("")
+            ),
+            _ => String::new(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+const OFFSET: i64 = 180;
+
+fn local(utc: &Value) -> String {
+    let utc = DateTime::parse_from_rfc3339(utc.as_str().expect("a stored time as text"))
+        .expect("an RFC 3339 time");
+    (utc + Duration::minutes(OFFSET))
+        .format("%d/%m/%Y %H:%M")
+        .to_string()
+}
+
+fn english_shop() -> Shop {
+    let mut shop = Shop::new();
+    shop.call(
+        "settings_save",
+        json!({"values": {
+            "shop_name": "Test Shop",
+            "language": "en",
+            "receipt_header": "Welcome",
+            "receipt_footer": "Thank you",
+        }}),
+    )
+    .expect("settings_save");
+    shop
+}
+
+fn save(shop: &mut Shop, values: Value) {
+    shop.call("settings_save", json!({ "values": values }))
+        .expect("settings_save");
+}
+
+fn doc(shop: &mut Shop, input: Value) -> Value {
+    shop.call("document_get", input).expect("document_get")
+}
+
+fn receipt_doc(shop: &mut Shop, sale: &Value) -> Value {
+    doc(shop, json!({"kind": "receipt", "id": sale["id"]}))
+}
+
+fn rows(doc: &Value) -> Vec<(String, String, bool)> {
+    doc["lines"]
+        .as_array()
+        .expect("a document has lines")
+        .iter()
+        .filter(|line| line["type"] == "row")
+        .map(|line| {
+            (
+                line["label"].as_str().expect("row label").to_owned(),
+                line["value"].as_str().expect("row value").to_owned(),
+                line["bold"].as_bool().expect("row bold"),
+            )
+        })
+        .collect()
+}
+
+fn row_tuple(label: &str, value: &str, bold: bool) -> (String, String, bool) {
+    (label.to_owned(), value.to_owned(), bold)
+}
+
+fn text_line(value: &str) -> Value {
+    json!({"type": "text", "text": value, "align": "center", "size": "normal", "bold": false})
+}
+
+fn item_line(value: &str) -> Value {
+    json!({"type": "text", "text": value, "align": "start", "size": "normal", "bold": false})
+}
+
+fn title_line(value: &str) -> Value {
+    json!({"type": "text", "text": value, "align": "center", "size": "normal", "bold": true})
+}
+
+fn shop_name_line(value: &str) -> Value {
+    json!({"type": "text", "text": value, "align": "center", "size": "large", "bold": true})
+}
+
+fn row_line(label: &str, value: &str) -> Value {
+    json!({"type": "row", "label": label, "value": value, "bold": false})
+}
+
+fn bold_row_line(label: &str, value: &str) -> Value {
+    json!({"type": "row", "label": label, "value": value, "bold": true})
+}
+
+fn rule_line() -> Value {
+    json!({"type": "rule"})
+}
+
+fn lines(doc: &Value) -> Vec<Value> {
+    doc["lines"].as_array().expect("lines").clone()
+}
+
+fn find_row<'a>(doc: &'a Value, label: &str) -> Option<&'a str> {
+    doc["lines"]
+        .as_array()
+        .expect("lines")
+        .iter()
+        .find(|line| line["type"] == "row" && line["label"] == label)
+        .map(|line| line["value"].as_str().expect("row value"))
+}
+
+fn shop_with_one_sale() -> (Shop, Value) {
+    let mut shop = Shop::new();
+    let soap = shop.product("Soap", &[("Bar", "4000.00")])[0];
+    shop.open_drawer("500.00");
+    let sold = shop.sell(&[(soap, 1, "4000.00")], "4000.00", "cash", None)["sale"].clone();
+    (shop, sold["id"].clone())
+}
+
+fn print_receipt(shop: &mut Shop, id: &Value) -> Result<Value, String> {
+    shop.call("print_document", json!({"kind": "receipt", "id": id}))
+}
+
+#[test]
+fn an_english_cash_receipt_lists_every_line_in_order() {
+    let mut shop = english_shop();
+    shop.add_cashier("cashier");
+    let soap = shop.product("Soap", &[("Bar", "4000.00")])[0];
+    shop.open_drawer("500.00");
+    shop.login("cashier", "password2");
+    let sold = shop.sell_cash(&[(soap, 1, "4000.00")], "4000.00", "5000.01");
+    let sale = &sold["sale"];
+
+    let receipt = receipt_doc(&mut shop, sale);
+
+    assert_eq!(
+        receipt,
+        json!({"lines": [
+            {"type": "text", "text": "Test Shop", "align": "center", "size": "large", "bold": true},
+            {"type": "text", "text": "Welcome", "align": "center", "size": "normal", "bold": false},
+            {"type": "row", "label": "Order", "value": "#1", "bold": false},
+            {"type": "row", "label": "Date", "value": local(&sale["occurred_at"]), "bold": false},
+            {"type": "row", "label": "Cashier", "value": "cashier", "bold": false},
+            {"type": "rule"},
+            {"type": "text", "text": "Soap (Bar)", "align": "start", "size": "normal", "bold": false},
+            {"type": "row", "label": "1 × 4,000.00", "value": "4,000.00", "bold": false},
+            {"type": "rule"},
+            {"type": "row", "label": "Total", "value": "4,000.00", "bold": true},
+            {"type": "row", "label": "Paid in cash", "value": "4,000.00", "bold": false},
+            {"type": "row", "label": "Cash received", "value": "5,000.01", "bold": false},
+            {"type": "row", "label": "Change", "value": "1,000.01", "bold": false},
+            {"type": "rule"},
+            {"type": "text", "text": "Thank you", "align": "center", "size": "normal", "bold": false},
+        ]})
+    );
+}
+
+#[test]
+fn the_same_receipt_in_an_arabic_shop_has_arabic_labels_and_the_same_numbers() {
+    let mut shop = Shop::new();
+    save(
+        &mut shop,
+        json!({
+            "shop_name": "Test Shop",
+            "receipt_header": "Welcome",
+            "receipt_footer": "Thank you",
+        }),
+    );
+    let soap = shop.product("Soap", &[("Bar", "4000.00")])[0];
+    shop.open_drawer("500.00");
+    let sold = shop.sell_cash(&[(soap, 1, "4000.00")], "4000.00", "5000.01");
+
+    let receipt = receipt_doc(&mut shop, &sold["sale"]);
+
+    let rows = rows(&receipt);
+    assert_eq!(rows.len(), 8);
+    assert_eq!(
+        rows[4..],
+        [
+            row_tuple("المجموع", "4,000.00", true),
+            row_tuple("مدفوع نقداً", "4,000.00", false),
+            row_tuple("المبلغ المستلم", "5,000.01", false),
+            row_tuple("الباقي", "1,000.01", false),
+        ]
+    );
+    assert_eq!(rows[3], row_tuple("1 × 4,000.00", "4,000.00", false));
+    for (label, _, _) in &rows {
+        assert!(
+            !label.chars().any(|c| c.is_ascii_alphabetic()),
+            "English left in the Arabic label {label:?}"
+        );
+    }
+}
+
+#[test]
+fn the_payment_part_names_the_method_cash_received_change_and_what_is_owed() {
+    let mut shop = english_shop();
+    let soap = shop.product("Soap", &[("Bar", "4.00")])[0];
+    shop.open_drawer("10.00");
+    let payment_rows = |shop: &mut Shop, sale: &Value| -> Vec<Value> {
+        let lines = lines(&doc(shop, json!({"kind": "receipt", "id": sale["sale"]["id"]})));
+        let total = lines
+            .iter()
+            .position(|line| line["label"] == "Total")
+            .expect("total");
+        lines[total + 1..lines.len() - 2].to_vec()
+    };
+
+    let cash = shop.sell_cash(&[(soap, 2, "4.00")], "8.00", "10.00");
+    assert_eq!(
+        payment_rows(&mut shop, &cash),
+        [
+            row_line("Paid in cash", "8.00"),
+            row_line("Cash received", "10.00"),
+            row_line("Change", "2.00"),
+        ]
+    );
+
+    let mut deposit = sale_input(
+        &Uuid::new_v4().to_string(),
+        &[(soap, 1, "4.00")],
+        "1.00",
+        "cash",
+        Some("Sara"),
+    );
+    deposit["cash_received"] = json!("5.00");
+    let deposit = shop.call("sale_create", deposit).expect("sale_create");
+    assert_eq!(
+        payment_rows(&mut shop, &deposit),
+        [
+            row_line("Paid in cash", "1.00"),
+            row_line("Cash received", "5.00"),
+            row_line("Change", "4.00"),
+            row_line("Owed by Sara", "3.00"),
+        ]
+    );
+
+    let later = shop.sell(&[(soap, 1, "4.00")], "0.00", "cash", Some("محمد"));
+    assert_eq!(
+        payment_rows(&mut shop, &later),
+        [row_line("Owed by محمد", "4.00")]
+    );
+
+    let card = shop.sell(&[(soap, 1, "4.00")], "4.00", "card", None);
+    assert_eq!(
+        payment_rows(&mut shop, &card),
+        [row_line("Paid by card", "4.00")]
+    );
+}
+
+#[test]
+fn reprints_and_return_receipts_keep_the_texts_saved_when_they_were_made() {
+    let mut shop = english_shop();
+    shop.freeze_clock("2026-11-22T10:00:00.000000Z");
+    shop.add_cashier("cashier");
+    let ali = shop
+        .call("customer_create", json!({"name": "Ali", "phone": "0791"}))
+        .expect("customer_create");
+    let soap = shop.product("Soap", &[("Bar", "3.00")])[0];
+    shop.login("cashier", "password2");
+    let mut input = sale_input(
+        &Uuid::new_v4().to_string(),
+        &[(soap, 2, "3.00")],
+        "2.00",
+        "card",
+        None,
+    );
+    input["customer_id"] = ali["id"].clone();
+    let sold = shop.call("sale_create", input).expect("sale_create");
+    let sale = sold["sale"].clone();
+    shop.login(OWNER, OWNER_PASSWORD);
+
+    save(
+        &mut shop,
+        json!({"shop_name": "Second Shop", "receipt_header": "Hello", "receipt_footer": "Bye"}),
+    );
+    shop.call(
+        "customer_update",
+        json!({"id": ali["id"], "name": "Ali Hassan", "phone": "0799", "credit_limit": null}),
+    )
+    .expect("customer_update");
+    shop.freeze_clock("2026-11-22T11:00:00.000000Z");
+    let returned = shop
+        .call(
+            "sale_return",
+            json!({
+                "client_reference": Uuid::new_v4().to_string(), "id": sale["id"],
+                "lines": [{"item_id": sale["items"][0]["id"], "quantity": 1}],
+                "reason": "Broken",
+            }),
+        )
+        .expect("sale_return");
+
+    save(
+        &mut shop,
+        json!({"shop_name": "Third Shop", "receipt_header": "Hi", "receipt_footer": "Later"}),
+    );
+    shop.call(
+        "customer_update",
+        json!({"id": ali["id"], "name": "Ali H.", "phone": "", "credit_limit": null}),
+    )
+    .expect("customer_update");
+
+    assert_eq!(
+        lines(&doc(&mut shop, json!({"kind": "receipt", "id": sale["id"]}))),
+        [
+            shop_name_line("Test Shop"),
+            text_line("Welcome"),
+            row_line("Order", "#1"),
+            row_line("Date", "22/11/2026 13:00"),
+            row_line("Cashier", "cashier"),
+            rule_line(),
+            item_line("Soap (Bar)"),
+            row_line("2 × 3.00", "6.00"),
+            rule_line(),
+            bold_row_line("Total", "6.00"),
+            row_line("Paid by card", "2.00"),
+            row_line("Owed by Ali · 0791", "4.00"),
+            rule_line(),
+            text_line("Thank you"),
+        ]
+    );
+    assert_eq!(
+        lines(&doc(
+            &mut shop,
+            json!({"kind": "return_receipt", "id": returned["return_entry"]["id"]})
+        )),
+        [
+            shop_name_line("Second Shop"),
+            text_line("Hello"),
+            title_line("Return receipt"),
+            row_line("Order", "#1"),
+            row_line("Date", "22/11/2026 14:00"),
+            row_line("Cashier", "owner"),
+            row_line("Customer", "Ali Hassan · 0799"),
+            text_line("Broken"),
+            rule_line(),
+            item_line("Soap (Bar)"),
+            row_line("1 × 3.00", "3.00"),
+            rule_line(),
+            bold_row_line("Returned value", "3.00"),
+            row_line("Debt reduction", "3.00"),
+            rule_line(),
+            text_line("Bye"),
+        ]
+    );
+    let statement = doc(&mut shop, json!({"kind": "statement", "customer_id": ali["id"]}));
+    assert_eq!(statement["lines"][0], shop_name_line("Third Shop"));
+    assert_eq!(find_row(&statement, "Customer"), Some("Ali H."));
+}
+
+#[test]
+fn an_older_sale_without_saved_texts_prints_with_current_values() {
+    let mut shop = english_shop();
+    let soap = shop.product("Soap", &[("Bar", "3.00")])[0];
+    let sold = shop.sell(&[(soap, 1, "3.00")], "0.00", "cash", Some("Sara"));
+    let saved: i64 = Connection::open(&shop.paths.database)
+        .expect("open the test shop")
+        .query_row("SELECT count(*) FROM sale_receipt_texts", [], |row| {
+            row.get(0)
+        })
+        .expect("count saved texts");
+    assert_eq!(saved, 1);
+    Connection::open(&shop.paths.database)
+        .expect("open the test shop")
+        .execute("DELETE FROM sale_receipt_texts", [])
+        .expect("forget the saved texts");
+    save(&mut shop, json!({"shop_name": "Renamed"}));
+
+    let receipt = doc(&mut shop, json!({"kind": "receipt", "id": sold["sale"]["id"]}));
+    assert_eq!(receipt["lines"][0], shop_name_line("Renamed"));
+    assert_eq!(find_row(&receipt, "Cashier"), Some("owner"));
+    assert_eq!(find_row(&receipt, "Owed by Sara"), Some("3.00"));
+}
+
+#[test]
+fn the_close_out_shows_the_sums_the_difference_and_who_opened_and_closed_it() {
+    let mut shop = english_shop();
+    shop.add_cashier("cashier");
+    let cake = shop.product("Cake", &[("Whole", "21250.25")])[0];
+    let drawer = shop.open_drawer("50000.00");
+    shop.sell(&[(cake, 1, "21250.25")], "21250.25", "cash", None);
+    let sara = shop.debt("Sara", "5000.00");
+    shop.receive(
+        sara["debt"]["id"].as_i64().expect("debt id"),
+        "1250.25",
+        "cash",
+    );
+    for (kind, amount, reason) in [
+        ("cash_in", "20000.00", "Top-up"),
+        ("cash_out", "15000.00", "Supplier"),
+    ] {
+        shop.call(
+            "cash_movement_create",
+            json!({
+                "client_reference": Uuid::new_v4().to_string(),
+                "session": drawer,
+                "kind": kind,
+                "amount": amount,
+                "reason": reason,
+            }),
+        )
+        .expect("cash_movement_create");
+    }
+    shop.login("cashier", "password2");
+    let closed = shop
+        .call(
+            "register_close",
+            json!({"id": drawer, "counted_total": "76500.50"}),
+        )
+        .expect("register_close");
+    let session = &closed["session"];
+
+    let closeout = doc(&mut shop, json!({"kind": "closeout", "id": drawer}));
+
+    let lines = closeout["lines"].as_array().expect("lines");
+    assert_eq!(lines[0], shop_name_line("Test Shop"));
+    assert_eq!(
+        rows(&closeout),
+        [
+            row_tuple("Opened", &local(&session["opened_at"]), false),
+            row_tuple("Opened by", "owner", false),
+            row_tuple("Closed", &local(&session["closed_at"]), false),
+            row_tuple("Closed by", "cashier", false),
+            row_tuple("Start", "50,000.00", false),
+            row_tuple("Cash sales", "21,250.25", false),
+            row_tuple("Cash debt payments", "1,250.25", false),
+            row_tuple("Cash in", "20,000.00", false),
+            row_tuple("Cash out", "15,000.00", false),
+            row_tuple("Should have", "77,500.50", false),
+            row_tuple("Counted", "76,500.50", false),
+            row_tuple("Difference", "-1,000.00", true),
+        ]
+    );
+}
+
+#[test]
+fn the_statement_lists_every_debt_and_payment_then_what_the_customer_owes_now() {
+    let mut shop = english_shop();
+    shop.open_drawer("500.00");
+    let first = shop.debt("أحمد", "1000.00");
+    let second = shop.debt("أحمد", "2500.50");
+    shop.receive(
+        first["debt"]["id"].as_i64().expect("debt id"),
+        "400.25",
+        "cash",
+    );
+    shop.receive(
+        second["debt"]["id"].as_i64().expect("debt id"),
+        "100.00",
+        "card",
+    );
+    let ledger = shop
+        .call("customer_ledger", json!({"customer": "أحمد"}))
+        .expect("customer_ledger");
+    let at: Vec<String> = ledger["entries"]
+        .as_array()
+        .expect("entries")
+        .iter()
+        .map(|entry| local(&entry["occurred_at"]))
+        .collect();
+    assert_eq!(at.len(), 4);
+
+    let statement = doc(&mut shop, json!({"kind": "statement", "customer": "أحمد"}));
+
+    assert_eq!(
+        rows(&statement),
+        [
+            row_tuple("Customer", "أحمد", false),
+            row_tuple(&format!("{} Debt", at[0]), "1,000.00", false),
+            row_tuple(&format!("{} Debt", at[1]), "2,500.50", false),
+            row_tuple(&format!("{} Payment", at[2]), "400.25", false),
+            row_tuple(&format!("{} Payment", at[3]), "100.00", false),
+            row_tuple("Owes now", "3,000.25", true),
+        ]
+    );
+}
+
+#[test]
+fn the_plain_text_statement_has_one_language_and_shop_time() {
+    let mut shop = Shop::new();
+    shop.freeze_clock("2026-12-05T21:30:00.000000Z");
+    shop.debt("Ali", "5.00");
+    let statement = shop
+        .call("debt_statement", json!({"customer": "Ali"}))
+        .expect("debt_statement");
+    let text = statement["receipt"].as_str().expect("text");
+    assert!(!text.contains("كشف"), "{text}");
+    assert!(!text.contains("UTC"), "{text}");
+    assert!(text.contains("2026-12-06 00:30"), "{text}");
+}
+
+#[test]
+fn the_report_shows_the_split_and_what_was_collected_from_debts() {
+    let mut shop = english_shop();
+    shop.freeze_clock("2026-11-22T10:00:00.000000Z");
+    let soap = shop.product("Soap", &[("Bar", "4000.00")])[0];
+    let water = shop.product("Water", &[("Bottle", "2500.00")])[0];
+    shop.open_drawer("500.00");
+    shop.sell(&[(soap, 1, "4000.00")], "4000.00", "cash", None);
+    shop.sell(&[(soap, 1, "4000.00")], "4000.00", "card", None);
+    shop.sell(&[(water, 1, "2500.00")], "0.00", "cash", Some("محمد"));
+    shop.sell(&[(soap, 1, "4000.00")], "1250.25", "cash", Some("Sara"));
+    let sold = shop.sell(&[(soap, 1, "4000.00")], "4000.00", "cash", None);
+    shop.cancel(&json!(sold["sale"]["id"]))
+        .expect("cancel sale");
+    let debts = shop.call("debts_list", json!({})).expect("debts_list");
+    let sara = debts
+        .as_array()
+        .expect("debts")
+        .iter()
+        .find(|debt| debt["customer_name"] == "Sara")
+        .expect("Sara's debt");
+    shop.receive(sara["id"].as_i64().expect("debt id"), "250.25", "cash");
+
+    let report = doc(&mut shop, json!({"kind": "report", "preset": "today"}));
+
+    assert_eq!(
+        rows(&report),
+        [
+            row_tuple("From", "22/11/2026", false),
+            row_tuple("To", "22/11/2026", false),
+            row_tuple("Printed", "22/11/2026 13:00", false),
+            row_tuple("Total sales", "18,500.00", true),
+            row_tuple("Orders", "5", false),
+            row_tuple("Items sold", "5", false),
+            row_tuple("Average order", "3,700.00", false),
+            row_tuple("Cash", "9,250.25", false),
+            row_tuple("Card", "4,000.00", false),
+            row_tuple("Pay later", "5,249.75", false),
+            row_tuple("Collected from debts", "250.25", false),
+            row_tuple("Returns", "1", false),
+            row_tuple("Returned value", "4,000.00", false),
+            row_tuple("Debt reduction", "0.00", false),
+            row_tuple("Cash refunds", "4,000.00", false),
+            row_tuple("Card refunds", "0.00", false),
+            row_tuple("Cancelled orders", "1 (4,000.00)", false),
+            row_tuple("Net sales", "14,500.00", true),
+            row_tuple("Manual debts", "0 (0.00)", false),
+            row_tuple("Sales", "5 (18,500.00)", false),
+            row_tuple("Returns", "1 (4,000.00)", false),
+            row_tuple("Cash taken", "9,500.50", false),
+            row_tuple("Card taken", "4,000.00", false),
+            row_tuple("Cash refunds", "4,000.00", false),
+            row_tuple("Soap (Bar) × 3", "12,000.00", false),
+            row_tuple("Water (Bottle) × 1", "2,500.00", false),
+        ]
+    );
+
+    let custom = doc(
+        &mut shop,
+        json!({"kind": "report", "from_date": "2026-11-23", "to_date": "2026-11-24"}),
+    );
+    assert_eq!(custom["lines"][3], text_line("Custom range"));
+    assert_eq!(custom["lines"][4], row_line("From", "23/11/2026"));
+    assert_eq!(custom["lines"][5], row_line("To", "24/11/2026"));
+}
+
+#[test]
+fn printing_a_receipt_uses_80mm_or_58mm_paper_width() {
+    let (mut shop, id) = shop_with_one_sale();
+
+    let reply = print_receipt(&mut shop, &id).expect("print_document 80mm");
+    assert_eq!(reply, json!({"printed": true}));
+
+    save(&mut shop, json!({"paper_width": "58"}));
+    print_receipt(&mut shop, &id).expect("print_document 58mm");
+
+    let jobs = shop.printer().jobs();
+    assert_eq!(jobs.len(), 2);
+    assert_eq!(jobs[0].width, 576);
+    assert!(jobs[0].height > 0);
+    assert_eq!(jobs[1].width, 384);
+    assert!(jobs[1].height > 0);
+}
+
+#[test]
+fn the_printer_name_setting_picks_the_printer_and_empty_means_the_default() {
+    let (mut shop, id) = shop_with_one_sale();
+
+    save(&mut shop, json!({"printer_name": "Receipt"}));
+    print_receipt(&mut shop, &id).expect("print with a named printer");
+
+    save(&mut shop, json!({"printer_name": ""}));
+    print_receipt(&mut shop, &id).expect("print with the default printer");
+
+    let printers: Vec<Option<String>> = shop
+        .printer()
+        .jobs()
+        .into_iter()
+        .map(|job| job.printer)
+        .collect();
+    assert_eq!(printers, vec![Some("Receipt".to_owned()), None]);
+}
+
+#[test]
+fn a_missing_printer_gives_printer_missing_and_leaves_the_sale_untouched() {
+    let (mut shop, id) = shop_with_one_sale();
+    let sales_before = shop.call("sales_list", json!({})).expect("sales_list");
+    let drawer_before = shop
+        .call("register_current", json!({}))
+        .expect("register_current");
+    shop.printer().fail_with(Some(FakeFailure::Missing));
+
+    let (code, _) = shop.call_err("print_document", json!({"kind": "receipt", "id": id}));
+
+    assert_eq!(code, "printer_missing");
+    assert!(shop.printer().jobs().is_empty());
+    assert_eq!(
+        shop.call("sales_list", json!({})).expect("sales_list"),
+        sales_before
+    );
+    assert_eq!(
+        shop.call("register_current", json!({}))
+            .expect("register_current"),
+        drawer_before
+    );
+}
+
+#[test]
+fn only_the_owner_can_check_printers_and_retry_a_failed_test_print() {
+    let mut shop = english_shop();
+    shop.add_cashier("sara");
+    shop.login("sara", "password2");
+    let input = json!({"kind": "test"});
+    assert_eq!(shop.call_err("printers_list", json!({})).0, "forbidden");
+    assert_eq!(
+        shop.call_err("document_get", input.clone()).0,
+        "forbidden"
+    );
+    assert_eq!(
+        shop.call_err("print_document", input.clone()).0,
+        "forbidden"
+    );
+
+    shop.login(OWNER, OWNER_PASSWORD);
+    assert_eq!(shop.call("printers_list", json!({})).unwrap(), json!([]));
+    save(&mut shop, json!({"paper_width": "58"}));
+    let before = (Utc::now() + Duration::minutes(OFFSET))
+        .format("%d/%m/%Y %H:%M")
+        .to_string();
+    let test_doc = shop.call("document_get", input.clone()).unwrap();
+    let after = (Utc::now() + Duration::minutes(OFFSET))
+        .format("%d/%m/%Y %H:%M")
+        .to_string();
+    assert!(
+        [before, after].into_iter().any(|at| test_doc
+            == json!({"lines": [
+                shop_name_line("Test Shop"),
+                title_line("Test print"),
+                row_line("Date", &at),
+                row_line("Paper width", "58 mm"),
+            ]})),
+        "unexpected test document: {test_doc}"
+    );
+
+    save(&mut shop, json!({"paper_width": "80"}));
+    shop.printer().fail_with(Some(FakeFailure::Failed));
+    assert_eq!(
+        shop.call_err("print_document", input.clone()).0,
+        "print_failed"
+    );
+    assert_eq!(shop.printer().jobs().len(), 0);
+    shop.printer().fail_with(None);
+    assert_eq!(
+        shop.call("print_document", input).unwrap(),
+        json!({"printed": true})
+    );
+    let jobs = shop.printer().jobs();
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0].printer, None);
+    assert_eq!(jobs[0].width, 576);
+    assert_eq!(shop.call("sales_list", json!({})).unwrap(), json!([]));
+}
+
+#[test]
+fn missing_documents_give_not_found_and_print_nothing() {
+    let (mut shop, _) = shop_with_one_sale();
+
+    for kind in ["receipt", "return_receipt", "closeout"] {
+        assert_eq!(
+            shop.call_err("print_document", json!({"kind": kind, "id": 9999}))
+                .0,
+            "not_found",
+            "{kind}"
+        );
+    }
+    assert!(shop.printer().jobs().is_empty());
+}
+
+#[test]
+fn a_receipt_that_failed_to_print_is_reprinted_without_a_second_sale() {
+    let mut shop = Shop::new();
+    shop.freeze_clock("2026-11-22T10:00:00.000000Z");
+    let soap = shop.product("Soap", &[("Bar", "4000.00")])[0];
+    shop.open_drawer("500.00");
+    let sold = shop.sell(&[(soap, 1, "4000.00")], "1500.00", "cash", Some("محمد"));
+    let input = json!({"kind": "receipt", "id": sold["sale"]["id"]});
+    let on_screen = json!({"lines": [
+        {"type": "text", "text": "Test", "align": "center", "size": "large", "bold": true},
+        {"type": "row", "label": "الطلب", "value": "#1", "bold": false},
+        {"type": "row", "label": "التاريخ", "value": "22/11/2026 13:00", "bold": false},
+        {"type": "row", "label": "الكاشير", "value": "owner", "bold": false},
+        {"type": "rule"},
+        {"type": "text", "text": "Soap (Bar)", "align": "start", "size": "normal", "bold": false},
+        {"type": "row", "label": "1 × 4,000.00", "value": "4,000.00", "bold": false},
+        {"type": "rule"},
+        {"type": "row", "label": "المجموع", "value": "4,000.00", "bold": true},
+        {"type": "row", "label": "مدفوع نقداً", "value": "1,500.00", "bold": false},
+        {"type": "row", "label": "دين على محمد", "value": "2,500.00", "bold": false},
+        {"type": "rule"},
+        {"type": "text", "text": "شكراً لكم", "align": "center", "size": "normal", "bold": false},
+    ]});
+    assert_eq!(shop.call("document_get", input.clone()).unwrap(), on_screen);
+
+    shop.printer().fail_with(Some(FakeFailure::Failed));
+    assert_eq!(
+        shop.call_err("print_document", input.clone()).0,
+        "print_failed"
+    );
+    assert!(shop.printer().jobs().is_empty());
+    shop.printer().fail_with(None);
+    assert_eq!(
+        shop.call("print_document", input.clone()).unwrap(),
+        json!({"printed": true})
+    );
+
+    shop.freeze_clock("2026-11-25T08:00:00.000000Z");
+    shop.restart();
+    shop.login(OWNER, OWNER_PASSWORD);
+    let debts = shop.call("debts_list", json!({})).unwrap();
+    shop.receive(debts[0]["id"].as_i64().unwrap(), "500.00", "card");
+    assert_eq!(shop.call("document_get", input.clone()).unwrap(), on_screen);
+    shop.call("print_document", input).unwrap();
+
+    let jobs = shop.printer().jobs();
+    assert_eq!(jobs.len(), 2);
+    assert_eq!(jobs[0].width, 576);
+    assert!(jobs[0].bits.iter().any(|byte| *byte != 0));
+    assert!(jobs[1] == jobs[0], "the reprint is not the same paper");
+    let history = shop.call("sales_list", json!({})).unwrap();
+    assert_eq!(history.as_array().unwrap().len(), 1);
+    assert_eq!(history[0]["id"], sold["sale"]["id"]);
+    assert_eq!(history[0]["amount_paid"], "2000.00");
+}
+
+// By hand only: draws a small receipt and sends it through the real Windows printer to
+// "Microsoft Print to PDF", which writes a file with no window. Run with:
+//   cargo test --test receipts_and_printing -- --ignored manual_print_to_pdf --nocapture
+#[cfg(windows)]
+#[test]
+#[ignore = "uses the real Windows printer path; run by hand"]
+fn manual_print_to_pdf() {
+    use safqa::{
+        documents::{Align, Doc, Line, Size},
+        printer::{PrinterPort, WinPrinter},
+        render::{Paper, render_doc},
+    };
+
+    const PDF_PRINTER: &str = "Microsoft Print to PDF";
+    let printers = WinPrinter.list().expect("list the printers");
+    println!("printers: {printers:?}");
+    if !printers.iter().any(|printer| printer.name == PDF_PRINTER) {
+        println!("{PDF_PRINTER} is not installed: skipped");
+        return;
+    }
+
+    let folder = std::env::temp_dir().join("safqa-print");
+    std::fs::create_dir_all(&folder).expect("print folder");
+    let file = folder.join("receipt.pdf");
+    let _ = std::fs::remove_file(&file);
+    // SAFETY: this test is run alone (`--ignored manual_print_to_pdf`), so no other thread
+    // reads the environment while it is changed.
+    unsafe { std::env::set_var("SAFQA_PRINT_FILE", &file) };
+
+    let text = |text: &str, align, size, bold| Line::Text {
+        text: text.to_owned(),
+        align,
+        size,
+        bold,
+    };
+    let row = |label: &str, value: &str, bold| Line::Row {
+        label: label.to_owned(),
+        value: value.to_owned(),
+        bold,
+    };
+    let doc = Doc {
+        lines: vec![
+            text("متجر صفقة", Align::Center, Size::Large, true),
+            text("أهلاً بكم", Align::Center, Size::Normal, false),
+            row("الطلب", "#4", false),
+            row("التاريخ", "24/11/2026 15:54", false),
+            Line::Rule,
+            row("صابون (قطعة) × 1", "4,000.00", false),
+            Line::Rule,
+            row("المجموع", "4,000.00", true),
+            row("المبلغ المستلم", "5,000.01", false),
+            row("الباقي", "1,000.01", false),
+            Line::Rule,
+            text("شكراً لكم", Align::Center, Size::Normal, false),
+        ],
+    };
+    let image = render_doc(&doc, Paper::Mm80, true);
+    WinPrinter
+        .print(Some(PDF_PRINTER), &image)
+        .expect("print to PDF");
+
+    let mut size = 0;
+    for _ in 0..40 {
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        let now = std::fs::metadata(&file).map_or(0, |meta| meta.len());
+        if now > 0 && now == size {
+            break;
+        }
+        size = now;
+    }
+    println!("PDF written: {} ({size} bytes)", file.display());
+    assert!(size > 0, "the PDF was not written");
+}
+
+// By hand only: builds the printouts from a fresh shop and sends each through the real Windows
+// printer to "Microsoft Print to PDF", which writes a file with no window. Run with:
+//   cargo test --test receipts_and_printing -- --ignored manual_print_all_documents_to_pdf --nocapture
+#[cfg(windows)]
+#[test]
+#[ignore = "uses the real Windows printer path; run by hand"]
+fn manual_print_all_documents_to_pdf() {
+    use std::{collections::BTreeMap, fs, thread, time::Duration};
+
+    use safqa::{
+        auth_commands, document_read,
+        documents::Doc,
+        dto::{DocumentGet, DocumentKind, Id, SettingsSave},
+        printer::{PrinterPort, WinPrinter},
+        render::{Paper, render_doc},
+        settings,
+        state::Store,
+        time::{Preset, UtcMicros},
+    };
+
+    const PDF_PRINTER: &str = "Microsoft Print to PDF";
+
+    let printers = WinPrinter.list().expect("list the printers");
+    println!("printers: {printers:?}");
+    assert!(
+        printers.iter().any(|printer| printer.name == PDF_PRINTER),
+        "{PDF_PRINTER} is not installed"
+    );
+
+    let folder = std::env::temp_dir().join("safqa-print");
+    fs::create_dir_all(&folder).expect("print folder");
+
+    let mut shop = Shop::new();
+    shop.call(
+        "settings_save",
+        json!({"values": {
+            "shop_name": "متجر صفقة",
+            "language": "ar",
+            "receipt_header": "أهلاً بكم",
+            "receipt_footer": "شكراً لكم",
+            "paper_width": "80",
+            "printer_name": PDF_PRINTER,
+        }}),
+    )
+    .expect("settings_save");
+
+    let soap = shop.product("Soap", &[("Bar", "4000.00")])[0];
+    let water = shop.product("Water", &[("Bottle", "2500.00")])[0];
+    let tea = shop.product("Tea", &[("small", "7500.50")])[0];
+
+    let drawer = shop.open_drawer("50000.00");
+
+    let cash = shop.sell_cash(
+        &[(soap, 1, "4000.00"), (water, 2, "2500.00")],
+        "9000.00",
+        "10000.00",
+    );
+    let cash_id = cash["sale"]["id"].as_i64().expect("cash sale id");
+    assert_eq!(cash["sale"]["change"], "1000.00");
+
+    let later = shop.sell(&[(water, 1, "2500.00")], "0.00", "cash", Some("محمد"));
+    let later_id = later["sale"]["id"].as_i64().expect("pay-later sale id");
+
+    shop.sell(&[(tea, 1, "7500.50")], "2500.00", "cash", Some("أحمد"));
+
+    let manual = shop.debt("أحمد", "1500.00");
+    let manual_id = manual["debt"]["id"].as_i64().expect("manual debt id");
+    shop.receive(manual_id, "800.00", "cash");
+
+    for (kind, amount, reason) in [
+        ("cash_in", "20000.00", "إضافة نقدية"),
+        ("cash_out", "15000.00", "شراء لوازم"),
+    ] {
+        shop.call(
+            "cash_movement_create",
+            json!({
+                "client_reference": Uuid::new_v4().to_string(),
+                "session": drawer,
+                "kind": kind,
+                "amount": amount,
+                "reason": reason,
+            }),
+        )
+        .expect("cash_movement_create");
+    }
+
+    let closed = shop
+        .call(
+            "register_close",
+            json!({"id": drawer, "counted_total": "66300.00"}),
+        )
+        .expect("register_close");
+    assert_eq!(closed["summary"]["expected"], "67300.00");
+    assert_eq!(closed["summary"]["difference"], "-1000.00");
+
+    let paths = shop.paths.clone();
+    shop.stop();
+    let mut store = Store::startup(paths);
+    let session = auth_commands::auth_login(
+        &mut store,
+        json!({"input": {"username": OWNER, "password": OWNER_PASSWORD}}),
+    )
+    .expect("owner login")
+    .session_id;
+
+    let document =
+        |kind: DocumentKind, id: Option<i64>, customer: Option<&str>, preset: Option<Preset>| {
+            let input = DocumentGet {
+                customer_id: None,
+                kind,
+                id: id.map(|id| Id::new(id).expect("a valid id")),
+                customer: customer.map(str::to_owned),
+                preset,
+                from_date: None,
+                to_date: None,
+                cashier_id: None,
+                shift_id: None,
+            };
+            document_read::document_with(&store, &session, &input, UtcMicros::now(), |_, _| Ok(()))
+                .expect("build document")
+                .0
+        };
+
+    let print_pdf = |doc: &Doc, rtl: bool, name: &str| {
+        let file = folder.join(name);
+        let _ = fs::remove_file(&file);
+        // SAFETY: this ignored test is run alone (`--ignored manual_print_all_documents_to_pdf`),
+        // so no other thread reads the environment while it is changed.
+        unsafe { std::env::set_var("SAFQA_PRINT_FILE", &file) };
+        let image = render_doc(doc, Paper::Mm80, rtl);
+        WinPrinter
+            .print(Some(PDF_PRINTER), &image)
+            .expect("print to PDF");
+
+        let mut size = 0;
+        for _ in 0..80 {
+            thread::sleep(Duration::from_millis(250));
+            let now = fs::metadata(&file).map_or(0, |meta| meta.len());
+            if now > 0 && now == size {
+                break;
+            }
+            size = now;
+        }
+        assert!(size > 0, "{} was not written", file.display());
+        assert!(
+            fs::read(&file).expect("read PDF").starts_with(b"%PDF"),
+            "{} is not a PDF",
+            file.display()
+        );
+        println!("PDF written: {} ({size} bytes)", file.display());
+    };
+
+    let cash_receipt = document(DocumentKind::Receipt, Some(cash_id), None, None);
+    print_pdf(&cash_receipt, true, "receipt-cash.pdf");
+    let later_receipt = document(DocumentKind::Receipt, Some(later_id), None, None);
+    print_pdf(&later_receipt, true, "receipt-later.pdf");
+    let closeout = document(DocumentKind::Closeout, Some(drawer), None, None);
+    print_pdf(&closeout, true, "closeout.pdf");
+    let statement = document(DocumentKind::Statement, None, Some("أحمد"), None);
+    print_pdf(&statement, true, "statement.pdf");
+    let report = document(DocumentKind::Report, None, None, Some(Preset::Today));
+    print_pdf(&report, true, "report.pdf");
+
+    let values: BTreeMap<String, String> = [("language".to_owned(), "en".to_owned())]
+        .into_iter()
+        .collect();
+    settings::save(&store, &session, &SettingsSave { values }).expect("switch to English");
+    let cash_receipt_en = document(DocumentKind::Receipt, Some(cash_id), None, None);
+    print_pdf(&cash_receipt_en, false, "receipt-cash-en.pdf");
+
+    let names = [
+        "receipt-cash.pdf",
+        "receipt-later.pdf",
+        "closeout.pdf",
+        "statement.pdf",
+        "report.pdf",
+        "receipt-cash-en.pdf",
+    ];
+    for name in names {
+        let size = fs::metadata(folder.join(name)).expect("PDF exists").len();
+        assert!(size > 0, "{name} is empty");
+        println!("{name}: {size} bytes");
+    }
+}
+
+// docs/level-understanding.md — "Shop settings" & "The very first time the app opens" (Arabic and English shops)
+#[test]
+fn switching_language_between_arabic_and_english_updates_documents_and_fresh_english_shop_uses_english_defaults() {
+    // 1. Fresh English shop via first-run setup.
+    let mut en_shop = Shop::empty();
+    en_shop
+        .call(
+            "setup_create",
+            json!({
+                "username": OWNER,
+                "password": OWNER_PASSWORD,
+                "shop_name": "Corner Deli",
+                "language": "en",
+                "currency": "USD",
+            }),
+        )
+        .expect("english setup");
+    en_shop.login(OWNER, OWNER_PASSWORD);
+    let en_settings = en_shop.call("settings_get", json!({})).expect("en settings");
+    assert_eq!(setting_value(&en_settings, "language").as_deref(), Some("en"));
+    assert_eq!(setting_value(&en_settings, "currency").as_deref(), Some("USD"));
+    assert_eq!(setting_value(&en_settings, "shop_name").as_deref(), Some("Corner Deli"));
+    let item = en_shop.product("Juice", &[("Bottle", "3.00")])[0];
+    let en_sale = en_shop.sell(&[(item, 1, "3.00")], "3.00", "card", None);
+    let en_doc = doc_text(
+        &en_shop
+            .call("document_get", json!({"kind": "receipt", "id": en_sale["sale"]["id"]}))
+            .expect("en receipt"),
+    );
+    assert!(en_doc.contains("Order"), "English receipt should have English labels:\n{en_doc}");
+    assert!(en_doc.contains("Paid by card"), "English receipt missing card label:\n{en_doc}");
+
+    // 2. Arabic shop switched to English changes generated documents and survives restart.
+    let mut shop = Shop::new();
+    let tea = shop.product("Tea", &[("Cup", "2.00")])[0];
+    let sale = shop.sell(&[(tea, 1, "2.00")], "2.00", "card", None);
+
+    let ar_doc = doc_text(
+        &shop
+            .call("document_get", json!({"kind": "receipt", "id": sale["sale"]["id"]}))
+            .expect("ar receipt"),
+    );
+    assert!(ar_doc.contains("الطلب"), "Arabic receipt should have Arabic labels:\n{ar_doc}");
+
+    shop.call("settings_save", json!({"values": {"language": "en"}}))
+        .expect("switch to en");
+    shop.restart();
+    shop.login(OWNER, OWNER_PASSWORD);
+
+    let switched_doc = doc_text(
+        &shop
+            .call("document_get", json!({"kind": "receipt", "id": sale["sale"]["id"]}))
+            .expect("switched receipt"),
+    );
+    assert!(switched_doc.contains("Order"), "Switched receipt should use English labels:\n{switched_doc}");
+}
+
+// Every (label, value) pair must be one row of the document: the figure sits on its own label's line.
+fn assert_rows(doc: &Value, expected: &[(&str, &str)]) {
+    for (label, value) in expected {
+        assert_eq!(
+            find_row(doc, label),
+            Some(*value),
+            "row {label:?} in:\n{}",
+            doc_text(doc)
+        );
+    }
+}
+
+// ESSENTIALS-PLAN.md Phase 6 — "Printed reports are complete" & "Reports by cashier and by shift"
+#[test]
+fn printed_sales_report_shows_real_dates_all_figures_and_honors_cashier_and_shift_filters() {
+    let mut shop = Shop::new();
+    shop.freeze_clock("2026-06-15T09:00:00.000000Z");
+    shop.call(
+        "settings_save",
+        json!({"values": {"shop_name": "Harbor Cafe", "language": "en", "receipt_header": "Pier 4"}}),
+    )
+    .expect("settings");
+    shop.add_cashier("maya");
+    let maya_id = shop
+        .call("users_list", json!({}))
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|u| u["username"] == "maya")
+        .unwrap()["id"]
+        .as_i64()
+        .unwrap();
+    let tea = shop.product("Tea", &[("Cup", "2.00")])[0];
+    let zaid_id = shop
+        .call("customer_create", json!({"name": "Zaid"}))
+        .expect("zaid")["id"]
+        .as_i64()
+        .unwrap();
+
+    // The owner sells 2.00 on card at 12:00 (09:00 UTC), before maya's shift opens.
+    shop.sell(&[(tea, 1, "2.00")], "2.00", "card", None);
+
+    // Maya opens her shift at 12:30; everything else happens at 12:45.
+    shop.freeze_clock("2026-06-15T09:30:00.000000Z");
+    shop.login("maya", "password2");
+    let shift_id = shop.open_drawer("50.00");
+    shop.freeze_clock("2026-06-15T09:45:00.000000Z");
+
+    // Maya sells 12.00 cash and 10.00 pay-later, and collects 4.00 cash on the pay-later debt.
+    let cash_sale = shop.sell(&[(tea, 6, "2.00")], "12.00", "cash", None);
+    let tea_item = cash_sale["sale"]["items"][0]["id"].as_i64().unwrap();
+    shop.call(
+        "sale_create",
+        json!({
+            "client_reference": Uuid::new_v4().to_string(),
+            "lines": [{"variant": tea, "quantity": 5, "expected_unit_price": "2.00"}],
+            "method": "cash",
+            "amount_paid": "0.00",
+            "customer_id": zaid_id,
+        }),
+    )
+    .expect("pay later");
+    let zaid_debt = shop.call("debts_list", json!({})).unwrap()[0]["id"]
+        .as_i64()
+        .unwrap();
+    shop.receive(zaid_debt, "4.00", "cash");
+
+    // The owner sells 8.00 on card and cancels it, adds a 6.00 manual debt, and returns 2.00 in cash
+    // on maya's sale.
+    shop.login(OWNER, OWNER_PASSWORD);
+    let card_sale = shop.sell(&[(tea, 4, "2.00")], "8.00", "card", None);
+    shop.call(
+        "debt_create",
+        json!({"client_reference": Uuid::new_v4().to_string(), "customer_id": zaid_id, "original_amount": "6.00"}),
+    )
+    .expect("manual debt");
+    shop.call(
+        "sale_return",
+        json!({
+            "id": cash_sale["sale"]["id"],
+            "lines": [{"item_id": tea_item, "quantity": 1}],
+            "reason": "Spilled",
+            "client_reference": Uuid::new_v4().to_string(),
+        }),
+    )
+    .expect("return 2.00");
+    shop.cancel(&card_sale["sale"]["id"]).expect("cancel 8.00 card");
+
+    // The whole day: four orders (2.00 + 12.00 + 10.00 + 8.00 = 32.00), 16 cups, 10.00 returned.
+    let full = doc(&mut shop, json!({"kind": "report", "preset": "today"}));
+    let text = doc_text(&full);
+    for expected in ["Harbor Cafe", "Pier 4", "maya", OWNER] {
+        assert!(text.contains(expected), "report missing {expected:?}:\n{text}");
+    }
+    assert_rows(
+        &full,
+        &[
+            ("From", "15/06/2026"),
+            ("To", "15/06/2026"),
+            ("Printed", "15/06/2026 12:45"),
+            ("Total sales", "32.00"),
+            ("Orders", "4"),
+            ("Items sold", "16"),
+            ("Average order", "8.00"),
+            ("Cash", "12.00"),
+            ("Card", "10.00"),
+            ("Pay later", "10.00"),
+            ("Collected from debts", "4.00"),
+            ("Returns", "2"),
+            ("Returned value", "10.00"),
+            ("Debt reduction", "0.00"),
+            ("Cash refunds", "2.00"),
+            ("Card refunds", "8.00"),
+            ("Cancelled orders", "1 (8.00)"),
+            ("Net sales", "22.00"),
+            ("Manual debts", "1 (6.00)"),
+            ("Tea (Cup) × 11", "22.00"),
+        ],
+    );
+
+    // Maya's report holds only her two orders (22.00), not the whole day's 32.00.
+    let maya = doc(
+        &mut shop,
+        json!({"kind": "report", "preset": "today", "cashier_id": maya_id}),
+    );
+    assert_rows(
+        &maya,
+        &[
+            ("Cashier", "maya"),
+            ("Total sales", "22.00"),
+            ("Orders", "2"),
+            ("Items sold", "11"),
+            ("Average order", "11.00"),
+            ("Cash", "12.00"),
+            ("Card", "0.00"),
+            ("Pay later", "10.00"),
+            ("Collected from debts", "4.00"),
+            ("Returns", "0"),
+            ("Returned value", "0.00"),
+            ("Cancelled orders", "0 (0.00)"),
+            ("Net sales", "22.00"),
+            ("Manual debts", "0 (0.00)"),
+        ],
+    );
+    assert_ne!(find_row(&maya, "Total sales"), find_row(&full, "Total sales"));
+
+    // Maya's shift starts at 12:30, so the early 2.00 card sale is left out: 30.00 in three orders.
+    let shift = doc(&mut shop, json!({"kind": "report", "shift_id": shift_id}));
+    assert_rows(
+        &shift,
+        &[
+            ("Shift", &format!("#{shift_id} · maya")),
+            ("From", "15/06/2026 12:30"),
+            ("Printed", "15/06/2026 12:45"),
+            ("Total sales", "30.00"),
+            ("Orders", "3"),
+            ("Items sold", "15"),
+            ("Average order", "10.00"),
+            ("Cash", "12.00"),
+            ("Card", "8.00"),
+            ("Pay later", "10.00"),
+            ("Collected from debts", "4.00"),
+            ("Returns", "2"),
+            ("Returned value", "10.00"),
+            ("Cash refunds", "2.00"),
+            ("Card refunds", "8.00"),
+            ("Cancelled orders", "1 (8.00)"),
+            ("Net sales", "20.00"),
+            ("Manual debts", "1 (6.00)"),
+        ],
+    );
+    assert_eq!(find_row(&shift, "To"), None, "the shift is still open");
+    assert_ne!(find_row(&shift, "Total sales"), find_row(&full, "Total sales"));
+
+    // Printing the report succeeds through the fake printer.
+    let printed = shop
+        .call("print_document", json!({"kind": "report", "preset": "today"}))
+        .expect("print report");
+    assert_eq!(printed["printed"], true);
+}
+
+// docs/level-understanding.md — "Shop settings" & ESSENTIALS-PLAN.md Phase 6 "Text and format clean-up" (Arabic shop all 5 documents)
+#[test]
+fn arabic_shop_renders_and_prints_all_five_document_kinds_with_exact_numbers_and_clean_arabic() {
+    let mut shop = Shop::empty();
+    shop.freeze_clock("2026-06-15T09:30:00.000000Z"); // 12:30 in Asia/Damascus (UTC+3)
+    shop.call(
+        "setup_create",
+        json!({
+            "username": OWNER,
+            "password": OWNER_PASSWORD,
+            "shop_name": "مقهى الشام",
+            "language": "ar",
+            "currency": "SYP",
+        }),
+    )
+    .expect("arabic setup");
+    shop.login(OWNER, OWNER_PASSWORD);
+
+    let coffee = shop.product("قهوة عربية", &[("كبير", "3.50")])[0];
+    let cust_id = shop
+        .call("customer_create", json!({"name": "سامي منصور", "phone": "0933112233"}))
+        .expect("customer")["id"]
+        .as_i64()
+        .unwrap();
+
+    let drawer_id = shop.open_drawer("50.00");
+    // 2 * 3.50 = 7.00: paid 3.00 cash (received 5.00, change 2.00), debt 4.00.
+    let sale = shop
+        .call(
+            "sale_create",
+            json!({
+                "client_reference": Uuid::new_v4().to_string(),
+                "lines": [{"variant": coffee, "quantity": 2, "expected_unit_price": "3.50"}],
+                "method": "cash",
+                "amount_paid": "3.00",
+                "cash_received": "5.00",
+                "customer_id": cust_id,
+            }),
+        )
+        .expect("sale");
+    let sale_id = sale["sale"]["id"].clone();
+    let item_id = sale["sale"]["items"][0]["id"].as_i64().unwrap();
+
+    // Return 1 cup (3.50) -> lowers debt from 4.00 to 0.50.
+    let ret = shop
+        .call(
+            "sale_return",
+            json!({
+                "id": sale_id,
+                "lines": [{"item_id": item_id, "quantity": 1}],
+                "reason": "بارد",
+                "client_reference": Uuid::new_v4().to_string(),
+            }),
+        )
+        .expect("return");
+    let return_id = ret["return_entry"]["id"].clone();
+
+    shop.call("register_close", json!({"id": drawer_id, "counted_total": "53.00"}))
+        .expect("close");
+
+    // Each figure is checked on its own Arabic label, not just somewhere in the text.
+    let cases: Vec<(&str, Value, Vec<(&str, &str)>)> = vec![
+        (
+            "receipt",
+            json!({"kind": "receipt", "id": sale_id}),
+            vec![
+                ("التاريخ", "15/06/2026 12:30"),
+                ("2 × 3.50", "7.00"),
+                ("المجموع", "7.00"),
+                ("مدفوع نقداً", "3.00"),
+                ("المبلغ المستلم", "5.00"),
+                ("الباقي", "2.00"),
+                ("دين على سامي منصور · 0933112233", "4.00"),
+            ],
+        ),
+        (
+            "return_receipt",
+            json!({"kind": "return_receipt", "id": return_id}),
+            vec![
+                ("التاريخ", "15/06/2026 12:30"),
+                ("الزبون", "سامي منصور · 0933112233"),
+                ("1 × 3.50", "3.50"),
+                ("قيمة المرتجعات", "3.50"),
+                ("تخفيض الدين", "3.50"),
+            ],
+        ),
+        (
+            "closeout",
+            json!({"kind": "closeout", "id": drawer_id}),
+            vec![
+                ("المبلغ الافتتاحي", "50.00"),
+                ("مبيعات نقدية", "3.00"),
+                ("المفروض أن يكون في الصندوق", "53.00"),
+                ("المعدود", "53.00"),
+                ("الفرق", "0.00"),
+            ],
+        ),
+        (
+            "statement",
+            json!({"kind": "statement", "customer_id": cust_id}),
+            vec![
+                ("الزبون", "سامي منصور"),
+                ("الهاتف", "0933112233"),
+                ("المستحق الآن", "0.50"),
+            ],
+        ),
+        (
+            "report",
+            json!({"kind": "report", "preset": "today"}),
+            vec![
+                ("من", "15/06/2026"),
+                ("إلى", "15/06/2026"),
+                ("وقت الطباعة", "15/06/2026 12:30"),
+                ("إجمالي المبيعات", "7.00"),
+                ("نقدي", "3.00"),
+                ("بطاقة", "0.00"),
+                ("دفع لاحقاً", "4.00"),
+                ("قيمة المرتجعات", "3.50"),
+                ("تخفيض الدين", "3.50"),
+                ("صافي المبيعات", "3.50"),
+            ],
+        ),
+    ];
+
+    for (label, input, expected) in cases {
+        let document = shop
+            .call("document_get", input.clone())
+            .unwrap_or_else(|e| panic!("document_get {label} failed: {e}"));
+        let text = doc_text(&document);
+        assert!(
+            !text.contains('?') && !text.contains('\u{FFFD}'),
+            "{label} contains corrupted characters:\n{text}"
+        );
+        assert!(text.contains("مقهى الشام"), "{label} lost the shop name:\n{text}");
+        assert_rows(&document, &expected);
+        let printed = shop
+            .call("print_document", input)
+            .unwrap_or_else(|e| panic!("print_document {label} failed: {e}"));
+        assert_eq!(printed["printed"], true);
+    }
+
+    // The return receipt also carries the reason that was typed, as its own line.
+    let return_receipt = doc(&mut shop, json!({"kind": "return_receipt", "id": return_id}));
+    assert!(
+        return_receipt["lines"]
+            .as_array()
+            .unwrap()
+            .contains(&text_line("بارد")),
+        "return receipt missing its reason:\n{}",
+        doc_text(&return_receipt)
+    );
+}

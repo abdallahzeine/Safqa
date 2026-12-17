@@ -1,17 +1,41 @@
-//! Story 2.8: reports. See IMPLEMENTATION-PLAN.md, section 2.8.
+//! Sales reports, period and day-end boundaries, payment history, and cashier/shift filters.
 //!
-//! The shop clock is frozen, so no test can straddle a real midnight. The shop keeps
-//! Damascus time (UTC+3): 10:00 UTC on 22 November is 13:00 in the shop.
+//! The shop clock is frozen, so no test can straddle a real midnight. The default shop
+//! time zone is Asia/Damascus (UTC+3 all year).
 
 mod common;
 
 use common::{OWNER, OWNER_PASSWORD, Shop};
 use rusqlite::Connection;
 use serde_json::{Value, json};
+use uuid::Uuid;
+
+fn find_by_str<'a>(rows: &'a [Value], key: &str, expected: &str) -> &'a Value {
+    rows.iter()
+        .find(|row| row[key].as_str() == Some(expected))
+        .unwrap_or_else(|| panic!("missing row with {key}={expected:?} in {rows:?}"))
+}
+
+fn doc_text(doc: &Value) -> String {
+    doc["lines"]
+        .as_array()
+        .expect("doc lines")
+        .iter()
+        .map(|line| match line["type"].as_str() {
+            Some("text") => line["text"].as_str().unwrap_or("").to_owned(),
+            Some("row") => format!(
+                "{} {}",
+                line["label"].as_str().unwrap_or(""),
+                line["value"].as_str().unwrap_or("")
+            ),
+            _ => String::new(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
 
 const NOON: &str = "2026-11-22T10:00:00.000000Z";
 
-// A shop with a drawer open, Tea at 100.00 and Cake at 50.00. Returns (shop, tea, cake).
 fn shop_with_two_products() -> (Shop, i64, i64) {
     let mut shop = Shop::new();
     shop.freeze_clock(NOON);
@@ -21,49 +45,105 @@ fn shop_with_two_products() -> (Shop, i64, i64) {
     (shop, tea, cake)
 }
 
-// One 100.00 cash sale and one 50.00 card sale, both paid in full.
-fn sell_tea_for_cash_and_cake_by_card(shop: &mut Shop, tea: i64, cake: i64) {
-    shop.sell(&[(tea, 1, "100.00")], "100.00", "cash", None);
-    shop.sell(&[(cake, 1, "50.00")], "50.00", "card", None);
+fn cents(money: &Value) -> i64 {
+    let text = money.as_str().expect("money is a string");
+    let (whole, fraction) = text.split_once('.').expect("two decimals");
+    whole.parse::<i64>().expect("whole part") * 100 + fraction.parse::<i64>().expect("fraction")
 }
 
-// 1. Today's numbers add up, per payment method too.
-#[test]
-fn todays_report_adds_up_sales_and_splits_them_by_method() {
-    let (mut shop, tea, cake) = shop_with_two_products();
-    sell_tea_for_cash_and_cake_by_card(&mut shop, tea, cake);
+fn day_report(shop: &mut Shop, day: &str) -> Value {
+    shop.call("sales_report", json!({"from_date": day, "to_date": day}))
+        .expect("sales_report")
+}
 
-    let report = shop.today_report();
+fn orders_on(shop: &mut Shop, day: &str) -> Vec<i64> {
+    shop.call("sales_list", json!({"from_date": day, "to_date": day}))
+        .expect("sales_list")
+        .as_array()
+        .expect("a list of sales")
+        .iter()
+        .map(|sale| sale["order_number"].as_i64().expect("order number"))
+        .collect()
+}
 
-    assert_eq!(report["summary"]["total_sales"], "150.00");
-    assert_eq!(report["summary"]["order_count"], 2);
-    assert_eq!(report["summary"]["average_order"], "75.00");
-    assert_eq!(report["split"]["cash"], "100.00");
-    assert_eq!(report["split"]["card"], "50.00");
+fn find_row<'a>(doc: &'a Value, label: &str) -> Option<&'a str> {
+    doc["lines"]
+        .as_array()
+        .expect("lines")
+        .iter()
+        .find(|line| line["type"] == "row" && line["label"] == label)
+        .map(|line| line["value"].as_str().expect("row value"))
 }
 
 #[test]
-fn a_cancelled_sale_stays_in_gross_sales_and_is_subtracted_from_net_sales() {
+fn sales_report_splits_sales_by_method_and_keeps_debt_collections_separate() {
+    let mut shop = Shop::new();
+    shop.freeze_clock(NOON);
+    let soap = shop.product("Soap", &[("Bar", "4000.00")])[0];
+    let water = shop.product("Water", &[("Bottle", "2500.00")])[0];
+    shop.open_drawer("500.00");
+
+    shop.sell(&[(soap, 1, "4000.00")], "4000.00", "cash", None);
+    shop.sell(&[(soap, 1, "4000.00")], "4000.00", "card", None);
+    shop.sell(&[(water, 1, "2500.00")], "0.00", "cash", Some("محمد"));
+    shop.sell(&[(soap, 1, "4000.00")], "1250.25", "cash", Some("Sara"));
+    shop.sell(&[(water, 1, "2500.00")], "2500.00", "other", None);
+
+    let debts = shop.call("debts_list", json!({})).expect("debts_list");
+    let sara = debts
+        .as_array()
+        .expect("a list of debts")
+        .iter()
+        .find(|debt| debt["customer_name"] == "Sara")
+        .expect("Sara's debt");
+    shop.receive(
+        sara["id"].as_i64().expect("Sara's debt id"),
+        "250.25",
+        "cash",
+    );
+
+    let today = shop.today_report();
+    let custom_same_day = day_report(&mut shop, "2026-11-22");
+    for report in [&today, &custom_same_day] {
+        assert_eq!(report["summary"]["total_sales"], "17000.00");
+        assert_eq!(report["summary"]["order_count"], 5);
+        assert_eq!(report["summary"]["average_order"], "3400.00");
+        assert_eq!(report["split"]["cash"], "5250.25");
+        assert_eq!(report["split"]["card"], "4000.00");
+        assert_eq!(report["split"]["other"], "2500.00");
+        assert_eq!(report["split"]["pay_later"], "5249.75");
+        assert_eq!(report["collections"]["total"], "250.25");
+
+        let split = &report["split"];
+        let sum = cents(&split["cash"])
+            + cents(&split["card"])
+            + cents(&split["other"])
+            + cents(&split["pay_later"]);
+        assert_eq!(sum, cents(&report["summary"]["total_sales"]));
+    }
+}
+
+#[test]
+fn cancelled_sales_stay_in_gross_sales_and_reduce_net_sales() {
     let (mut shop, tea, cake) = shop_with_two_products();
     let juice = shop.product("Juice", &[("Standard", "30.00")])[0];
-    sell_tea_for_cash_and_cake_by_card(&mut shop, tea, cake);
-    // A 30.00 cash sale, cancelled (the drawer is open, so the refund works).
+    shop.sell(&[(tea, 1, "100.00")], "100.00", "cash", None);
+    shop.sell(&[(cake, 1, "50.00")], "50.00", "card", None);
     let sold = shop.sell(&[(juice, 1, "30.00")], "30.00", "cash", None);
-    let sale = sold["sale"]["id"].as_i64().expect("sale id");
-    shop.cancel(&json!(sale)).expect("sale_cancel");
+    shop.cancel(&sold["sale"]["id"]).expect("sale_cancel");
 
     let report = shop.today_report();
 
     assert_eq!(report["summary"]["total_sales"], "180.00");
     assert_eq!(report["summary"]["order_count"], 3);
     assert_eq!(report["summary"]["average_order"], "60.00");
+    assert_eq!(report["split"]["cash"], "130.00");
+    assert_eq!(report["split"]["card"], "50.00");
     assert_eq!(report["net_sales"], "150.00");
     assert_eq!(report["returns"]["cash"], "30.00");
-    assert_eq!(report["cancelled"]["count"], 1);
-    assert_eq!(report["cancelled"]["total"], "30.00");
+    assert_eq!(report["cancelled"], json!({"count": 1, "total": "30.00"}));
 }
 
-// 3. A day with no sales is a quiet report, not an error.
 #[test]
 fn a_day_with_no_sales_reports_zeros() {
     let mut shop = Shop::new();
@@ -84,26 +164,6 @@ fn a_day_with_no_sales_reports_zeros() {
     assert_eq!(report["manual_debts"]["total"], "0.00");
 }
 
-// 4. Asking for one whole day (from = to) includes that day's sales.
-#[test]
-fn a_report_from_and_to_the_same_day_includes_that_days_sales() {
-    let (mut shop, tea, cake) = shop_with_two_products();
-    sell_tea_for_cash_and_cake_by_card(&mut shop, tea, cake);
-
-    let report: Value = shop
-        .call(
-            "sales_report",
-            json!({"from_date": "2026-11-22", "to_date": "2026-11-22"}),
-        )
-        .expect("sales_report");
-
-    assert_eq!(report["summary"]["total_sales"], "150.00");
-    assert_eq!(report["summary"]["order_count"], 2);
-    assert_eq!(report["split"]["cash"], "100.00");
-    assert_eq!(report["split"]["card"], "50.00");
-}
-
-// 5. A sale paid in two steps (40.00, then 20.00 collected later) shows two payments, each once.
 #[test]
 fn the_payment_list_shows_each_payment_once() {
     let mut shop = Shop::new();
@@ -129,77 +189,11 @@ fn the_payment_list_shows_each_payment_once() {
     assert_eq!(amounts, ["20.00", "40.00"]);
 }
 
-// One day's sales report, asked for with the same date as both ends.
-fn day_report(shop: &mut Shop, day: &str) -> Value {
-    shop.call("sales_report", json!({"from_date": day, "to_date": day}))
-        .expect("sales_report")
-}
-
-// The order numbers History shows for one day.
-fn orders_on(shop: &mut Shop, day: &str) -> Vec<i64> {
-    shop.call("sales_list", json!({"from_date": day, "to_date": day}))
-        .expect("sales_list")
-        .as_array()
-        .expect("a list of sales")
-        .iter()
-        .map(|sale| sale["order_number"].as_i64().expect("order number"))
-        .collect()
-}
-
-// Both days exactly as the owner should see them, whenever the question is asked.
-fn assert_each_sale_stays_on_its_own_day(shop: &mut Shop) {
-    let first = day_report(shop, "2026-11-22");
-    assert_eq!(first["from_date"], "2026-11-21T21:00:00.000000Z");
-    assert_eq!(first["to_date"], "2026-11-22T20:59:59.999999Z");
-    assert_eq!(first["summary"]["total_sales"], "100.00");
-    assert_eq!(first["summary"]["order_count"], 1);
-    assert_eq!(first["split"]["cash"], "100.00");
-    assert_eq!(first["split"]["card"], "0.00");
-
-    let second = day_report(shop, "2026-11-23");
-    assert_eq!(second["from_date"], "2026-11-22T21:00:00.000000Z");
-    assert_eq!(second["to_date"], "2026-11-23T20:59:59.999999Z");
-    assert_eq!(second["summary"]["total_sales"], "50.00");
-    assert_eq!(second["summary"]["order_count"], 1);
-    assert_eq!(second["split"]["cash"], "0.00");
-    assert_eq!(second["split"]["card"], "50.00");
-
-    assert_eq!(orders_on(shop, "2026-11-22"), [1]);
-    assert_eq!(orders_on(shop, "2026-11-23"), [2]);
-}
-
-// 6. Two sales one microsecond apart, either side of the shop's midnight: each belongs to
-//    its own day, in the report, in History and in "today".
-#[test]
-fn two_sales_one_microsecond_apart_across_local_midnight_stay_on_their_own_days() {
-    const LAST_INSTANT: &str = "2026-11-22T20:59:59.999999Z"; // 22 Nov 23:59:59.999999
-    const MIDNIGHT: &str = "2026-11-22T21:00:00.000000Z"; // 23 Nov 00:00:00
-    let (mut shop, tea, cake) = shop_with_two_products();
-
-    shop.freeze_clock(LAST_INSTANT);
-    let before = shop.sell(&[(tea, 1, "100.00")], "100.00", "cash", None);
-    assert_eq!(before["sale"]["occurred_at"], LAST_INSTANT);
-    assert_eq!(shop.today_report()["summary"]["total_sales"], "100.00");
-
-    shop.freeze_clock(MIDNIGHT);
-    assert_eq!(shop.today_report()["summary"]["total_sales"], "0.00");
-    let after = shop.sell(&[(cake, 1, "50.00")], "50.00", "card", None);
-    assert_eq!(after["sale"]["occurred_at"], MIDNIGHT);
-    assert_eq!(shop.today_report()["summary"]["total_sales"], "50.00");
-    assert_each_sale_stays_on_its_own_day(&mut shop);
-
-    shop.restart();
-    shop.login(OWNER, OWNER_PASSWORD);
-    assert_each_sale_stays_on_its_own_day(&mut shop);
-}
-
-// A cancelled sale's payments stay in the list, marked, so nobody adds them up as money kept.
 #[test]
 fn the_payment_list_marks_the_payments_of_cancelled_sales_and_debts() {
     let (mut shop, tea, cake) = shop_with_two_products();
     let undone = shop.sell(&[(tea, 1, "100.00")], "100.00", "cash", None);
     shop.sell(&[(cake, 1, "50.00")], "50.00", "cash", None);
-    // Two debts written by hand, each partly paid; the old shop had cancelled one of them.
     let kept = shop.debt("Ali", "20.00")["debt"]["id"]
         .as_i64()
         .expect("debt id");
@@ -244,4 +238,738 @@ fn the_payment_list_marks_the_payments_of_cancelled_sales_and_debts() {
             ("6.00", true),
         ]
     );
+}
+
+#[test]
+fn a_reversed_custom_date_range_is_refused_and_payments_filter_by_method() {
+    let (mut shop, tea, cake) = shop_with_two_products();
+    shop.sell(&[(tea, 1, "100.00")], "100.00", "cash", None);
+    shop.sell(&[(cake, 1, "50.00")], "50.00", "card", None);
+
+    let reversed = json!({"from_date": "2026-11-23", "to_date": "2026-11-22"});
+    assert_eq!(
+        shop.call_err("sales_report", reversed.clone()).0,
+        "validation"
+    );
+    assert_eq!(
+        shop.call_err("payments_history", reversed).0,
+        "validation"
+    );
+
+    let cash = shop
+        .call("payments_history", json!({"method": "cash"}))
+        .unwrap();
+    let card = shop
+        .call("payments_history", json!({"method": "card"}))
+        .unwrap();
+    assert_eq!(cash.as_array().unwrap().len(), 1);
+    assert_eq!(cash[0]["amount"], "100.00");
+    assert_eq!(card.as_array().unwrap().len(), 1);
+    assert_eq!(card[0]["amount"], "50.00");
+}
+
+fn assert_each_sale_stays_on_its_own_day(shop: &mut Shop) {
+    let first = day_report(shop, "2026-11-22");
+    assert_eq!(first["from_date"], "2026-11-21T21:00:00.000000Z");
+    assert_eq!(first["to_date"], "2026-11-22T20:59:59.999999Z");
+    assert_eq!(first["summary"]["total_sales"], "100.00");
+    assert_eq!(first["summary"]["order_count"], 1);
+    assert_eq!(first["split"]["cash"], "100.00");
+    assert_eq!(first["split"]["card"], "0.00");
+
+    let second = day_report(shop, "2026-11-23");
+    assert_eq!(second["from_date"], "2026-11-22T21:00:00.000000Z");
+    assert_eq!(second["to_date"], "2026-11-23T20:59:59.999999Z");
+    assert_eq!(second["summary"]["total_sales"], "50.00");
+    assert_eq!(second["summary"]["order_count"], 1);
+    assert_eq!(second["split"]["cash"], "0.00");
+    assert_eq!(second["split"]["card"], "50.00");
+
+    assert_eq!(orders_on(shop, "2026-11-22"), [1]);
+    assert_eq!(orders_on(shop, "2026-11-23"), [2]);
+}
+
+#[test]
+fn two_sales_one_microsecond_apart_across_local_midnight_stay_on_their_own_days() {
+    const LAST_INSTANT: &str = "2026-11-22T20:59:59.999999Z";
+    const MIDNIGHT: &str = "2026-11-22T21:00:00.000000Z";
+    let (mut shop, tea, cake) = shop_with_two_products();
+
+    shop.freeze_clock(LAST_INSTANT);
+    let before = shop.sell(&[(tea, 1, "100.00")], "100.00", "cash", None);
+    assert_eq!(before["sale"]["occurred_at"], LAST_INSTANT);
+    assert_eq!(shop.today_report()["summary"]["total_sales"], "100.00");
+
+    shop.freeze_clock(MIDNIGHT);
+    assert_eq!(shop.today_report()["summary"]["total_sales"], "0.00");
+    let after = shop.sell(&[(cake, 1, "50.00")], "50.00", "card", None);
+    assert_eq!(after["sale"]["occurred_at"], MIDNIGHT);
+    assert_eq!(shop.today_report()["summary"]["total_sales"], "50.00");
+    assert_each_sale_stays_on_its_own_day(&mut shop);
+
+    shop.restart();
+    shop.login(OWNER, OWNER_PASSWORD);
+    assert_each_sale_stays_on_its_own_day(&mut shop);
+}
+
+#[test]
+fn a_sale_near_midnight_has_one_date_everywhere_in_the_shop_zone() {
+    let mut shop = Shop::new();
+    shop.call("settings_save", json!({"values": {"language": "en"}}))
+        .expect("settings_save");
+    let soap = shop.product("Soap", &[("Bar", "4.00")])[0];
+    shop.freeze_clock("2026-12-05T21:30:00.000000Z"); // 00:30 on 6 December in Damascus
+    let sold = shop.sell(&[(soap, 1, "4.00")], "4.00", "card", None);
+    let id = sold["sale"]["id"].clone();
+    let count = |shop: &mut Shop, period: Value| {
+        shop.call("sales_report", period).expect("sales_report")["summary"]["order_count"]
+            .as_u64()
+            .expect("order count")
+    };
+
+    let receipt = shop
+        .call("document_get", json!({"kind": "receipt", "id": id}))
+        .unwrap();
+    assert_eq!(find_row(&receipt, "Date"), Some("06/12/2026 00:30"));
+    let today = shop.today_report();
+    assert_eq!(today["summary"]["order_count"], 1);
+    assert_eq!(today["from_date"], "2026-12-05T21:00:00.000000Z");
+    assert_eq!(
+        count(&mut shop, json!({"from_date": "2026-12-06", "to_date": "2026-12-06"})),
+        1
+    );
+    assert_eq!(
+        count(&mut shop, json!({"from_date": "2026-12-05", "to_date": "2026-12-05"})),
+        0
+    );
+    assert_eq!(orders_on(&mut shop, "2026-12-06").len(), 1);
+    assert_eq!(orders_on(&mut shop, "2026-12-05").len(), 0);
+
+    assert_eq!(
+        shop.call_err("settings_save", json!({"values": {"time_zone": "Mars/Base"}}))
+            .0,
+        "validation"
+    );
+    shop.call(
+        "settings_save",
+        json!({"values": {"time_zone": "Europe/London"}}),
+    )
+    .unwrap();
+    let receipt = shop
+        .call("document_get", json!({"kind": "receipt", "id": id}))
+        .unwrap();
+    assert_eq!(find_row(&receipt, "Date"), Some("05/12/2026 21:30"));
+    let today = shop.today_report();
+    assert_eq!(today["summary"]["order_count"], 1);
+    assert_eq!(today["from_date"], "2026-12-05T00:00:00.000000Z");
+    assert_eq!(
+        count(&mut shop, json!({"from_date": "2026-12-05", "to_date": "2026-12-05"})),
+        1
+    );
+    assert_eq!(
+        count(&mut shop, json!({"from_date": "2026-12-06", "to_date": "2026-12-06"})),
+        0
+    );
+    assert_eq!(orders_on(&mut shop, "2026-12-05").len(), 1);
+
+    assert_eq!(
+        shop.call_err(
+            "document_get",
+            json!({"kind": "receipt", "id": id, "utc_offset_minutes": 180})
+        )
+        .0,
+        "validation"
+    );
+}
+
+#[test]
+fn the_day_end_keeps_a_late_night_in_the_same_report_day() {
+    let mut shop = Shop::new();
+    shop.call("settings_save", json!({"values": {"language": "en"}}))
+        .expect("settings_save");
+    let soap = shop.product("Soap", &[("Bar", "4.00")])[0];
+    for wrong in ["06:30", "6:00", "07:00", "24:00", "02:60", ""] {
+        assert_eq!(
+            shop.call_err("settings_save", json!({"values": {"day_ends_at": wrong}}))
+                .0,
+            "validation",
+            "{wrong:?}"
+        );
+    }
+    shop.call("settings_save", json!({"values": {"day_ends_at": "06:00"}}))
+        .unwrap();
+    shop.call("settings_save", json!({"values": {"day_ends_at": "02:00"}}))
+        .unwrap();
+    shop.freeze_clock("2026-12-05T22:30:00.000000Z"); // 01:30 on 6 December: still the 5th
+    shop.sell(&[(soap, 1, "4.00")], "4.00", "card", None);
+    shop.freeze_clock("2026-12-05T23:30:00.000000Z"); // 02:30: the 6th has begun
+    shop.sell(&[(soap, 1, "4.00")], "4.00", "card", None);
+
+    let today = shop.today_report();
+    assert_eq!(today["summary"]["order_count"], 1);
+    assert_eq!(today["from_date"], "2026-12-05T23:00:00.000000Z");
+    let printed = shop
+        .call("document_get", json!({"kind": "report", "preset": "today"}))
+        .unwrap();
+    assert_eq!(find_row(&printed, "From"), Some("06/12/2026 02:00"));
+    assert_eq!(find_row(&printed, "To"), Some("07/12/2026 01:59"));
+
+    shop.freeze_clock("2026-12-05T22:45:00.000000Z"); // 01:45: the night of the 5th
+    let night = shop.today_report();
+    assert_eq!(night["summary"]["order_count"], 1);
+    assert_eq!(night["from_date"], "2026-12-04T23:00:00.000000Z");
+    assert_eq!(night["to_date"], "2026-12-05T22:59:59.999999Z");
+
+    let custom = day_report(&mut shop, "2026-12-06");
+    assert_eq!(custom["summary"]["order_count"], 2);
+}
+
+#[test]
+fn reports_filter_by_cashier_and_shift_and_break_down_each_cashier() {
+    let mut shop = Shop::new();
+    shop.call(
+        "settings_save",
+        json!({"values": {
+            "shop_name": "Test Shop",
+            "language": "en",
+            "receipt_header": "Welcome",
+            "receipt_footer": "Thank you",
+        }}),
+    )
+    .expect("settings_save");
+    shop.add_cashier("sara");
+    let owner_id = shop.call("auth_me", json!({})).expect("auth_me")["user"]["id"].clone();
+    let soap = shop.product("Soap", &[("Bar", "2.00")])[0];
+    shop.freeze_clock("2026-11-22T08:00:00.000000Z");
+    let drawer = shop.open_drawer("10.00");
+    shop.freeze_clock("2026-11-22T08:10:00.000000Z");
+    shop.sell(&[(soap, 2, "2.00")], "4.00", "cash", None);
+    shop.login("sara", "password2");
+    let sara_id = shop.call("auth_me", json!({})).expect("auth_me")["user"]["id"].clone();
+    shop.freeze_clock("2026-11-22T08:20:00.000000Z");
+    shop.sell(&[(soap, 3, "2.00")], "6.00", "card", None);
+    shop.freeze_clock("2026-11-22T08:30:00.000000Z");
+    shop.sell(&[(soap, 1, "2.00")], "2.00", "cash", None);
+    shop.freeze_clock("2026-11-22T08:40:00.000000Z");
+    shop.call(
+        "register_close",
+        json!({"id": drawer, "counted_total": "16.00"}),
+    )
+    .expect("register_close");
+    shop.login(OWNER, OWNER_PASSWORD);
+    shop.freeze_clock("2026-11-22T09:00:00.000000Z");
+    let late = shop.sell(&[(soap, 2, "2.00")], "4.00", "card", None);
+    shop.cancel(&late["sale"]["id"]).expect("cancel");
+
+    let report = shop.today_report();
+    assert_eq!(report["summary"]["total_sales"], "16.00");
+    assert_eq!(report["cashier"], Value::Null);
+    assert_eq!(report["shift"], Value::Null);
+    assert_eq!(
+        report["cashiers"],
+        json!([{"id": owner_id, "username": "owner"}, {"id": sara_id, "username": "sara"}])
+    );
+    assert_eq!(
+        report["by_cashier"],
+        json!([
+            {"user_id": owner_id, "username": "owner", "order_count": 2, "total_sales": "8.00",
+             "return_count": 1, "returns_total": "4.00", "cash_taken": "4.00", "card_taken": "4.00",
+             "cash_refunded": "0.00", "card_refunded": "4.00"},
+            {"user_id": sara_id, "username": "sara", "order_count": 2, "total_sales": "8.00",
+             "return_count": 0, "returns_total": "0.00", "cash_taken": "2.00", "card_taken": "6.00",
+             "cash_refunded": "0.00", "card_refunded": "0.00"},
+        ])
+    );
+
+    let sara = shop
+        .call(
+            "sales_report",
+            json!({"preset": "today", "cashier_id": sara_id}),
+        )
+        .expect("sales_report for sara");
+    assert_eq!(sara["cashier"], json!({"id": sara_id, "username": "sara"}));
+    assert_eq!(sara["summary"]["total_sales"], "8.00");
+    assert_eq!(sara["summary"]["order_count"], 2);
+    assert_eq!(sara["split"]["cash"], "2.00");
+    assert_eq!(sara["split"]["card"], "6.00");
+    assert_eq!(sara["returns"]["count"], 0);
+    assert_eq!(sara["by_cashier"].as_array().expect("rows").len(), 1);
+
+    let shift = shop
+        .call("sales_report", json!({"shift_id": drawer}))
+        .expect("sales_report for the shift");
+    assert_eq!(
+        shift["shift"],
+        json!({"id": drawer, "opened_at": "2026-11-22T08:00:00.000000Z",
+               "closed_at": "2026-11-22T08:40:00.000000Z", "opened_by_username": "owner"})
+    );
+    assert_eq!(shift["period_label"], "shift");
+    assert_eq!(shift["summary"]["total_sales"], "12.00");
+    assert_eq!(shift["summary"]["order_count"], 3);
+    assert_eq!(shift["returns"]["count"], 0);
+    let both = shop
+        .call(
+            "sales_report",
+            json!({"shift_id": drawer, "cashier_id": sara_id}),
+        )
+        .expect("sara in the shift");
+    assert_eq!(both["summary"]["total_sales"], "8.00");
+
+    for (input, code) in [
+        (json!({"shift_id": drawer, "preset": "today"}), "validation"),
+        (
+            json!({"shift_id": drawer, "from_date": "2026-11-22"}),
+            "validation",
+        ),
+        (json!({"shift_id": 999}), "not_found"),
+        (json!({"cashier_id": 999}), "not_found"),
+    ] {
+        assert_eq!(
+            shop.call_err("sales_report", input.clone()).0,
+            code,
+            "{input}"
+        );
+    }
+
+    let printed = shop
+        .call(
+            "document_get",
+            json!({"kind": "report", "shift_id": drawer, "cashier_id": sara_id}),
+        )
+        .unwrap();
+    let lines = printed["lines"].as_array().unwrap();
+    assert_eq!(
+        lines[..10],
+        [
+            json!({"type": "text", "text": "Test Shop", "align": "center", "size": "large", "bold": true}),
+            json!({"type": "text", "text": "Welcome", "align": "center", "size": "normal", "bold": false}),
+            json!({"type": "text", "text": "Sales report", "align": "center", "size": "normal", "bold": true}),
+            json!({"type": "text", "text": "Shift", "align": "center", "size": "normal", "bold": false}),
+            json!({"type": "row", "label": "From", "value": "22/11/2026 11:00", "bold": false}),
+            json!({"type": "row", "label": "To", "value": "22/11/2026 11:40", "bold": false}),
+            json!({"type": "row", "label": "Printed", "value": "22/11/2026 12:00", "bold": false}),
+            json!({"type": "row", "label": "Cashier", "value": "sara", "bold": false}),
+            json!({"type": "row", "label": "Shift", "value": format!("#{drawer} · owner"), "bold": false}),
+            json!({"type": "rule"}),
+        ]
+    );
+    assert!(lines.contains(&json!({"type": "text", "text": "By cashier", "align": "center", "size": "normal", "bold": true})));
+    assert!(lines.contains(&json!({"type": "text", "text": "sara", "align": "start", "size": "normal", "bold": true})));
+    assert_eq!(find_row(&printed, "Cash taken"), Some("2.00"));
+    assert_eq!(find_row(&printed, "Card taken"), Some("6.00"));
+}
+
+// docs/level-understanding.md — "What the owner does -> 4. See sales" (returns & collections on the day they happen)
+#[test]
+fn next_day_return_and_debt_collection_stay_on_their_own_days_and_leave_day_one_unchanged() {
+    let mut shop = Shop::new();
+    shop.freeze_clock("2026-06-15T09:00:00.000000Z");
+
+    let tea = shop.product("Tea", &[("Cup", "4.00")])[0];
+    let cake = shop.product("Cake", &[("Slice", "5.00")])[0];
+    let lina_id = shop
+        .call("customer_create", json!({"name": "Lina"}))
+        .expect("create Lina")["id"]
+        .as_i64()
+        .unwrap();
+
+    // Day 1: open drawer, cash sale 13.00, pay-later sale 15.00, close drawer at 53.00.
+    let d1 = shop.open_drawer("40.00");
+    let sale1 = shop.sell(&[(tea, 2, "4.00"), (cake, 1, "5.00")], "13.00", "cash", None);
+    let tea_item_id = sale1["sale"]["items"][0]["id"].as_i64().unwrap();
+    let sale2 = shop
+        .call(
+            "sale_create",
+            json!({
+                "client_reference": Uuid::new_v4().to_string(),
+                "lines": [{"variant": cake, "quantity": 3, "expected_unit_price": "5.00"}],
+                "method": "cash",
+                "amount_paid": "0.00",
+                "customer_id": lina_id,
+            }),
+        )
+        .expect("sale 2");
+    let lina_debt_id = shop.call("debts_list", json!({})).expect("debts")[0]["id"]
+        .as_i64()
+        .unwrap();
+    assert_eq!(sale2["sale"]["total"], "15.00");
+    shop.call("register_close", json!({"id": d1, "counted_total": "53.00"}))
+        .expect("close day 1");
+
+    // Day 2: open drawer matching Day 1 count, return 1 Tea (4.00 cash), collect 6.00 cash on Lina's debt.
+    shop.freeze_clock("2026-06-16T09:00:00.000000Z");
+    let d2_open = shop
+        .call(
+            "register_open",
+            json!({"client_reference": Uuid::new_v4().to_string(), "opening_float": "53.00"}),
+        )
+        .expect("open day 2");
+    assert_eq!(d2_open["session"]["opening_difference"], "0.00");
+    let d2 = d2_open["session"]["id"].as_i64().unwrap();
+
+    shop.call(
+        "sale_return",
+        json!({
+            "id": sale1["sale"]["id"],
+            "lines": [{"item_id": tea_item_id, "quantity": 1}],
+            "reason": "Next day return",
+            "client_reference": Uuid::new_v4().to_string(),
+        }),
+    )
+    .expect("day 2 return");
+    shop.receive(lina_debt_id, "6.00", "cash");
+
+    let d2_close = shop
+        .call("register_close", json!({"id": d2, "counted_total": "55.00"}))
+        .expect("close day 2");
+    assert_eq!(d2_close["summary"]["expected"], "55.00");
+    assert_eq!(d2_close["summary"]["difference"], "0.00");
+
+    // Day 1 report still holds its original figures with zero returns and zero collections.
+    let r1 = shop
+        .call(
+            "sales_report",
+            json!({"from_date": "2026-06-15", "to_date": "2026-06-15"}),
+        )
+        .expect("day 1 report");
+    assert_eq!(r1["summary"]["total_sales"], "28.00");
+    assert_eq!(r1["returns"]["count"], 0);
+    assert_eq!(r1["returns"]["total"], "0.00");
+    assert_eq!(r1["net_sales"], "28.00");
+    assert_eq!(r1["collections"]["total"], "0.00");
+
+    // Day 2 report records the return (-4.00 net sales) and the 6.00 collection.
+    let r2 = shop
+        .call(
+            "sales_report",
+            json!({"from_date": "2026-06-16", "to_date": "2026-06-16"}),
+        )
+        .expect("day 2 report");
+    assert_eq!(r2["summary"]["total_sales"], "0.00");
+    assert_eq!(r2["returns"]["count"], 1);
+    assert_eq!(r2["returns"]["total"], "4.00");
+    assert_eq!(r2["returns"]["cash"], "4.00");
+    assert_eq!(r2["net_sales"], "-4.00");
+    assert_eq!(r2["collections"]["sale_payments"], "6.00");
+    assert_eq!(r2["collections"]["total"], "6.00");
+
+    // Combined two-day report reconciles net sales (28 - 4 = 24) and net Tea quantity (2 - 1 = 1).
+    let combined = shop
+        .call(
+            "sales_report",
+            json!({"from_date": "2026-06-15", "to_date": "2026-06-16"}),
+        )
+        .expect("combined report");
+    assert_eq!(combined["summary"]["total_sales"], "28.00");
+    assert_eq!(combined["returns"]["total"], "4.00");
+    assert_eq!(combined["net_sales"], "24.00");
+    assert_eq!(combined["collections"]["total"], "6.00");
+    let best = combined["best_sellers"].as_array().unwrap();
+    let tea_best = find_by_str(best, "product_name", "Tea");
+    assert_eq!(tea_best["quantity_sold"], 1);
+    assert_eq!(tea_best["revenue"], "4.00");
+
+    // Day 1 closed session remains untouched.
+    let sessions = shop.call("register_sessions", json!({})).expect("sessions");
+    let day1_session = sessions
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"].as_i64() == Some(d1))
+        .unwrap();
+    assert_eq!(day1_session["expected_total"], "53.00");
+    assert_eq!(day1_session["closing_count"], "53.00");
+}
+
+// docs/level-understanding.md — "4. See sales" (Today, This week, This month) & ESSENTIALS-PLAN.md Phase 6 "Day end for late shops"
+#[test]
+fn report_presets_separate_today_this_week_this_month_and_late_night_month_boundary() {
+    let mut shop = Shop::new();
+    let item = shop.product("Item", &[("Unit", "1.00")])[0];
+
+    // Last month (May 31): 100.00
+    shop.freeze_clock("2026-05-31T09:00:00.000000Z");
+    shop.sell(&[(item, 100, "1.00")], "100.00", "card", None);
+
+    // Earlier this month, outside this week (June 5): 50.00
+    shop.freeze_clock("2026-06-05T09:00:00.000000Z");
+    shop.sell(&[(item, 50, "1.00")], "50.00", "card", None);
+
+    // Yesterday, inside this week (Tuesday June 16): 20.00
+    shop.freeze_clock("2026-06-16T09:00:00.000000Z");
+    shop.sell(&[(item, 20, "1.00")], "20.00", "card", None);
+
+    // Today (Wednesday June 17): 10.00
+    shop.freeze_clock("2026-06-17T09:00:00.000000Z");
+    shop.sell(&[(item, 10, "1.00")], "10.00", "card", None);
+
+    assert_eq!(
+        shop.call("sales_report", json!({"preset": "today"})).unwrap()["summary"]["total_sales"],
+        "10.00"
+    );
+    assert_eq!(
+        shop.call("sales_report", json!({"preset": "this_week"})).unwrap()["summary"]["total_sales"],
+        "30.00"
+    );
+    assert_eq!(
+        shop.call("sales_report", json!({"preset": "this_month"})).unwrap()["summary"]["total_sales"],
+        "80.00"
+    );
+    assert_eq!(
+        shop.call("sales_report", json!({"preset": "allTime"})).unwrap()["summary"]["total_sales"],
+        "180.00"
+    );
+
+    // Late-night month boundary with day_ends_at = 03:00 in Asia/Damascus (UTC+3):
+    // 2026-06-30 22:30 UTC == 2026-07-01 01:30 Damascus, still before 03:00 -> still June!
+    shop.call("settings_save", json!({"values": {"day_ends_at": "03:00"}}))
+        .expect("day_ends_at 03:00");
+    shop.freeze_clock("2026-06-30T22:30:00.000000Z");
+    shop.sell(&[(item, 7, "1.00")], "7.00", "card", None);
+    assert_eq!(
+        shop.call("sales_report", json!({"preset": "this_month"})).unwrap()["summary"]["total_sales"],
+        "87.00"
+    );
+
+    // At 2026-07-01 00:00 UTC == 2026-07-01 03:00 Damascus, the new business month starts.
+    shop.freeze_clock("2026-07-01T00:00:00.000000Z");
+    assert_eq!(
+        shop.call("sales_report", json!({"preset": "this_month"})).unwrap()["summary"]["total_sales"],
+        "0.00"
+    );
+}
+
+// docs/level-understanding.md — "4. See sales" ("the top ten items by quantity sold less quantity returned")
+#[test]
+fn top_ten_best_sellers_caps_at_ten_ranks_by_net_quantity() {
+    let mut shop = Shop::new();
+    shop.freeze_clock("2026-06-15T10:00:00.000000Z");
+
+    let mut variant_ids = Vec::new();
+    for i in 1..=12 {
+        let name = format!("Item{i:02}");
+        variant_ids.push(shop.product(&name, &[("Unit", "1.00")])[0]);
+    }
+
+    // Sell Item01 qty 1, Item02 qty 2, ..., Item12 qty 12.
+    let mut sale_id_11 = None;
+    let mut item_id_11 = None;
+    let mut sale_id_12 = None;
+    let mut item_id_12 = None;
+    for (idx, &variant) in variant_ids.iter().enumerate() {
+        let qty = (idx + 1) as i64;
+        let total = format!("{qty}.00");
+        let sale = shop.sell(&[(variant, qty, "1.00")], &total, "card", None);
+        if qty == 11 {
+            sale_id_11 = Some(sale["sale"]["id"].clone());
+            item_id_11 = Some(sale["sale"]["items"][0]["id"].as_i64().unwrap());
+        }
+        if qty == 12 {
+            sale_id_12 = Some(sale["sale"]["id"].clone());
+            item_id_12 = Some(sale["sale"]["items"][0]["id"].as_i64().unwrap());
+        }
+    }
+
+    // Return all 11 of Item11 (net 0) and 10 of Item12 (net 2).
+    shop.call(
+        "sale_return",
+        json!({
+            "id": sale_id_11.unwrap(),
+            "lines": [{"item_id": item_id_11.unwrap(), "quantity": 11}],
+            "reason": "Full return",
+            "client_reference": Uuid::new_v4().to_string(),
+        }),
+    )
+    .expect("return item11");
+    shop.call(
+        "sale_return",
+        json!({
+            "id": sale_id_12.unwrap(),
+            "lines": [{"item_id": item_id_12.unwrap(), "quantity": 10}],
+            "reason": "Partial return",
+            "client_reference": Uuid::new_v4().to_string(),
+        }),
+    )
+    .expect("return item12");
+
+    let report = shop.today_report();
+    let best = report["best_sellers"].as_array().unwrap();
+    assert_eq!(best.len(), 10, "best_sellers must cap at top 10");
+    assert_eq!(best[0]["product_name"], "Item10");
+    assert_eq!(best[0]["quantity_sold"], 10);
+
+    let names: Vec<&str> = best
+        .iter()
+        .map(|b| b["product_name"].as_str().unwrap())
+        .collect();
+    assert!(!names.contains(&"Item01"), "lowest net qty Item01 should fall outside top 10");
+    let item12 = best
+        .iter()
+        .find(|b| b["product_name"] == "Item12")
+        .expect("Item12 with net qty 2 should appear in top 10");
+    assert_eq!(item12["quantity_sold"], 2);
+    assert_eq!(item12["revenue"], "2.00");
+}
+
+// ESSENTIALS-PLAN.md Phase 6 — "sales_report" (cashier_id isolates sales, returns, collections, and manual debts)
+#[test]
+fn cashier_filtered_report_isolates_sales_returns_collections_and_manual_debts_per_actor() {
+    let mut shop = Shop::new();
+    shop.freeze_clock("2026-06-15T10:00:00.000000Z");
+    shop.add_cashier("maya");
+
+    let users = shop.call("users_list", json!({})).expect("users");
+    let id_of = |name: &str| -> i64 {
+        users
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|u| u["username"] == name)
+            .unwrap()["id"]
+            .as_i64()
+            .unwrap()
+    };
+    let owner_id = id_of(OWNER);
+    let maya_id = id_of("maya");
+
+    let item = shop.product("Meal", &[("Plate", "1.00")])[0];
+    let zaid_id = shop
+        .call("customer_create", json!({"name": "Zaid"}))
+        .expect("zaid")["id"]
+        .as_i64()
+        .unwrap();
+
+    // Maya opens drawer, sells 10.00 cash + 20.00 pay-later, collects 5.00 cash.
+    shop.login("maya", "password2");
+    shop.open_drawer("50.00");
+    let sale1 = shop.sell(&[(item, 10, "1.00")], "10.00", "cash", None);
+    let s1_item = sale1["sale"]["items"][0]["id"].as_i64().unwrap();
+    shop.call(
+        "sale_create",
+        json!({
+            "client_reference": Uuid::new_v4().to_string(),
+            "lines": [{"variant": item, "quantity": 20, "expected_unit_price": "1.00"}],
+            "method": "cash",
+            "amount_paid": "0.00",
+            "customer_id": zaid_id,
+        }),
+    )
+    .expect("maya pay later");
+    let zaid_debt = shop.call("debts_list", json!({})).unwrap()[0]["id"]
+        .as_i64()
+        .unwrap();
+    shop.receive(zaid_debt, "5.00", "cash");
+
+    // Owner sells 15.00 card, adds 8.00 manual debt, collects 4.00 card, returns 3.00 cash on maya's Sale 1.
+    shop.login(OWNER, OWNER_PASSWORD);
+    shop.sell(&[(item, 15, "1.00")], "15.00", "card", None);
+    shop.call(
+        "debt_create",
+        json!({"client_reference": Uuid::new_v4().to_string(), "customer_id": zaid_id, "original_amount": "8.00"}),
+    )
+    .expect("owner manual debt");
+    shop.receive(zaid_debt, "4.00", "card");
+    shop.call(
+        "sale_return",
+        json!({
+            "id": sale1["sale"]["id"],
+            "lines": [{"item_id": s1_item, "quantity": 3}],
+            "reason": "Partial refund",
+            "client_reference": Uuid::new_v4().to_string(),
+        }),
+    )
+    .expect("owner return");
+
+    let maya_report = shop
+        .call("sales_report", json!({"preset": "today", "cashier_id": maya_id}))
+        .expect("maya report");
+    assert_eq!(maya_report["cashier"]["username"], "maya");
+    assert_eq!(maya_report["summary"]["order_count"], 2);
+    assert_eq!(maya_report["summary"]["total_sales"], "30.00");
+    assert_eq!(maya_report["collections"]["total"], "5.00");
+    assert_eq!(maya_report["returns"]["total"], "0.00");
+    assert_eq!(maya_report["net_sales"], "30.00");
+    assert_eq!(maya_report["manual_debts"]["total"], "0.00");
+
+    let owner_report = shop
+        .call("sales_report", json!({"preset": "today", "cashier_id": owner_id}))
+        .expect("owner report");
+    assert_eq!(owner_report["cashier"]["username"], OWNER);
+    assert_eq!(owner_report["summary"]["order_count"], 1);
+    assert_eq!(owner_report["summary"]["total_sales"], "15.00");
+    assert_eq!(owner_report["collections"]["total"], "4.00");
+    assert_eq!(owner_report["returns"]["total"], "3.00");
+    assert_eq!(owner_report["returns"]["cash"], "3.00");
+    assert_eq!(owner_report["net_sales"], "12.00");
+    assert_eq!(owner_report["manual_debts"]["count"], 1);
+    assert_eq!(owner_report["manual_debts"]["total"], "8.00");
+
+    let all_report = shop.today_report();
+    assert_eq!(all_report["summary"]["total_sales"], "45.00");
+    assert_eq!(all_report["collections"]["total"], "9.00");
+    assert_eq!(all_report["returns"]["total"], "3.00");
+    assert_eq!(all_report["net_sales"], "42.00");
+    assert_eq!(all_report["manual_debts"]["total"], "8.00");
+}
+
+// ESSENTIALS-PLAN.md Phase 6 — "One shop time" & "Day end for late shops"
+// Bad day-end values, the 02:00 window with its printed From/To rows, calendar-day dates, a bad time
+// zone and the refused `utc_offset_minutes` are checked in `the_day_end_keeps_a_late_night_in_the_same_report_day`
+// and `a_sale_near_midnight_has_one_date_everywhere_in_the_shop_zone`; this test keeps what they do not.
+#[test]
+fn daily_copies_use_calendar_dates_and_resetting_the_day_end_or_switching_to_utc_moves_the_sale() {
+    let mut shop = Shop::new();
+    shop.freeze_clock("2026-06-15T10:00:00.000000Z"); // 13:00 on 2026-06-15 in Asia/Damascus (UTC+3)
+
+    // The shop day now ends at 02:00. This first write of 2026-06-15 makes that day's copy.
+    shop.call(
+        "settings_save",
+        json!({"values": {"day_ends_at": "02:00", "language": "en"}}),
+    )
+    .expect("set day_ends_at 02:00");
+
+    // 2026-06-15 22:30 UTC is 2026-06-16 01:30 in Asia/Damascus: a new calendar day, but still
+    // before the 02:00 day end. This is the first write of that calendar day.
+    shop.freeze_clock("2026-06-15T22:30:00.000000Z");
+    let tea = shop.product("Tea", &[("Cup", "4.00")])[0];
+    let sale = shop.sell(&[(tea, 1, "4.00")], "4.00", "card", None);
+
+    // The daily copy is named by the calendar date, ignoring day_ends_at: there is a second copy for
+    // 2026-06-16 even though the shop day is still 2026-06-15.
+    let copies = shop.call("daily_copies_list", json!({})).expect("daily copies");
+    let copies = copies.as_array().unwrap();
+    assert_eq!(copies.len(), 2, "{copies:?}");
+    assert!(
+        copies[0]["name"].as_str().unwrap().contains("20260616"),
+        "newest daily copy should use calendar date 20260616: {copies:?}"
+    );
+    assert!(
+        copies[1]["name"].as_str().unwrap().contains("20260615"),
+        "older daily copy should use calendar date 20260615: {copies:?}"
+    );
+
+    // With the default 00:00 day end, 01:30 on 16 June is already the 16th's business day.
+    shop.call("settings_save", json!({"values": {"day_ends_at": "00:00"}}))
+        .expect("set day_ends_at 00:00");
+    let today = shop.today_report();
+    assert_eq!(today["from_date"], "2026-06-15T21:00:00.000000Z"); // 16 June 00:00 in Damascus
+    assert_eq!(today["summary"]["total_sales"], "4.00");
+
+    // Switching shop time_zone to UTC places the 22:30 UTC sale on 2026-06-15 (and off 2026-06-16).
+    let report_of = |shop: &mut Shop, day: &str| {
+        shop.call("sales_report", json!({"from_date": day, "to_date": day}))
+            .unwrap_or_else(|error| panic!("report for {day}: {error}"))
+    };
+    shop.call("settings_save", json!({"values": {"time_zone": "UTC"}}))
+        .expect("switch to UTC");
+    assert_eq!(report_of(&mut shop, "2026-06-15")["summary"]["total_sales"], "4.00");
+    assert_eq!(report_of(&mut shop, "2026-06-16")["summary"]["total_sales"], "0.00");
+
+    // Document receipt shows UTC time 15/06/2026 22:30.
+    let doc = doc_text(
+        &shop
+            .call("document_get", json!({"kind": "receipt", "id": sale["sale"]["id"]}))
+            .expect("utc receipt"),
+    );
+    assert!(doc.contains("15/06/2026 22:30"), "receipt should show UTC time:\n{doc}");
 }

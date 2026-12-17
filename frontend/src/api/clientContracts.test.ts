@@ -3,8 +3,10 @@
 // request. That is checked against a real database in src-tauri/tests.
 import { beforeEach, expect, test, vi } from 'vitest'
 import { fake } from '../test/fakeInvoke'
+import { memoryStorage } from '../test/memoryStorage'
 import { api, apiErrorCode, clearSession, currentSession, setSession } from './client'
-import { commandSchemas, type CommandName } from './contracts'
+import { appStatusSchema, commandSchemas, idSchema, type CommandName } from './contracts'
+import { createRecorder } from './recorded'
 
 vi.mock('@tauri-apps/api/core', () => import('../test/fakeInvoke'))
 
@@ -21,7 +23,7 @@ beforeEach(() => {
   clearSession()
 })
 
-test('client contract: sign in, add a cashier, reset the password and read the audit entry', async () => {
+test('client contract: sign in, staff management, password change, and audit', async () => {
   const login = { session_id: sessionId, user: owner, locked: false }
   const credentials = { username: 'owner', password: 'morning9' }
   fake.reply('auth_login', login)
@@ -35,6 +37,7 @@ test('client contract: sign in, add a cashier, reset the password and read the a
   const cashier = { id: 14, username: input.username, role: 'user', is_active: true, must_change_password: true, is_admin: false }
   const disabled = { ...cashier, is_active: false }
   const reset = { user: cashier, reauthenticate: false }
+  const replacement = { session_id: '83e52554-991e-4b00-bb84-07883c46cbfe', user: owner, locked: false }
   const audit = [{
     id: 20, user: 1, username: 'owner', action: 'update', entity_type: 'user',
     entity_id: 14, entity_label: 'ليلى', occurred_at: time, details: '{"password_reset":true}',
@@ -42,6 +45,7 @@ test('client contract: sign in, add a cashier, reset the password and read the a
   fake.reply('user_create', cashier)
   fake.reply('users_list', [owner, cashier])
   fake.reply('auth_reset_password', reset)
+  fake.reply('auth_change_password', replacement)
   fake.reply('audit_list', audit)
   fake.reply('user_update', disabled)
   fake.reply('auth_logout', null)
@@ -50,6 +54,8 @@ test('client contract: sign in, add a cashier, reset the password and read the a
   await expect(api.listPosUsers()).resolves.toEqual([owner, cashier])
   await expect(api.resetPassword(14, 'newpass8')).resolves.toEqual(reset)
   expectOwnerRequest('auth_reset_password', { user_id: 14, new_password: 'newpass8' })
+  await expect(api.changePassword('morning9', 'evening8')).resolves.toEqual(replacement)
+  expectOwnerRequest('auth_change_password', { current: 'morning9', new_password: 'evening8' })
   const filter = { action: 'update', entity_type: 'user', limit: 1 }
   await expect(api.allAudit(filter)).resolves.toEqual(audit)
   expectOwnerRequest('audit_list', filter)
@@ -57,14 +63,6 @@ test('client contract: sign in, add a cashier, reset the password and read the a
   expectOwnerRequest('user_update', { id: 14, is_active: false })
   await expect(api.logout()).resolves.toBeNull()
   expectOwnerRequest('auth_logout', {})
-})
-
-test('client contract: changing the password returns the replacement session', async () => {
-  setSession(sessionId)
-  const replacement = { session_id: '83e52554-991e-4b00-bb84-07883c46cbfe', user: owner, locked: false }
-  fake.reply('auth_change_password', replacement)
-  await expect(api.changePassword('morning9', 'evening8')).resolves.toEqual(replacement)
-  expectOwnerRequest('auth_change_password', { current: 'morning9', new_password: 'evening8' })
 })
 
 test('client contract: a new size, turning a product off and a forced removal', async () => {
@@ -145,20 +143,24 @@ test('client contract: the debt screen sends the Arabic customer and exact amoun
   expectOwnerRequest('debt_delete', { id: 8 })
 })
 
-test('client contract: preview and print send the same receipt request', async () => {
+test('client contract: settings, receipt preview and printing send the owner session', async () => {
   setSession(sessionId)
   const printer = { name: 'Till 80 mm', is_default: true }
   const settings = [{ key: 'printer_name', value: printer.name, updated_at: time }]
+  const savedFooter = [{ key: 'receipt_footer', value: 'شكراً لزيارتكم', updated_at: time }]
   const receipt = { kind: 'receipt', id: 41, utc_offset_minutes: 180 } satisfies Parameters<typeof api.getDocument>[0]
   const doc = { lines: [
     { type: 'text', text: 'بقالة الياسمين', align: 'center', size: 'large', bold: true },
     { type: 'row', label: 'الإجمالي', value: '7.05', bold: true },
   ] }
   fake.reply('settings_get', settings)
+  fake.reply('settings_save', savedFooter)
   fake.reply('printers_list', [printer])
   fake.reply('document_get', doc)
   fake.reply('print_document', { printed: true })
   await expect(api.getSettings()).resolves.toEqual(settings)
+  await expect(api.saveSettings({ receipt_footer: 'شكراً لزيارتكم' })).resolves.toEqual(savedFooter)
+  expectOwnerRequest('settings_save', { values: { receipt_footer: 'شكراً لزيارتكم' } })
   await expect(api.printersList()).resolves.toEqual([printer])
   await expect(api.getDocument(receipt)).resolves.toEqual(doc)
   await expect(api.printDocument(receipt)).resolves.toEqual({ printed: true })
@@ -166,34 +168,9 @@ test('client contract: preview and print send the same receipt request', async (
   expectOwnerRequest('print_document', receipt)
 })
 
-test('client contract: setup and import are public calls, backup sends the owner session', async () => {
+test('client contract: setup, legacy import and backup', async () => {
   const form = { shop_name: 'Corner Shop', currency: 'JOD', language: 'en', username: 'owner', password: 'morning9' } satisfies Parameters<typeof api.setupCreate>[0]
   const ready = { state: 'ready', schema_version: 2, dataset_epoch: '3f2b8c1e-5a47-4d9b-9c3e-7a1d2e4f6b80', reason: null }
-  const importInput = { candidate_id: '72ab26fb-1521-4bc0-9af3-bc718b14fe99', username: 'owner', password: 'morning9' }
-  const backup = {
-    path: 'E:\\Backups\\corner-shop.sqlite3',
-    sha256: '1a3c5473dad29f9fca1c02f07d118d2afc393a453e2f2ca69874e2b56108c642',
-    schema_version: 2,
-    created_at: time,
-  }
-  fake.reply('import_prepare', null)
-  fake.fail('import_apply', { code: 'candidate_expired', message: 'Prepare the candidate again.' })
-  const created = { ...ready, recovery_code: '7K3M-0QX9-B2RT-H8VW' }
-  fake.reply('setup_create', created)
-  fake.reply('backup_create', backup)
-  await expect(api.importPrepare({ language: 'en' })).resolves.toBeNull()
-  expect(fake.calls('import_prepare')).toEqual([{ input: { language: 'en' } }])
-  const expired = await api.importApply(importInput).catch((error: unknown) => error)
-  expect(apiErrorCode(expired)).toBe('candidate_expired')
-  expect(fake.calls('import_apply')).toEqual([{ input: importInput }])
-  await expect(api.setupCreate(form)).resolves.toEqual(created)
-  expect(fake.calls('setup_create')).toEqual([{ input: form }])
-  setSession(sessionId)
-  await expect(api.backupCreate()).resolves.toEqual(backup)
-  expectOwnerRequest('backup_create', {})
-})
-
-test('client contract: an old-shop preview and a successful import pass their reply checks', async () => {
   const preview = {
     candidate_id: '72ab26fb-1521-4bc0-9af3-bc718b14fe99',
     kind: 'legacy_import',
@@ -206,20 +183,193 @@ test('client contract: an old-shop preview and a successful import pass their re
     report_path: 'C:\\Temp\\import-report.json',
     requires_owner_login: true,
   }
-  const ready = { state: 'ready', schema_version: 2, dataset_epoch: '3f2b8c1e-5a47-4d9b-9c3e-7a1d2e4f6b80', reason: null }
-  const input = { candidate_id: preview.candidate_id, username: 'abu_ali', password: 'OldOwner#2026' }
+  const importInput = { candidate_id: preview.candidate_id, username: 'abu_ali', password: 'OldOwner#2026' }
+  const backup = {
+    path: 'E:\\Backups\\corner-shop.sqlite3',
+    sha256: '1a3c5473dad29f9fca1c02f07d118d2afc393a453e2f2ca69874e2b56108c642',
+    schema_version: 2,
+    created_at: time,
+  }
+  const created = { ...ready, recovery_code: '7K3M-0QX9-B2RT-H8VW' }
+
+  fake.reply('import_prepare', null)
+  await expect(api.importPrepare({ language: 'en' })).resolves.toBeNull()
+  expect(fake.calls('import_prepare')).toEqual([{ input: { language: 'en' } }])
+
+  fake.fail('import_apply', { code: 'candidate_expired', message: 'Prepare the candidate again.' })
+  const expired = await api.importApply(importInput).catch((error: unknown) => error)
+  expect(apiErrorCode(expired)).toBe('candidate_expired')
+
   fake.reply('import_prepare', preview)
   fake.reply('import_apply', ready)
-
   await expect(api.importPrepare({ language: 'ar' })).resolves.toEqual(preview)
-  await expect(api.importApply(input)).resolves.toEqual(ready)
-  expect(fake.calls('import_apply')).toEqual([{ input }])
+  await expect(api.importApply(importInput)).resolves.toEqual(ready)
   expect(currentSession()).toBeNull()
 
   // "ready" without a data set id is not a shop status: it is refused, not trusted.
   fake.reply('import_apply', { ...ready, dataset_epoch: null })
-  const broken = await api.importApply(input).catch((error: unknown) => error)
+  const broken = await api.importApply(importInput).catch((error: unknown) => error)
   expect(apiErrorCode(broken)).toBe('invalid_response')
+
+  fake.reply('setup_create', created)
+  await expect(api.setupCreate(form)).resolves.toEqual(created)
+  expect(fake.calls('setup_create')).toEqual([{ input: form }])
+
+  setSession(sessionId)
+  fake.reply('backup_create', backup)
+  await expect(api.backupCreate()).resolves.toEqual(backup)
+  expectOwnerRequest('backup_create', {})
+})
+
+test('client contract: first-run restore sends public calls and holds no session', async () => {
+  const epoch = '3f2b8c1e-5a47-4d9b-9c3e-7a1d2e4f6b80'
+  const recovery = { state: 'recovery', schema_version: 2, dataset_epoch: null, reason: 'corrupt_database' }
+  const ready = { state: 'ready', schema_version: 2, dataset_epoch: epoch, reason: null }
+  const copyTime = '2026-11-27T15:31:42.123000Z'
+  const name = 'daily-2026-11-27.sqlite3'
+  const preview = {
+    candidate_id: '72ab26fb-1521-4bc0-9af3-bc718b14fe99',
+    kind: 'backup_restore',
+    source_filename: name,
+    schema_version: 2,
+    backup_created_at: copyTime,
+    shop_name: 'بقالة الياسمين',
+    counts: { products: 12, sales: 47, users: 2, open_debts: 3 },
+    anomalies: [],
+    report_path: '',
+    requires_owner_login: true,
+  }
+  fake.reply('app_status', recovery)
+  fake.reply('daily_copies_list', [{ name, created_at: copyTime }])
+  fake.reply('restore_prepare', preview)
+  fake.reply('restore_apply', ready)
+  fake.reply('recovery_retry', ready)
+
+  await expect(api.appStatus()).resolves.toEqual(recovery)
+  expect(fake.calls('app_status')).toEqual([{ input: {} }])
+  await expect(api.dailyCopiesList()).resolves.toEqual([{ name, created_at: copyTime }])
+  await expect(api.restorePrepare({ daily_copy: name })).resolves.toEqual(preview)
+  const credentials = { username: 'owner', password: 'morning9' }
+  const input = { candidate_id: preview.candidate_id, ...credentials }
+  await expect(api.restoreApply(input)).resolves.toEqual(ready)
+  expect(fake.calls('restore_prepare')).toEqual([{ input: { daily_copy: name } }])
+  expect(fake.calls('restore_apply')).toEqual([{ input }])
+  expect(currentSession()).toBeNull()
+  await expect(api.recoveryRetry()).resolves.toEqual(ready)
+  expect(fake.calls('recovery_retry')).toEqual([{ input: {} }])
+})
+
+// The same sequence runs against a real shop in src-tauri/tests/drawer.rs.
+test('client contract: drawer close, blind current check, and history reads', async () => {
+  setSession(sessionId)
+  const opened = '2026-11-29T08:30:00.000000Z'
+  const closed = '2026-11-29T16:30:00.000000Z'
+  const session = {
+    id: 6, status: 'closed', opened_at: opened, closed_at: closed,
+    opening_float: '25.00', opening_difference: '-1.50', closing_count: '20.00', expected_total: '20.25', difference: '-0.25',
+    opened_by: 7, opened_by_username: 'sara', closed_by: 7, closed_by_username: 'sara',
+    opening_note: '', closing_note: 'عد المساء',
+  }
+  const summary = {
+    opening: '25.00', sales_cash_total: '0.00', sales_cash_count: 0,
+    debt_cash_total: '0.00', debt_cash_count: 0, cash_in_total: '0.00',
+    cash_out_total: '4.75', expected: '20.25', counted: '20.00', difference: '-0.25',
+  }
+  const movement = {
+    id: 17, session: 6, kind: 'cash_out', amount: '4.75', reason: 'أكياس ورقية', method: 'cash',
+    sale: null, sale_payment: null, debt_payment: null, created_by: 7, occurred_at: opened,
+  }
+  const current = { session: null, summary: null, last_counted_total: '20.00' }
+  fake.reply('register_close', { session, summary, duplicate: false })
+  fake.reply('register_current', current)
+  fake.reply('register_sessions', [session])
+  fake.reply('register_movements', [movement])
+
+  await expect(api.closeRegister(6, '20.00', 'عد المساء')).resolves.toEqual({ session, summary, duplicate: false })
+  await expect(api.getCurrentRegister()).resolves.toEqual(current)
+  await expect(api.getCurrentRegister({ blind: true })).resolves.toEqual(current)
+  await expect(api.allRegisterSessions()).resolves.toEqual([session])
+  await expect(api.allRegisterMovements(6)).resolves.toEqual([movement])
+  await expect(api.allRegisterMovements()).resolves.toEqual([movement])
+  expectOwnerRequest('register_close', { id: 6, counted_total: '20.00', note: 'عد المساء' })
+  expect(fake.calls('register_current')).toEqual([
+    { request: { session_id: sessionId, input: {} } },
+    { request: { session_id: sessionId, input: { blind: true } } },
+  ])
+  expect(fake.calls('register_movements')).toEqual([
+    { request: { session_id: sessionId, input: { session: 6 } } },
+    { request: { session_id: sessionId, input: {} } },
+  ])
+})
+
+// The shop's own behaviour is checked in src-tauri/tests (cancellations_and_returns.rs, reports.rs).
+test('client contract: history cancellation and the day report send the order and the date', async () => {
+  const reference = '0b1f6a3e-8c2d-4e5f-9a7b-1c3d5e7f9a2b'
+  const ready = appStatusSchema.parse({
+    state: 'ready', schema_version: 1, dataset_epoch: '3f2b8c1e-5a47-4d9b-9c3e-7a1d2e4f6b80', reason: null,
+  })
+  if (ready.state !== 'ready') throw new Error('the fixture must be a ready status')
+  fake.reply('app_status', ready)
+  await api.appStatus()
+  setSession(sessionId, idSchema.parse(7))
+
+  const saleInput = {
+    client_reference: reference,
+    lines: [{ variant: 3, quantity: 1, expected_unit_price: '10.00' }],
+    method: 'cash' as const,
+    amount_paid: '10.00',
+  }
+  const sale = {
+    id: 41, order_number: 12, occurred_at: '2026-11-22T10:15:00.000000Z',
+    total: '10.00', status: 'paid', method: 'cash', amount_paid: '10.00', remaining: '0.00',
+    created_by: 7, created_by_username: 'ali', is_cancelled: false, client_reference: reference, notes: '',
+    items: [{
+      id: 80, sale: 41, product: 5, product_name: 'Tea', variant: 3, variant_name: 'Large',
+      unit_price: '10.00', quantity: 1, line_total: '10.00',
+    }],
+    returns: [],
+    payments: [{
+      id: 90, sale: 41, amount: '10.00', method: 'cash', occurred_at: '2026-11-22T10:15:00.000000Z',
+      recorded_by: 7, cash_attached: true,
+    }],
+  }
+  const foundAgain = { sale, duplicate: true, cash_attached: true }
+  const report = {
+    period_label: 'custom',
+    from_date: '2026-11-21T21:00:00.000000Z',
+    to_date: '2026-11-22T20:59:59.999999Z',
+    summary: {
+      total_sales: '0.00', order_count: 0, average_order: '0.00', total_items_sold: 0,
+      total_paid: '0.00', total_remaining: '0.00',
+    },
+    cancelled: { count: 1, total: '10.00' },
+    returns: { count: 1, total: '10.00', debt_reduced: '0.00', cash: '10.00', card: '0.00', other: '0.00' },
+    net_sales: '-10.00',
+    best_sellers: [{ product_id: 5, product_name: 'Tea', variant_id: 3, variant_name: 'Large', quantity_sold: -1, revenue: '-10.00' }],
+    split: { cash: '0.00', card: '0.00', other: '0.00', pay_later: '0.00' },
+    by_status: {},
+    collections: { debt_payments: '0.00', sale_payments: '0.00', total: '0.00' },
+    manual_debts: { count: 0, total: '0.00' },
+  }
+  const date = { from_date: '2026-11-22', to_date: '2026-11-22' }
+  const cancelInput = { id: 41, reason: 'Wrong size', client_reference: reference }
+  const cancelResult = { sale: { ...sale, is_cancelled: true }, return_entry: null, duplicate: true }
+
+  fake.reply('operation_lookup', { state: 'committed', command: 'sale_create', result: foundAgain })
+  fake.reply('sales_list', [sale])
+  fake.reply('sale_cancel', cancelResult)
+  fake.reply('sales_report', report)
+
+  await expect(api.operationLookup('sale_create', saleInput)).resolves.toEqual({
+    state: 'committed', command: 'sale_create', result: foundAgain,
+  })
+  await expect(api.allSales({ ...date, search: '12' })).resolves.toEqual([sale])
+  expectOwnerRequest('sales_list', { ...date, search: '12' })
+  await expect(createRecorder({ dataset_epoch: ready.dataset_epoch, user_id: idSchema.parse(7) }, memoryStorage())
+    .run('sale_cancel', cancelInput)).resolves.toEqual(cancelResult)
+  expectOwnerRequest('sale_cancel', cancelInput)
+  await expect(api.getSalesReport(date)).resolves.toEqual(report)
+  expectOwnerRequest('sales_report', date)
 })
 
 test('client contract: every payment history row says whether its sale or debt is cancelled', () => {

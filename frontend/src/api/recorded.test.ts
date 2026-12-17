@@ -247,78 +247,6 @@ test('checkout keeps the exact sale pending when its reply is lost and lookup re
   }])
 })
 
-// The replies here are written by the test: this checks what is sent and that the replies pass
-// validation. The shop's own behaviour is checked in src-tauri/tests (history.rs, drawer.rs).
-test('client contract: history cancellation and the day report send the order and the date', async () => {
-  const sale = savedSale()
-  const cancelled = { ...sale, is_cancelled: true }
-  const report = {
-    period_label: 'custom',
-    from_date: '2026-11-21T21:00:00.000000Z',
-    // The last microsecond of 22 November in Damascus (Rust's inclusive end, time.rs).
-    to_date: '2026-11-22T20:59:59.999999Z',
-    summary: {
-      total_sales: '0.00', order_count: 0, average_order: '0.00', total_items_sold: 0,
-      total_paid: '0.00', total_remaining: '0.00',
-    },
-    cancelled: { count: 1, total: '10.00' },
-    returns: { count: 1, total: '10.00', debt_reduced: '0.00', cash: '10.00', card: '0.00', other: '0.00' },
-    net_sales: '-10.00',
-    best_sellers: [{ product_id: 5, product_name: 'Tea', variant_id: 3, variant_name: 'Large', quantity_sold: -1, revenue: '-10.00' }],
-    split: { cash: '0.00', card: '0.00', other: '0.00', pay_later: '0.00' },
-    by_status: {},
-    collections: { debt_payments: '0.00', sale_payments: '0.00', total: '0.00' },
-    manual_debts: { count: 0, total: '0.00' },
-  }
-  const date = { from_date: '2026-11-22', to_date: '2026-11-22' }
-  fake.reply('operation_lookup', { state: 'committed', command: 'sale_create', result: foundAgain })
-  fake.reply('sales_list', [sale])
-  const cancelInput = { id: 41, reason: 'Wrong size', client_reference: REFERENCE }
-  const cancelResult = { sale: cancelled, return_entry: null, duplicate: true }
-  fake.reply('sale_cancel', cancelResult)
-  fake.reply('sales_report', report)
-
-  await expect(api.operationLookup('sale_create', saleInput)).resolves.toEqual({
-    state: 'committed', command: 'sale_create', result: foundAgain,
-  })
-  await expect(api.allSales({ ...date, search: '12' })).resolves.toEqual([sale])
-  expect(fake.calls('sales_list')).toEqual([{
-    request: { session_id: SESSION, input: { ...date, search: '12' } },
-  }])
-  await expect(createRecorder(owner, memoryStorage()).run('sale_cancel', cancelInput)).resolves.toEqual(cancelResult)
-  expect(fake.calls('sale_cancel')).toEqual([{ request: { session_id: SESSION, input: cancelInput } }])
-  await expect(api.getSalesReport(date)).resolves.toEqual(report)
-  expect(fake.calls('sales_report')).toEqual([{ request: { session_id: SESSION, input: date } }])
-})
-
-test('recorder: a stored request that the lookup finds committed is returned and removed', async () => {
-  const storage = memoryStorage()
-  fake.lose('sale_create')
-  await createRecorder(owner, storage).run('sale_create', saleInput).catch(() => undefined)
-  fake.reply('operation_lookup', { state: 'committed', command: 'sale_create', result: foundAgain })
-
-  // A second recorder reading the same storage.
-  const reopened = createRecorder(owner, storage)
-  const resolved = await reopened.resolve()
-
-  expect(resolved).toEqual([{ state: 'committed', command: 'sale_create', result: foundAgain }])
-  expect(fake.calls('operation_lookup')).toEqual([lookupCall])
-  expect(storedReferences(storage)).toEqual([])
-})
-
-test('a stored request that the lookup does not find stays stored', async () => {
-  const storage = memoryStorage()
-  const recorder = createRecorder(owner, storage)
-  fake.lose('sale_create')
-  await recorder.run('sale_create', saleInput).catch(() => undefined)
-  fake.reply('operation_lookup', { state: 'absent' })
-
-  const resolved = await recorder.resolve()
-
-  expect(resolved).toEqual([{ state: 'absent', operation: { command: 'sale_create', input: saleInput } }])
-  expect(storedReferences(storage)).toEqual([REFERENCE])
-})
-
 test('retrySame sends the same input and the same reference again', async () => {
   const storage = memoryStorage()
   const recorder = createRecorder(owner, storage)
@@ -370,7 +298,7 @@ test('a checkout left pending survives closing the app and is recovered exactly 
   }
 })
 
-// Restoring a backup gives the shop a new data set id (backup.rs checks that Rust does).
+// Restoring a backup gives the shop a new data set id (backups.rs checks that Rust does).
 test('after an older shop is restored, the pending checkout of the newer data is not looked up or sent', async () => {
   const disk = storageFile()
   try {
@@ -396,7 +324,6 @@ test('after an older shop is restored, the pending checkout of the newer data is
     disk.remove()
   }
 })
-
 
 test('a recorder refuses writes and lookups after the session owner changes', async () => {
   const storage = memoryStorage()

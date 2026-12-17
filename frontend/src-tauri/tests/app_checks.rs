@@ -1,14 +1,14 @@
-//! Real replies, exactly as the window receives them, kept in a golden file that the client
-//! checks with its own schemas (frontend/src/api/rustContract.test.ts).
-//!
-//! When a reply changes on purpose, run once with `SAFQA_UPDATE_WIRE=1` to rewrite the file,
-//! then run the frontend tests.
+//! App-wide checks: command registry, wire-sample golden file, and Arabic source encoding.
 
 mod common;
 
 use common::{OWNER_PASSWORD, Shop, sale_input};
+use safqa::command_inventory::COMMANDS;
 use serde_json::{Value, json};
-use std::{fs, path::PathBuf};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 const NOW: &str = "2026-11-29T09:30:00.123456Z";
 const SALE_REFERENCE: &str = "5f0c2a8e-1b7d-4c3e-9a6f-2d8b7e4c1a90";
@@ -18,6 +18,20 @@ const DATASET_EPOCH: &str = "0b6f1d2e-3c4a-4b5d-8e9f-a1b2c3d4e5f6";
 // Recovery codes and session ids are random too; the samples keep fixed ones of the same form.
 const RECOVERY_CODE: &str = "7K3M-0QX9-B2RT-H8VW";
 const SESSION_ID: &str = "7d1c9e52-3b4a-4f60-8a1d-5e2f9c0b7a34";
+
+#[test]
+fn every_tauri_command_attribute_is_one_named_command() {
+    let source = include_str!("../src/commands.rs");
+    let handlers: Vec<&str> = source
+        .split("#[tauri::command]")
+        .skip(1)
+        .map(|after| {
+            let signature = after.split('(').next().unwrap();
+            signature.split_whitespace().last().unwrap()
+        })
+        .collect();
+    assert_eq!(handlers, COMMANDS);
+}
 
 fn golden_path() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/wire-samples.json")
@@ -68,9 +82,14 @@ fn samples() -> Value {
         )
         .unwrap();
     let sales_report = shop.today_report();
-    let document_get = shop.call("document_get", json!({
-        "kind": "return_receipt", "id": sale_return["return_entry"]["id"], "utc_offset_minutes": 180
-    })).unwrap();
+    let document_get = shop
+        .call(
+            "document_get",
+            json!({
+                "kind": "return_receipt", "id": sale_return["return_entry"]["id"]
+            }),
+        )
+        .unwrap();
 
     let customer = shop
         .call("customer_create", json!({"name":"Ali", "phone":"079111"}))
@@ -240,4 +259,64 @@ fn real_replies_match_the_golden_file_the_client_checks() {
         actual, golden,
         "a reply changed; if on purpose, run with SAFQA_UPDATE_WIRE=1 and then the frontend tests"
     );
+}
+
+fn is_arabic(c: char) -> bool {
+    ('\u{0600}'..='\u{06FF}').contains(&c)
+}
+
+/// A file saved in the wrong encoding turns Arabic letters into "?", into the replacement
+/// character, or into Latin look-alikes such as "Ø§". Arabic asks with "؟", never "?".
+fn lost_arabic_letters(line: &str) -> bool {
+    let chars: Vec<char> = line.chars().collect();
+    let near_arabic = |i: usize| {
+        let before = chars[..i].iter().rev().find(|c| **c != ' ');
+        let after = chars[i + 1..].iter().find(|c| **c != ' ');
+        before.is_some_and(|c| is_arabic(*c)) || after.is_some_and(|c| is_arabic(*c))
+    };
+    let mojibake = |pair: &[char]| {
+        matches!(pair[0], 'Ø' | 'Ù' | 'Ú' | 'Û')
+            && (('\u{0080}'..='\u{02FF}').contains(&pair[1])
+                || ('\u{2010}'..='\u{203A}').contains(&pair[1]))
+    };
+    line.contains('\u{FFFD}')
+        || line.contains("\"???")
+        || line.contains("???\"")
+        || chars.iter().enumerate().any(|(i, c)| *c == '?' && near_arabic(i))
+        || chars.windows(2).any(mojibake)
+}
+
+#[test]
+fn the_lost_letter_check_catches_question_marks_replacement_characters_and_mojibake() {
+    assert!(lost_arabic_letters(r#"Ar => "???? ????","#));
+    assert!(lost_arabic_letters(r#"Ar => "اختر ?لمجلد","#));
+    assert!(lost_arabic_letters("Ar => \"نسخ \u{FFFD}\","));
+    assert!(lost_arabic_letters(r#"Ar => "Ø§Ø®ØªØ±","#));
+    assert!(!lost_arabic_letters(r#"Ar => "هل تريد المتابعة؟","#));
+    assert!(!lost_arabic_letters(
+        r#"receipt_setting(t, "shop_name", "صفقة", &mut keys)?;"#
+    ));
+}
+
+#[test]
+fn arabic_texts_in_rust_were_not_saved_as_question_marks() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut broken = Vec::new();
+    let mut folders = vec![source];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+                continue;
+            }
+            let text = fs::read_to_string(&path).unwrap();
+            for (number, line) in text.lines().enumerate() {
+                if lost_arabic_letters(line) {
+                    broken.push(format!("{}:{}", path.display(), number + 1));
+                }
+            }
+        }
+    }
+    assert_eq!(broken, Vec::<String>::new());
 }

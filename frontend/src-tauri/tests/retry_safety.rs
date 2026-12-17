@@ -1,8 +1,8 @@
-//! "Was my request saved?" must answer yes only for that very request.
+//! Retry safety: looking up saved requests by reference and storing pending requests per user.
 
 mod common;
 
-use common::{Shop, payment_input, sale_input};
+use common::{OWNER, OWNER_PASSWORD, Shop, payment_input, sale_input};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -51,54 +51,42 @@ fn a_matching_sale_is_committed_even_when_written_differently() {
 }
 
 #[test]
-fn another_payload_under_the_same_reference_is_a_mismatch() {
+fn lookup_reports_mismatch_for_different_payload_command_or_inner_reference() {
     let mut shop = Shop::new();
     let size = shop.product("Tea", &[("Standard", "1.00")])[0];
-    let reference = reference();
-    let sent = sale_input(&reference, &[(size, 1, "1.00")], "1.00", "card", None);
+
+    let sale_ref = reference();
+    let sent = sale_input(&sale_ref, &[(size, 1, "1.00")], "1.00", "card", None);
     shop.call("sale_create", sent.clone()).expect("sale_create");
 
-    let other = sale_input(&reference, &[(size, 2, "1.00")], "2.00", "card", None);
+    // Different payload under the same reference.
+    let other = sale_input(&sale_ref, &[(size, 2, "1.00")], "2.00", "card", None);
     assert_eq!(lookup(&mut shop, "sale_create", &other), mismatch());
 
-    // A request that is not even valid cannot be the saved one.
+    // Invalid payload cannot match the saved one.
     let mut broken = sent;
     broken["amount_paid"] = json!("lots");
     assert_eq!(lookup(&mut shop, "sale_create", &broken), mismatch());
-}
 
-#[test]
-fn another_command_under_the_same_reference_is_a_mismatch() {
-    let mut shop = Shop::new();
-    let reference = reference();
-    let debt = json!({
-        "client_reference": reference,
-        "customer_name": "Ahmad",
-        "original_amount": "5.00",
-    });
-    shop.call("debt_create", debt).expect("debt_create");
-
-    let drawer = json!({"client_reference": reference, "opening_float": "5.00"});
-    assert_eq!(lookup(&mut shop, "register_open", &drawer), mismatch());
-    assert_eq!(lookup(&mut shop, "no_such_command", &drawer), mismatch());
-}
-
-#[test]
-fn a_request_carrying_another_reference_is_a_mismatch() {
-    let mut shop = Shop::new();
-    let reference = reference();
+    // Different command or unknown command under the same reference.
+    let debt_ref = reference();
     let mut debt = json!({
-        "client_reference": reference,
+        "client_reference": debt_ref,
         "customer_name": "Ahmad",
         "original_amount": "5.00",
     });
     shop.call("debt_create", debt.clone()).expect("debt_create");
 
-    debt["client_reference"] = json!(Uuid::new_v4().to_string());
+    let drawer = json!({"client_reference": debt_ref, "opening_float": "5.00"});
+    assert_eq!(lookup(&mut shop, "register_open", &drawer), mismatch());
+    assert_eq!(lookup(&mut shop, "no_such_command", &drawer), mismatch());
+
+    // Request carrying a different client_reference than the lookup key.
+    debt["client_reference"] = json!(reference());
     let found = shop
         .call(
             "operation_lookup",
-            json!({"client_reference": reference, "command": "debt_create", "request": debt}),
+            json!({"client_reference": debt_ref, "command": "debt_create", "request": debt}),
         )
         .expect("operation_lookup");
     assert_eq!(found, mismatch());
@@ -163,12 +151,60 @@ fn another_persons_saved_request_is_a_mismatch_and_an_unused_reference_is_absent
     let sent = sale_input(&reference(), &[(size, 1, "1.00")], "1.00", "card", None);
     shop.call("sale_create", sent.clone()).expect("sale_create");
 
-    shop.login(common::OWNER, common::OWNER_PASSWORD);
+    shop.login(OWNER, OWNER_PASSWORD);
     assert_eq!(lookup(&mut shop, "sale_create", &sent), mismatch());
 
     let unused = sale_input(&reference(), &[(size, 1, "1.00")], "1.00", "card", None);
     assert_eq!(
         lookup(&mut shop, "sale_create", &unused),
         json!({"state": "absent"})
+    );
+}
+
+#[test]
+fn pending_requests_are_kept_in_a_file_per_person_and_survive_a_restart() {
+    let mut shop = Shop::new();
+    shop.add_cashier("sara");
+    assert_eq!(
+        shop.call("pending_operations_load", json!({})).unwrap(),
+        Value::Null
+    );
+    let saved = r#"{"operations":[1]}"#;
+    assert_eq!(
+        shop.call("pending_operations_save", json!({"value": saved}))
+            .unwrap(),
+        Value::Null
+    );
+
+    shop.restart();
+    shop.login(OWNER, OWNER_PASSWORD);
+    assert_eq!(
+        shop.call("pending_operations_load", json!({})).unwrap(),
+        json!(saved)
+    );
+    shop.login("sara", "password2");
+    assert_eq!(
+        shop.call("pending_operations_load", json!({})).unwrap(),
+        Value::Null
+    );
+
+    shop.login(OWNER, OWNER_PASSWORD);
+    shop.call("pending_operations_save", json!({"value": null}))
+        .unwrap();
+    shop.restart();
+    shop.login(OWNER, OWNER_PASSWORD);
+    assert_eq!(
+        shop.call("pending_operations_load", json!({})).unwrap(),
+        Value::Null
+    );
+    let huge = "x".repeat(1024 * 1024 + 1);
+    assert_eq!(
+        shop.call("pending_operations_save", json!({"value": huge})),
+        Err("validation".into())
+    );
+    shop.logout();
+    assert_eq!(
+        shop.call("pending_operations_load", json!({})),
+        Err("unauthenticated".into())
     );
 }

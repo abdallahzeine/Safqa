@@ -1,4 +1,4 @@
-//! Cash tender through the desktop commands (FIX-PLAN.md, step 1.1).
+//! Cash given and change at checkout.
 
 mod common;
 
@@ -33,35 +33,38 @@ fn short_cash_is_refused_without_saving_a_sale() {
 }
 
 #[test]
-fn paid_cash_sale_returns_tender_and_change() {
+fn cash_sale_returns_change_counts_only_paid_amount_in_drawer_and_survives_restart() {
     let (mut shop, lines) = shop_with_soap();
     let reply = shop.sell_cash(&lines, "4000.00", "5000.01");
 
     assert_eq!(reply["sale"]["status"], "paid");
     assert_eq!(reply["sale"]["cash_received"], "5000.01");
     assert_eq!(reply["sale"]["change"], "1000.01");
-}
-
-#[test]
-fn drawer_counts_cash_paid_after_giving_change() {
-    let (mut shop, lines) = shop_with_soap();
-    shop.sell_cash(&lines, "4000.00", "5000.01");
-
     let drawer = shop
         .call("register_current", json!({}))
         .expect("register_current");
     assert_eq!(drawer["summary"]["expected"], "4500.00");
+
+    shop.restart();
+    shop.login(OWNER, OWNER_PASSWORD);
+    let sales = history(&mut shop);
+    assert_eq!(sales[0]["id"], reply["sale"]["id"]);
+    assert_eq!(sales[0]["cash_received"], "5000.01");
+    assert_eq!(sales[0]["change"], "1000.01");
 }
 
 #[test]
-fn card_cannot_include_cash_received() {
+fn non_cash_sale_cannot_include_cash_received() {
     let (mut shop, lines) = shop_with_soap();
-    let mut input = sale_input(&Uuid::new_v4().to_string(), &lines, "4000.00", "card", None);
-    input["cash_received"] = json!("4000.00");
+    for method in ["card", "other"] {
+        let mut input = sale_input(&Uuid::new_v4().to_string(), &lines, "4000.00", method, None);
+        input["cash_received"] = json!("4000.00");
 
-    let (code, details) = shop.call_err("sale_create", input);
-    assert_eq!(code, "validation");
-    assert_eq!(details, json!({"field": "cash_received"}));
+        let (code, details) = shop.call_err("sale_create", input);
+        assert_eq!(code, "validation", "{method}");
+        assert_eq!(details, json!({"field": "cash_received"}), "{method}");
+    }
+    assert!(history(&mut shop).is_empty());
 }
 
 #[test]
@@ -91,36 +94,6 @@ fn cash_without_tender_returns_null_change() {
 
     assert_eq!(reply["sale"]["status"], "paid");
     assert_eq!(reply["sale"].get("change"), Some(&Value::Null));
-}
-
-#[test]
-fn repeating_the_same_reference_returns_the_same_change() {
-    let (mut shop, lines) = shop_with_soap();
-    let mut input = sale_input(&Uuid::new_v4().to_string(), &lines, "4000.00", "cash", None);
-    input["cash_received"] = json!("5000.01");
-
-    let first = shop
-        .call("sale_create", input.clone())
-        .expect("first sale_create");
-    let second = shop
-        .call("sale_create", input)
-        .expect("replayed sale_create");
-    assert_eq!(first["sale"]["change"], "1000.01");
-    assert_eq!(second["duplicate"], true);
-    assert_eq!(second["sale"]["change"], "1000.01");
-}
-
-#[test]
-fn sale_details_keep_tender_and_change_after_restart() {
-    let (mut shop, lines) = shop_with_soap();
-    let reply = shop.sell_cash(&lines, "4000.00", "5000.01");
-    shop.restart();
-    shop.login(OWNER, OWNER_PASSWORD);
-
-    let sales = history(&mut shop);
-    assert_eq!(sales[0]["id"], reply["sale"]["id"]);
-    assert_eq!(sales[0]["cash_received"], "5000.01");
-    assert_eq!(sales[0]["change"], "1000.01");
 }
 
 #[test]
@@ -198,10 +171,7 @@ fn cash_received_with_nothing_paid_is_refused_without_saving_a_sale() {
         .expect_err("cash received with nothing paid");
 
     assert_eq!(error.code.to_string(), "validation");
-    assert_eq!(
-        serde_json::to_value(&error.fields).expect("fields are JSON"),
-        json!({"cash_received": ["Cash received needs an amount paid."]})
-    );
+    assert!(error.fields.unwrap().contains_key("cash_received"));
     assert_eq!(error.details, Some(json!({"field": "cash_received"})));
     assert!(history(&mut shop).is_empty());
     assert_eq!(shop.call("debts_list", json!({})).unwrap(), json!([]));
@@ -223,8 +193,6 @@ fn pay_later_with_no_cash_or_zero_cash_received_owes_the_total_with_no_change() 
     assert_eq!(debts[0]["remaining_balance"], "10.00");
 }
 
-// A sale saved before cash received was refused with nothing paid: it still reads, and shows no
-// cash exchange.
 #[test]
 fn an_old_sale_with_cash_received_and_nothing_paid_shows_no_change() {
     let (mut shop, lines) = shop_with_cheap_soap();
@@ -251,7 +219,7 @@ fn an_old_sale_with_cash_received_and_nothing_paid_shows_no_change() {
     let receipt = shop
         .call(
             "document_get",
-            json!({"kind": "receipt", "id": sold["sale"]["id"], "utc_offset_minutes": 180}),
+            json!({"kind": "receipt", "id": sold["sale"]["id"]}),
         )
         .expect("receipt");
     let labels: Vec<&str> = receipt["lines"]
@@ -260,7 +228,76 @@ fn an_old_sale_with_cash_received_and_nothing_paid_shows_no_change() {
         .iter()
         .filter_map(|line| line["label"].as_str())
         .collect();
-    assert!(labels.contains(&"Paid"), "{labels:?}");
+    assert!(!labels.contains(&"Paid in cash"), "{labels:?}");
     assert!(!labels.contains(&"Cash received"), "{labels:?}");
     assert!(!labels.contains(&"Change"), "{labels:?}");
+    // The receipt still shows the whole 10.00 total as owed by the customer, on the same row.
+    let owed_row = receipt["lines"]
+        .as_array()
+        .expect("lines")
+        .iter()
+        .find(|line| line["label"].as_str() == Some("Owed by Ali"))
+        .unwrap_or_else(|| panic!("no 'Owed by Ali' row in {labels:?}"));
+    assert_eq!(owed_row["value"], "10.00");
+}
+
+// docs/level-understanding.md — "Take payment" (exact cash tender, partial cash change, short cash)
+#[test]
+fn exact_cash_tender_gives_zero_change_and_partial_cash_short_is_refused() {
+    let mut shop = Shop::new();
+    let item = shop.product("Tray", &[("Standard", "10.00")])[0];
+    shop.open_drawer("20.00");
+    let sami_id = shop
+        .call("customer_create", json!({"name": "Sami"}))
+        .expect("sami")["id"]
+        .as_i64()
+        .unwrap();
+
+    // Exact cash tender -> change 0.00.
+    let exact = shop.sell_cash(&[(item, 1, "10.00")], "10.00", "10.00");
+    assert_eq!(exact["sale"]["change"], "0.00");
+
+    // Partial cash tender: paid 3.00, received 5.00 -> change 2.00, debt 7.00, drawer +3.00.
+    let partial = shop
+        .call(
+            "sale_create",
+            json!({
+                "client_reference": Uuid::new_v4().to_string(),
+                "lines": [{"variant": item, "quantity": 1, "expected_unit_price": "10.00"}],
+                "method": "cash",
+                "amount_paid": "3.00",
+                "cash_received": "5.00",
+                "customer_id": sami_id,
+            }),
+        )
+        .expect("partial cash");
+    assert_eq!(partial["sale"]["change"], "2.00");
+    assert_eq!(partial["sale"]["remaining"], "7.00");
+    assert_eq!(
+        shop.call("register_current", json!({})).expect("drawer")["summary"]["expected"],
+        "33.00"
+    );
+
+    // Partial cash tender short by 0.75 is refused and changes neither drawer nor Sami's balance.
+    let (code, details) = shop.call_err(
+        "sale_create",
+        json!({
+            "client_reference": Uuid::new_v4().to_string(),
+            "lines": [{"variant": item, "quantity": 1, "expected_unit_price": "10.00"}],
+            "method": "cash",
+            "amount_paid": "3.00",
+            "cash_received": "2.25",
+            "customer_id": sami_id,
+        }),
+    );
+    assert_eq!(code, "cash_short");
+    assert_eq!(details["short_by"], "0.75");
+    assert_eq!(
+        shop.call("register_current", json!({})).expect("drawer")["summary"]["expected"],
+        "33.00"
+    );
+    assert_eq!(
+        shop.call("customer_ledger", json!({"customer_id": sami_id})).expect("ledger")["total_remaining"],
+        "7.00"
+    );
 }

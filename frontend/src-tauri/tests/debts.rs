@@ -1,17 +1,67 @@
-//! Story 2.3: debts and customer payments. See IMPLEMENTATION-PLAN.md, section 2.3.
+//! Debts, debt collections, and customer accounts.
 
 mod common;
 
-use common::{OWNER, OWNER_PASSWORD, Shop, payment_input};
-use rusqlite::Connection;
+use common::{OWNER, OWNER_PASSWORD, Shop, payment_input, sale_input};
+use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-// A manual debt; returns just its id.
+fn doc_text(doc: &Value) -> String {
+    doc["lines"]
+        .as_array()
+        .expect("doc lines")
+        .iter()
+        .map(|line| match line["type"].as_str() {
+            Some("text") => line["text"].as_str().unwrap_or("").to_owned(),
+            Some("row") => format!(
+                "{} {}",
+                line["label"].as_str().unwrap_or(""),
+                line["value"].as_str().unwrap_or("")
+            ),
+            _ => String::new(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+// The value of the row labelled `label`, so a total is checked on its own row and not found anywhere on the page.
+fn find_row<'a>(doc: &'a Value, label: &str) -> Option<&'a str> {
+    doc["lines"]
+        .as_array()
+        .expect("lines")
+        .iter()
+        .find(|line| line["type"] == "row" && line["label"] == label)
+        .map(|line| line["value"].as_str().expect("row value"))
+}
+
+// Every audit row whose details mention `text` (a reason typed by the person).
+fn audit_rows_mentioning(shop: &mut Shop, text: &str) -> Vec<Value> {
+    shop.call("audit_list", json!({}))
+        .expect("audit_list")
+        .as_array()
+        .expect("audit rows")
+        .iter()
+        .filter(|row| row["details"].as_str().is_some_and(|d| d.contains(text)))
+        .cloned()
+        .collect()
+}
+
 fn new_debt(shop: &mut Shop, customer: &str, amount: &str) -> i64 {
     shop.debt(customer, amount)["debt"]["id"]
         .as_i64()
         .expect("debt id")
+}
+
+fn debt_now(shop: &mut Shop, id: i64) -> Value {
+    shop.call("debt_get", json!({"id": id})).expect("debt_get")
+}
+
+fn outstanding(shop: &mut Shop) -> Vec<Value> {
+    let lines = shop
+        .call("debts_outstanding", json!({}))
+        .expect("debts_outstanding");
+    lines.as_array().expect("a list of customers").clone()
 }
 
 #[test]
@@ -55,8 +105,6 @@ fn correcting_a_manual_debt_preserves_the_payment_and_statement_after_restart() 
     assert_eq!(ledger["total_remaining"], "25.25");
     assert_eq!(ledger["debt_count"], 1);
     assert_eq!(ledger["payment_count"], 1);
-    // The older plain-text `debt_statement` command: no screen calls it, but it still exists.
-    // Its labels are English even in this Arabic shop; the amounts must still be right.
     let statement = shop
         .call("debt_statement", json!({"customer": "أحمد"}))
         .unwrap();
@@ -75,8 +123,7 @@ fn correcting_a_manual_debt_preserves_the_payment_and_statement_after_restart() 
             .unwrap();
         assert_eq!(amount.trim(), value, "{label}");
     }
-    // The statement the Debts page shows and prints (the PC is at UTC+3).
-    let input = json!({"kind": "statement", "customer": "أحمد", "utc_offset_minutes": 180});
+    let input = json!({"kind": "statement", "customer": "أحمد"});
     assert_eq!(
         shop.call("document_get", input.clone()).unwrap(),
         json!({"lines": [
@@ -98,28 +145,41 @@ fn correcting_a_manual_debt_preserves_the_payment_and_statement_after_restart() 
     );
     assert_eq!(shop.printer().jobs().len(), 1);
     assert_eq!(shop.printer().jobs()[0].width, 576);
+
+    // docs/level-understanding.md — "See who owes money": lowering the debt to exactly what
+    // was paid (20.00) settles it.
+    let settled = shop
+        .call("debt_update", json!({"id": debt, "original_amount": "20.00"}))
+        .unwrap();
+    assert_eq!(settled["remaining_balance"], "0.00");
+    assert_eq!(settled["status"], "paid");
 }
 
-// The same commands, in the same order, that the Debts page sends when the owner looks up
-// a customer, corrects a debt entered wrong and then removes it.
 #[test]
-fn the_debt_screen_looks_up_corrects_and_removes_a_debt_and_each_step_is_saved() {
+fn looking_up_editing_and_removing_an_unpaid_manual_debt_keeps_other_balances_and_audits() {
     let mut shop = Shop::new();
-    let debt = new_debt(&mut shop, "أحمد", "50.00");
+    let wrong = new_debt(&mut shop, "أحمد", "50.00");
+    let kept_same = new_debt(&mut shop, "أحمد", "8.50");
     let other = new_debt(&mut shop, "محمود", "9.00");
     let other_customer = debt_now(&mut shop, other)["customer_id"].clone();
+
     let listed = shop
         .call("debts_list", json!({"search": "أحمد", "status": "open"}))
         .unwrap();
-    assert_eq!(listed.as_array().unwrap().len(), 1);
-    assert_eq!(listed[0]["id"], debt);
-    assert_eq!(listed[0]["remaining_balance"], "50.00");
-    assert_eq!(debt_now(&mut shop, debt), listed[0]);
+    assert_eq!(listed.as_array().unwrap().len(), 2);
+    let listed_wrong = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == wrong)
+        .unwrap();
+    assert_eq!(listed_wrong["remaining_balance"], "50.00");
+    assert_eq!(&debt_now(&mut shop, wrong), listed_wrong);
 
     let changed = shop
         .call(
             "debt_update",
-            json!({"id": debt, "original_amount": "45.25", "notes": "تصحيح المبلغ"}),
+            json!({"id": wrong, "original_amount": "45.25", "notes": "تصحيح المبلغ"}),
         )
         .unwrap();
     assert_eq!(changed["original_amount"], "45.25");
@@ -130,11 +190,11 @@ fn the_debt_screen_looks_up_corrects_and_removes_a_debt_and_each_step_is_saved()
 
     shop.restart();
     shop.login(OWNER, OWNER_PASSWORD);
-    assert_eq!(debt_now(&mut shop, debt), changed);
+    assert_eq!(debt_now(&mut shop, wrong), changed);
     let owing = outstanding(&mut shop);
     assert_eq!(owing.len(), 2);
     for line in [
-        json!({"customer_id": changed["customer_id"], "customer_name": "أحمد", "customer_phone": null, "total_outstanding": "45.25", "count": 1}),
+        json!({"customer_id": changed["customer_id"], "customer_name": "أحمد", "customer_phone": null, "total_outstanding": "53.75", "count": 2}),
         json!({"customer_id": other_customer, "customer_name": "محمود", "customer_phone": null, "total_outstanding": "9.00", "count": 1}),
     ] {
         assert!(owing.contains(&line), "{line} missing from {owing:?}");
@@ -142,35 +202,17 @@ fn the_debt_screen_looks_up_corrects_and_removes_a_debt_and_each_step_is_saved()
     let ledger = shop
         .call("customer_ledger", json!({"customer": "أحمد"}))
         .unwrap();
-    assert_eq!(ledger["total_remaining"], "45.25");
-    assert_eq!(ledger["debt_count"], 1);
+    assert_eq!(ledger["total_remaining"], "53.75");
+    assert_eq!(ledger["debt_count"], 2);
     assert_eq!(ledger["payment_count"], 0);
-    assert_eq!(ledger["entries"][0]["amount"], "45.25");
-    assert_eq!(ledger["entries"][0]["notes"], "تصحيح المبلغ");
+    assert!(
+        ledger["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["id"] == wrong && entry["amount"] == "45.25" && entry["notes"] == "تصحيح المبلغ")
+    );
 
-    assert_eq!(
-        shop.call("debt_delete", json!({"id": debt})).unwrap(),
-        json!({"id": debt, "deleted": true, "deactivated": false})
-    );
-    shop.restart();
-    shop.login(OWNER, OWNER_PASSWORD);
-    assert_eq!(
-        shop.call_err("debt_get", json!({"id": debt})).0,
-        "not_found"
-    );
-    assert_eq!(
-        outstanding(&mut shop),
-        vec![
-            json!({"customer_id": other_customer, "customer_name": "محمود", "customer_phone": null, "total_outstanding": "9.00", "count": 1})
-        ]
-    );
-}
-
-#[test]
-fn removing_an_unpaid_manual_debt_keeps_other_customer_balances() {
-    let mut shop = Shop::new();
-    let wrong = new_debt(&mut shop, "Lina", "80.00");
-    let right = new_debt(&mut shop, "Lina", "8.50");
     assert_eq!(
         shop.call("debt_delete", json!({"id": wrong})).unwrap(),
         json!({"id": wrong, "deleted": true, "deactivated": false})
@@ -181,14 +223,16 @@ fn removing_an_unpaid_manual_debt_keeps_other_customer_balances() {
         shop.call_err("debt_get", json!({"id": wrong})).0,
         "not_found"
     );
-    let saved = debt_now(&mut shop, right);
-    assert_eq!(saved["remaining_balance"], "8.50");
-    assert_eq!(
-        outstanding(&mut shop),
-        vec![json!({
-            "customer_id": saved["customer_id"], "customer_name": "Lina", "customer_phone": null, "total_outstanding": "8.50", "count": 1
-        })]
-    );
+    let saved_same = debt_now(&mut shop, kept_same);
+    assert_eq!(saved_same["remaining_balance"], "8.50");
+    let remaining = outstanding(&mut shop);
+    assert_eq!(remaining.len(), 2);
+    for line in [
+        json!({"customer_id": saved_same["customer_id"], "customer_name": "أحمد", "customer_phone": null, "total_outstanding": "8.50", "count": 1}),
+        json!({"customer_id": other_customer, "customer_name": "محمود", "customer_phone": null, "total_outstanding": "9.00", "count": 1}),
+    ] {
+        assert!(remaining.contains(&line), "{line} missing from {remaining:?}");
+    }
     let audit = shop
         .call(
             "audit_list",
@@ -200,20 +244,6 @@ fn removing_an_unpaid_manual_debt_keeps_other_customer_balances() {
     assert_eq!(audit[0]["username"], OWNER);
 }
 
-// The debt as it is saved right now.
-fn debt_now(shop: &mut Shop, id: i64) -> Value {
-    shop.call("debt_get", json!({"id": id})).expect("debt_get")
-}
-
-// The "who owes what" list, one line per customer.
-fn outstanding(shop: &mut Shop) -> Vec<Value> {
-    let lines = shop
-        .call("debts_outstanding", json!({}))
-        .expect("debts_outstanding");
-    lines.as_array().expect("a list of customers").clone()
-}
-
-// 1. The same customer typed two ways (case, trailing space) is one line.
 #[test]
 fn the_same_customer_typed_two_ways_is_one_line() {
     let mut shop = Shop::new();
@@ -228,23 +258,76 @@ fn the_same_customer_typed_two_ways_is_one_line() {
     assert_eq!(lines[0]["count"], 2);
 }
 
-// 2. A cash payment lowers the debt and shows up in the drawer's debt cash.
 #[test]
-fn a_cash_payment_lowers_the_debt_and_counts_in_the_drawer() {
+fn a_cashier_can_collect_cash_on_a_manual_debt_and_it_counts_in_the_drawer() {
     let mut shop = Shop::new();
+    shop.add_cashier("cashier");
     shop.open_drawer("0.00");
-    let debt = new_debt(&mut shop, "Ahmad", "50.00");
+    let debt = new_debt(&mut shop, "أحمد", "50.00");
+    shop.login("cashier", "password2");
 
-    shop.receive(debt, "20.00", "cash");
+    let received = shop.receive(debt, "20.00", "cash");
 
-    assert_eq!(debt_now(&mut shop, debt)["remaining_balance"], "30.00");
+    assert_eq!(received["payment"]["amount"], "20.00");
+    assert_eq!(received["payment"]["method"], "cash");
+    assert_eq!(received["debt"]["remaining_balance"], "30.00");
+    let saved = debt_now(&mut shop, debt);
+    assert_eq!(saved["remaining_balance"], "30.00");
+    assert_eq!(saved["payments"], json!([received["payment"]]));
     let drawer = shop
         .call("register_current", json!({}))
         .expect("register_current");
     assert_eq!(drawer["summary"]["debt_cash_total"], "20.00");
 }
 
-// 3. Nobody can pay back more than they owe.
+#[test]
+fn a_cashier_cannot_create_edit_delete_or_correct_debts_and_customer_accounts() {
+    let mut shop = Shop::new();
+    shop.add_cashier("cashier");
+    let first = shop.debt("أحمد", "50.00");
+    let second = shop.debt("محمود", "20.00");
+    let first_id = first["debt"]["id"].as_i64().unwrap();
+    let second_id = second["debt"]["id"].as_i64().unwrap();
+    let payment_id = shop.receive(first_id, "10.00", "card")["payment"]["id"].clone();
+    let first_customer = first["debt"]["customer_id"].clone();
+    let second_customer = second["debt"]["customer_id"].clone();
+
+    shop.login("cashier", "password2");
+    for (command, input) in [
+        (
+            "debt_create",
+            json!({"client_reference": Uuid::new_v4().to_string(), "customer_name": "سارة", "original_amount": "5.00"}),
+        ),
+        (
+            "debt_update",
+            json!({"id": first_id, "original_amount": "60.00"}),
+        ),
+        ("debt_delete", json!({"id": second_id})),
+        (
+            "customer_update",
+            json!({"id": first_customer, "name": "أحمد", "credit_limit": "100.00"}),
+        ),
+        (
+            "customer_merge",
+            json!({"source": second_customer, "target": first_customer, "reason": "Duplicate", "client_reference": Uuid::new_v4().to_string()}),
+        ),
+        (
+            "debt_payment_move",
+            json!({"id": payment_id, "debt": second_id, "reason": "Wrong account", "client_reference": Uuid::new_v4().to_string()}),
+        ),
+        (
+            "debt_payment_reverse",
+            json!({"id": payment_id, "reason": "Mistake", "client_reference": Uuid::new_v4().to_string()}),
+        ),
+    ] {
+        assert_eq!(shop.call_err(command, input).0, "forbidden", "{command}");
+    }
+    assert_eq!(
+        shop.call("debts_list", json!({})).unwrap().as_array().unwrap().len(),
+        2
+    );
+}
+
 #[test]
 fn paying_more_than_the_balance_is_refused() {
     let mut shop = Shop::new();
@@ -260,7 +343,6 @@ fn paying_more_than_the_balance_is_refused() {
     assert_eq!(debt_now(&mut shop, debt)["remaining_balance"], "30.00");
 }
 
-// 4. Paying everything closes the debt, and the customer leaves the "owes" list.
 #[test]
 fn paying_the_full_balance_closes_the_debt() {
     let mut shop = Shop::new();
@@ -273,21 +355,17 @@ fn paying_the_full_balance_closes_the_debt() {
     assert!(outstanding(&mut shop).is_empty());
 }
 
-// 5. A debt from a sale: the payment shows on the debt and on the sale, but the report
-//    counts that money once.
 #[test]
 fn a_payment_on_a_sale_debt_is_counted_once_in_the_report() {
     let mut shop = Shop::new();
     shop.freeze_clock("2026-11-22T10:00:00.000000Z");
     let tea = shop.product("Tea", &[("Standard", "100.00")])[0];
     shop.open_drawer("0.00");
-    // Ali pays 40.00 now and owes 60.00.
     let sold = shop.sell(&[(tea, 1, "100.00")], "40.00", "cash", Some("Ali"));
     let sale_id = sold["sale"]["id"].as_i64().expect("sale id");
     let debts = shop.call("debts_list", json!({})).expect("debts_list");
     let debt = debts[0]["id"].as_i64().expect("Ali's debt id");
 
-    // Ali pays 20.00 more.
     shop.receive(debt, "20.00", "cash");
 
     assert_eq!(debt_now(&mut shop, debt)["remaining_balance"], "40.00");
@@ -300,12 +378,9 @@ fn a_payment_on_a_sale_debt_is_counted_once_in_the_report() {
         .expect("Ali's sale is in the list");
     assert_eq!(sale["amount_paid"], "60.00");
     assert_eq!(sale["remaining"], "40.00");
-    // Only the 20.00 collected from the debt. The 40.00 paid at checkout is a sale, not a
-    // collection. Not 40.00: the 20.00 is saved twice inside, reported once.
     assert_eq!(shop.today_report()["collections"]["total"], "20.00");
 }
 
-// 6. A debt that has a payment is part of the history and cannot be deleted.
 #[test]
 fn a_debt_with_a_payment_cannot_be_deleted() {
     let mut shop = Shop::new();
@@ -318,7 +393,30 @@ fn a_debt_with_a_payment_cannot_be_deleted() {
     assert_eq!(debt_now(&mut shop, debt)["remaining_balance"], "40.00");
 }
 
-// 7. Pressing "Receive payment" twice (same reference, same request) takes the money once.
+#[test]
+fn a_sale_linked_debt_cannot_be_deleted_or_have_its_amount_changed() {
+    let mut shop = Shop::new();
+    let tea = shop.product("Tea", &[("Standard", "10.00")])[0];
+    shop.sell(&[(tea, 1, "10.00")], "0.00", "card", Some("Ali"));
+    let debt = shop.call("debts_list", json!({})).unwrap()[0]["id"]
+        .as_i64()
+        .unwrap();
+
+    assert_eq!(
+        shop.call_err("debt_delete", json!({"id": debt})).0,
+        "protected_history"
+    );
+    assert_eq!(
+        shop.call_err(
+            "debt_update",
+            json!({"id": debt, "original_amount": "8.00"})
+        )
+        .0,
+        "linked_amount_immutable"
+    );
+    assert_eq!(debt_now(&mut shop, debt)["remaining_balance"], "10.00");
+}
+
 #[test]
 fn the_same_payment_sent_twice_is_taken_once() {
     let mut shop = Shop::new();
@@ -351,10 +449,7 @@ fn a_full_drawer_refuses_a_cash_collection_without_changing_the_debt() {
     let input = payment_input(&reference, debt, "0.01", "cash");
     let error = shop.run("debt_payment_create", input.clone()).unwrap_err();
     assert_eq!(error.code, "validation");
-    assert_eq!(
-        error.fields.unwrap()["amount"],
-        ["The cash drawer total would be out of range."]
-    );
+    assert!(error.fields.unwrap().contains_key("amount"));
     assert_eq!(debt_now(&mut shop, debt), before);
     assert_eq!(
         shop.call("register_movements", json!({"session": drawer}))
@@ -367,62 +462,13 @@ fn a_full_drawer_refuses_a_cash_collection_without_changing_the_debt() {
     );
 }
 
-// The old shop could leave a debt open on a cancelled sale. It stays in the customer's history,
-// but it is not money anyone can collect, so no total includes it.
-#[test]
-fn a_debt_on_a_cancelled_sale_stays_in_history_but_is_not_owed() {
-    let mut shop = Shop::new();
-    let tea = shop.product("Tea", &[("Standard", "7.00")])[0];
-    let sold = shop.sell(&[(tea, 1, "7.00")], "0.00", "cash", Some("Ali"));
-    new_debt(&mut shop, "Ali", "3.00");
-    shop.stop();
-    let database = Connection::open(&shop.paths.database).expect("open the test shop");
-    database
-        .execute(
-            "UPDATE sales SET is_cancelled=1 WHERE id=?1",
-            [sold["sale"]["id"].as_i64().expect("sale id")],
-        )
-        .expect("cancel the sale but leave its debt open");
-    database.close().expect("close the test shop");
-    shop.start();
-    shop.login(OWNER, OWNER_PASSWORD);
-
-    let lines = outstanding(&mut shop);
-    assert_eq!(lines.len(), 1);
-    assert_eq!(lines[0]["customer_name"], "Ali");
-    assert_eq!(lines[0]["total_outstanding"], "3.00");
-    assert_eq!(lines[0]["count"], 1);
-
-    let ledger = shop
-        .call("customer_ledger", json!({"customer": "Ali"}))
-        .expect("customer_ledger");
-    assert_eq!(ledger["debt_count"], 2);
-    assert_eq!(ledger["total_remaining"], "3.00");
-    // The Debts screen pays only "open" entries, so this one must not read as open.
-    assert_eq!(ledger["entries"][0]["status"], "cancelled");
-    assert_eq!(ledger["entries"][0]["remaining_balance"], "7.00");
-    assert_eq!(ledger["entries"][1]["status"], "open");
-
-    let statement = shop
-        .call("debt_statement", json!({"customer": "Ali"}))
-        .expect("debt_statement");
-    let text = statement["receipt"].as_str().expect("statement text");
-    let total = |label: &str| {
-        text.lines()
-            .find_map(|line| line.strip_prefix(label))
-            .map(str::trim)
-    };
-    assert_eq!(total("Total Debts:"), Some("3.00"));
-    assert_eq!(total("Outstanding:"), Some("3.00"));
-}
-
 #[test]
 fn a_closed_drawer_refuses_cash_collection_but_allows_card() {
     let mut shop = Shop::new();
     let debt = new_debt(&mut shop, "Ali", "10.00");
     let cash = json!({
         "debt": debt, "amount": "2.00", "method": "cash",
-        "client_reference": uuid::Uuid::new_v4().to_string()
+        "client_reference": Uuid::new_v4().to_string()
     });
     assert_eq!(
         shop.call_err("debt_payment_create", cash.clone()).0,
@@ -446,4 +492,1034 @@ fn a_closed_drawer_refuses_cash_collection_but_allows_card() {
         true
     );
     assert_eq!(debt_now(&mut shop, debt)["remaining_balance"], "5.00");
+}
+
+#[test]
+fn a_debt_on_a_cancelled_sale_reads_as_cancelled_everywhere_and_cannot_be_collected_or_edited() {
+    let mut shop = Shop::new();
+    let tea = shop.product("Tea", &[("Standard", "7.00")])[0];
+    let sold = shop.sell(&[(tea, 1, "7.00")], "0.00", "cash", Some("Ali"));
+    let ali_manual = new_debt(&mut shop, "Ali", "3.00");
+    let other_sale = shop.sell(&[(tea, 1, "7.00")], "7.00", "card", None);
+    shop.cancel(&json!(other_sale["sale"]["id"]))
+        .expect("sale_cancel");
+    let ali_sale_debt = shop
+        .call("debts_list", json!({"search": "Ali"}))
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] != ali_manual)
+        .unwrap()["id"]
+        .as_i64()
+        .unwrap();
+
+    // Model old-shop rows left open on cancelled sales.
+    shop.stop();
+    let database = Connection::open(&shop.paths.database).expect("open the test shop");
+    database
+        .execute(
+            "UPDATE sales SET is_cancelled=1 WHERE id=?1",
+            [sold["sale"]["id"].as_i64().expect("sale id")],
+        )
+        .expect("cancel the sale but leave its debt open");
+    database
+        .execute(
+            "INSERT INTO debts (customer_name, sale_id, original_amount_cents,
+                remaining_balance_cents, status, notes, created_by, created_at, updated_at)
+             SELECT 'Sara', id, 700, 700, 'open', '', created_by, occurred_at, occurred_at
+             FROM sales WHERE id=?1",
+            params![other_sale["sale"]["id"].as_i64().expect("sale id")],
+        )
+        .expect("leftover debt");
+    let sara_leftover = database.last_insert_rowid();
+    database.close().expect("close the test shop");
+    shop.start();
+    shop.login(OWNER, OWNER_PASSWORD);
+
+    fn names(debts: &Value) -> Vec<&str> {
+        debts
+            .as_array()
+            .expect("debts")
+            .iter()
+            .map(|debt| debt["customer_name"].as_str().expect("name"))
+            .collect()
+    }
+    let all = shop
+        .call("debts_list", json!({"ordering": "customer_name"}))
+        .unwrap();
+    assert_eq!(names(&all), ["Ali", "Ali", "Sara"]);
+    assert_eq!(
+        names(
+            &shop
+                .call(
+                    "debts_list",
+                    json!({"status": "open", "ordering": "customer_name"})
+                )
+                .unwrap()
+        ),
+        ["Ali"]
+    );
+    assert_eq!(
+        names(
+            &shop
+                .call(
+                    "debts_list",
+                    json!({"status": "cancelled", "ordering": "customer_name"})
+                )
+                .unwrap()
+        ),
+        ["Ali", "Sara"]
+    );
+    assert_eq!(debt_now(&mut shop, sara_leftover)["status"], "cancelled");
+    assert_eq!(debt_now(&mut shop, ali_sale_debt)["status"], "cancelled");
+
+    // Reading changed nothing in the saved row.
+    let saved_status: String = Connection::open(&shop.paths.database)
+        .unwrap()
+        .query_row(
+            "SELECT status FROM debts WHERE id=?1",
+            [sara_leftover],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(saved_status, "open");
+
+    // Neither collecting nor editing a cancelled debt is allowed.
+    assert_eq!(
+        shop.call_err(
+            "debt_payment_create",
+            payment_input(&Uuid::new_v4().to_string(), sara_leftover, "1.00", "card")
+        )
+        .0,
+        "cancelled"
+    );
+    assert_eq!(
+        shop.call_err(
+            "debt_update",
+            json!({"id": sara_leftover, "notes": "Should not save"})
+        )
+        .0,
+        "cancelled"
+    );
+
+    let lines = outstanding(&mut shop);
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0]["customer_name"], "Ali");
+    assert_eq!(lines[0]["total_outstanding"], "3.00");
+    assert_eq!(lines[0]["count"], 1);
+
+    let ledger = shop
+        .call("customer_ledger", json!({"customer": "Ali"}))
+        .expect("customer_ledger");
+    assert_eq!(ledger["debt_count"], 2);
+    assert_eq!(ledger["total_remaining"], "3.00");
+    assert_eq!(ledger["entries"][0]["status"], "cancelled");
+    assert_eq!(ledger["entries"][0]["remaining_balance"], "7.00");
+    assert_eq!(ledger["entries"][1]["status"], "open");
+
+    let statement = shop
+        .call("debt_statement", json!({"customer": "Ali"}))
+        .expect("debt_statement");
+    let text = statement["receipt"].as_str().expect("statement text");
+    let total = |label: &str| {
+        text.lines()
+            .find_map(|line| line.strip_prefix(label))
+            .map(str::trim)
+    };
+    assert_eq!(total("Total Debts:"), Some("3.00"));
+    assert_eq!(total("Outstanding:"), Some("3.00"));
+}
+
+#[test]
+fn same_name_accounts_enforce_the_selected_limit_and_keep_separate_ledgers() {
+    let mut shop = Shop::new();
+    let size = shop.product("Tea", &[("Cup", "8.00")])[0];
+    let mut existing = sale_input(
+        &Uuid::new_v4().to_string(),
+        &[(size, 1, "8.00")],
+        "0.00",
+        "card",
+        Some("Ali"),
+    );
+    shop.call("sale_create", existing.clone()).unwrap();
+    let debts = shop.call("debts_list", json!({})).unwrap();
+    let first = debts[0]["customer_id"]
+        .as_i64()
+        .expect("existing debt has a customer");
+    let second = shop
+        .call("customer_create", json!({"name": "Ali", "phone": "079222"}))
+        .unwrap()["id"]
+        .clone();
+    assert_ne!(json!(first), second);
+    shop.call(
+        "customer_update",
+        json!({"id": second, "name": "Ali", "phone": "079222", "credit_limit": "5.00"}),
+    )
+    .unwrap();
+
+    // With two "Ali" accounts, selling by name alone without picking an account is refused.
+    assert_eq!(
+        shop.try_sell(&[(size, 1, "8.00")], "0.00", "card", Some("Ali")),
+        Err("validation".into())
+    );
+
+    existing["client_reference"] = json!(Uuid::new_v4().to_string());
+    existing.as_object_mut().unwrap().remove("customer_name");
+    existing["customer_id"] = second.clone();
+    assert_eq!(
+        shop.call_err("sale_create", existing.clone()).0,
+        "credit_limit"
+    );
+    existing["amount_paid"] = json!("3.00");
+    let sold = shop.call("sale_create", existing).unwrap();
+    shop.call(
+        "customer_update",
+        json!({"id": second, "name": "Ali Hassan", "phone": "079222", "credit_limit": "5.00"}),
+    )
+    .unwrap();
+    let document = |shop: &mut Shop, input| shop.call("document_get", input).unwrap().to_string();
+    let receipt = document(
+        &mut shop,
+        json!({"kind": "receipt", "id": sold["sale"]["id"]}),
+    );
+    assert!(receipt.contains("Ali · 079222") && !receipt.contains("Ali Hassan"));
+    let statement = document(
+        &mut shop,
+        json!({"kind": "statement", "customer_id": second}),
+    );
+    assert!(statement.contains("Ali Hassan") && statement.contains("079222"));
+    let found = shop
+        .call("customers_list", json!({"search": "9222"}))
+        .unwrap();
+    assert_eq!(found.as_array().unwrap().len(), 1);
+    assert_eq!(found[0]["balance"], "5.00");
+    let ledger = shop
+        .call("customer_ledger", json!({"customer_id": first}))
+        .unwrap();
+    assert_eq!(ledger["total_remaining"], "8.00");
+}
+
+#[test]
+fn merging_moving_and_reversing_a_payment_preserve_the_ledger_after_restart() {
+    let mut shop = Shop::new();
+    let from = shop.debt("Source", "12.00");
+    let to = shop.debt("Destination", "10.00");
+    // docs/level-understanding.md — "See who owes money" & ESSENTIALS-PLAN.md Phase 3: the account that
+    // stays after a merge keeps its own phone and credit limit.
+    for (customer, name, phone, limit) in [
+        (&from, "Source", "111", "5.00"),
+        (&to, "Destination", "222", "100.00"),
+    ] {
+        shop.call(
+            "customer_update",
+            json!({
+                "id": customer["debt"]["customer_id"], "name": name, "phone": phone,
+                "note": "", "credit_limit": limit,
+            }),
+        )
+        .unwrap();
+    }
+    let payment = shop
+        .call(
+            "debt_payment_create",
+            payment_input(
+                &Uuid::new_v4().to_string(),
+                from["debt"]["id"].as_i64().unwrap(),
+                "4.00",
+                "card",
+            ),
+        )
+        .unwrap();
+    let id = &payment["payment"]["id"];
+    let movement = json!({
+        "id": id, "debt": to["debt"]["id"], "reason": "Wrong account",
+        "client_reference": Uuid::new_v4().to_string(),
+    });
+    shop.call("debt_payment_move", movement.clone()).unwrap();
+    assert_eq!(
+        shop.call("debt_payment_move", movement).unwrap()["duplicate"],
+        true
+    );
+    assert_eq!(
+        debt_now(&mut shop, from["debt"]["id"].as_i64().unwrap())["remaining_balance"],
+        "12.00"
+    );
+    let target = debt_now(&mut shop, to["debt"]["id"].as_i64().unwrap());
+    assert_eq!(target["remaining_balance"], "6.00");
+    let reversal = json!({
+        "id": id, "reason": "Wrong amount", "client_reference": Uuid::new_v4().to_string(),
+    });
+    shop.call("debt_payment_reverse", reversal.clone()).unwrap();
+    assert_eq!(
+        shop.call("debt_payment_reverse", reversal).unwrap()["duplicate"],
+        true
+    );
+    let source = debt_now(&mut shop, from["debt"]["id"].as_i64().unwrap());
+    let merge = json!({
+        "source": source["customer_id"], "target": target["customer_id"],
+        "reason": "Duplicate account", "client_reference": Uuid::new_v4().to_string(),
+    });
+    shop.call("customer_merge", merge.clone()).unwrap();
+    assert_eq!(
+        shop.call("customer_merge", merge).unwrap()["duplicate"],
+        true
+    );
+    shop.restart();
+    shop.login(OWNER, OWNER_PASSWORD);
+    let ledger = shop
+        .call(
+            "customer_ledger",
+            json!({"customer_id": target["customer_id"]}),
+        )
+        .unwrap();
+    assert_eq!(ledger["total_remaining"], "22.00");
+    assert_eq!(ledger["debt_count"], 2);
+    assert!(
+        ledger["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["id"] == *id && !entry["reversed_at"].is_null())
+    );
+    // Only the target stays, with its own phone and limit and the combined balance.
+    let customers = shop.call("customers_list", json!({})).unwrap();
+    assert_eq!(customers.as_array().unwrap().len(), 1);
+    assert_eq!(customers[0]["id"], target["customer_id"]);
+    assert_eq!(customers[0]["phone"], "222");
+    assert_eq!(customers[0]["credit_limit"], "100.00");
+    assert_eq!(customers[0]["balance"], "22.00");
+    // docs/level-understanding.md — "What the app always does": moving a payment, reversing it and
+    // merging customers are each audited once, with the reason and who did it.
+    for reason in ["Wrong account", "Wrong amount", "Duplicate account"] {
+        let rows = audit_rows_mentioning(&mut shop, reason);
+        assert_eq!(rows.len(), 1, "{reason}: {rows:?}");
+        assert_eq!(rows[0]["username"], OWNER, "{reason}");
+    }
+}
+
+#[test]
+fn moving_cash_to_another_sale_does_not_post_cash_and_reversing_checks_the_current_drawer() {
+    let mut shop = Shop::new();
+    shop.freeze_clock("2026-11-22T10:00:00.000000Z");
+    let drawer = shop.open_drawer("0.00");
+    let size = shop.product("Tea", &[("Cup", "8.00")])[0];
+    let original = shop.sell(&[(size, 1, "8.00")], "0.00", "card", Some("A"));
+    let destination = shop.sell(&[(size, 1, "8.00")], "0.00", "card", Some("B"));
+    let get_debt = |shop: &mut Shop, name| {
+        shop.call("debts_list", json!({"search": name})).unwrap()[0]["id"]
+            .as_i64()
+            .unwrap()
+    };
+    let original_debt = get_debt(&mut shop, "A");
+    let destination_debt = get_debt(&mut shop, "B");
+    let payment = shop.receive(original_debt, "3.00", "cash");
+    let id = payment["payment"]["id"].clone();
+    let movement = json!({
+        "id": id, "debt": destination_debt, "reason": "Wrong order",
+        "client_reference": Uuid::new_v4().to_string(),
+    });
+    shop.call("debt_payment_move", movement.clone()).unwrap();
+    assert_eq!(
+        shop.lookup("debt_payment_move", &movement).unwrap()["state"],
+        "committed"
+    );
+    let current = shop.call("register_current", json!({})).unwrap();
+    assert_eq!(current["summary"]["expected"], "3.00");
+    let sales = shop.call("sales_list", json!({})).unwrap();
+    let sale = |id: &Value| {
+        sales
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == *id)
+            .unwrap()
+    };
+    assert_eq!(sale(&original["sale"]["id"])["remaining"], "8.00");
+    assert_eq!(sale(&destination["sale"]["id"])["remaining"], "5.00");
+
+    shop.call(
+        "register_close",
+        json!({"id": drawer, "counted_total": "3.00"}),
+    )
+    .unwrap();
+    let reversal = json!({
+        "id": id, "reason": "Payment did not happen",
+        "client_reference": Uuid::new_v4().to_string(),
+    });
+    assert_eq!(
+        shop.call_err("debt_payment_reverse", reversal.clone()).0,
+        "register_required"
+    );
+    let next = shop.open_drawer("2.00");
+    assert_eq!(
+        shop.call_err("debt_payment_reverse", reversal.clone()).0,
+        "insufficient_drawer_cash"
+    );
+    assert_eq!(
+        debt_now(&mut shop, destination_debt)["remaining_balance"],
+        "5.00"
+    );
+    shop.call(
+        "cash_movement_create",
+        json!({
+            "session": next, "kind": "cash_in", "amount": "1.00",
+            "reason": "Drawer float", "client_reference": Uuid::new_v4().to_string(),
+        }),
+    )
+    .unwrap();
+    shop.call("debt_payment_reverse", reversal.clone()).unwrap();
+    assert_eq!(
+        shop.call("debt_payment_reverse", reversal).unwrap()["duplicate"],
+        true
+    );
+    assert_eq!(
+        debt_now(&mut shop, destination_debt)["remaining_balance"],
+        "8.00"
+    );
+    // The sale the payment had been moved to is a plain pay-later sale again.
+    let sales = shop.call("sales_list", json!({})).unwrap();
+    let destination_sale = sales
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == destination["sale"]["id"])
+        .unwrap();
+    assert_eq!(destination_sale["status"], "debt");
+    assert_eq!(destination_sale["remaining"], "8.00");
+    assert_eq!(
+        shop.call("register_current", json!({})).unwrap()["summary"]["expected"],
+        "0.00"
+    );
+    assert_eq!(shop.today_report()["collections"]["total"], "0.00");
+}
+
+#[test]
+fn invalid_customer_merges_and_payment_corrections_are_refused() {
+    let mut shop = Shop::new();
+    let from = shop.debt("Ali", "10.00");
+    let small = shop.debt("Sara", "3.00");
+    let from_id = from["debt"]["id"].as_i64().unwrap();
+    let small_id = small["debt"]["id"].as_i64().unwrap();
+    let customer = from["debt"]["customer_id"].clone();
+    let payment = shop.receive(from_id, "5.00", "card")["payment"]["id"].clone();
+
+    assert_eq!(
+        shop.call_err(
+            "customer_merge",
+            json!({
+                "source": customer, "target": customer,
+                "reason": "Same", "client_reference": Uuid::new_v4().to_string(),
+            })
+        )
+        .0,
+        "validation"
+    );
+    assert_eq!(
+        shop.call_err(
+            "debt_payment_move",
+            json!({
+                "id": payment, "debt": from_id,
+                "reason": "Same debt", "client_reference": Uuid::new_v4().to_string(),
+            })
+        )
+        .0,
+        "validation"
+    );
+    assert_eq!(
+        shop.call_err(
+            "debt_payment_move",
+            json!({
+                "id": payment, "debt": small_id,
+                "reason": "Too big", "client_reference": Uuid::new_v4().to_string(),
+            })
+        )
+        .0,
+        "overpayment"
+    );
+
+    shop.call(
+        "debt_payment_reverse",
+        json!({
+            "id": payment, "reason": "Mistake",
+            "client_reference": Uuid::new_v4().to_string(),
+        }),
+    )
+    .unwrap();
+    assert_eq!(
+        shop.call_err(
+            "debt_payment_reverse",
+            json!({
+                "id": payment, "reason": "Again",
+                "client_reference": Uuid::new_v4().to_string(),
+            })
+        )
+        .0,
+        "validation"
+    );
+    assert_eq!(
+        shop.call_err(
+            "debt_payment_move",
+            json!({
+                "id": payment, "debt": small_id,
+                "reason": "Already reversed", "client_reference": Uuid::new_v4().to_string(),
+            })
+        )
+        .0,
+        "validation"
+    );
+}
+
+#[test]
+fn existing_debts_payments_and_balances_survive_customer_account_upgrade() {
+    let db = Connection::open_in_memory().unwrap();
+    db.execute_batch("PRAGMA foreign_keys=ON;").unwrap();
+    for migration in safqa::migrations::MIGRATIONS.iter().take(4) {
+        db.execute_batch(migration.sql).unwrap();
+    }
+    db.execute_batch(
+        "INSERT INTO debts(id,customer_name,original_amount_cents,remaining_balance_cents,status,created_at,updated_at)
+         VALUES (10,' Ali ',1200,700,'open',1,1),(11,'ali',300,300,'open',1,1),(12,'Sara',100,0,'paid',1,1);
+         INSERT INTO debt_payments(id,debt_id,amount_cents,method,occurred_at)
+         VALUES (20,10,500,'card',2),(21,12,100,'cash',2);",
+    )
+    .unwrap();
+    let rows = |sql: &str| -> Vec<(i64, i64, i64)> {
+        db.prepare(sql)
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
+    let debts = "SELECT id,original_amount_cents,remaining_balance_cents FROM debts ORDER BY id";
+    let payments = "SELECT id,debt_id,amount_cents FROM debt_payments ORDER BY id";
+    let before = (rows(debts), rows(payments));
+    for migration in safqa::migrations::MIGRATIONS.iter().skip(4) {
+        db.execute_batch(migration.sql).unwrap();
+    }
+    assert_eq!((rows(debts), rows(payments)), before);
+    assert_eq!(
+        rows(
+            "SELECT d.customer_id,COUNT(*),SUM(d.remaining_balance_cents) FROM debts d GROUP BY d.customer_id ORDER BY COUNT(*) DESC"
+        ),
+        [(1, 2, 1000), (2, 1, 0)]
+    );
+}
+
+// docs/level-understanding.md — "Take payment" (credit limit boundary and unlimited when empty)
+#[test]
+fn credit_limit_allows_exact_limit_refuses_one_cent_over_and_allows_unlimited_when_cleared() {
+    let mut shop = Shop::new();
+    let item = shop.product("Snack", &[("Unit", "0.01")])[0];
+    let box_item = shop.product("Box", &[("Unit", "10.00")])[0];
+    shop.open_drawer("0.00");
+
+    let hala = shop
+        .call("customer_create", json!({"name": "Hala", "phone": "079123"}))
+        .expect("create hala");
+    let hala_id = hala["id"].as_i64().unwrap();
+    shop.call(
+        "customer_update",
+        json!({
+            "id": hala_id,
+            "name": "Hala",
+            "phone": "079123",
+            "note": "",
+            "credit_limit": "20.00",
+        }),
+    )
+    .expect("set credit limit");
+
+    // Existing manual debt of 12.50 leaves 7.50 of headroom.
+    shop.call(
+        "debt_create",
+        json!({
+            "client_reference": Uuid::new_v4().to_string(),
+            "customer_id": hala_id,
+            "original_amount": "12.50",
+        }),
+    )
+    .expect("manual debt");
+
+    // 7.51 pay-later -> 20.01 > 20.00 -> refused with credit_limit details.
+    let (code, details) = shop.call_err(
+        "sale_create",
+        json!({
+            "client_reference": Uuid::new_v4().to_string(),
+            "lines": [{"variant": item, "quantity": 751, "expected_unit_price": "0.01"}],
+            "method": "cash",
+            "amount_paid": "0.00",
+            "customer_id": hala_id,
+        }),
+    );
+    assert_eq!(code, "credit_limit");
+    assert_eq!(details["limit"], "20.00");
+    assert_eq!(details["balance"], "12.50");
+
+    // Exact 7.50 pay-later -> 20.00 == 20.00 -> succeeds.
+    shop.call(
+        "sale_create",
+        json!({
+            "client_reference": Uuid::new_v4().to_string(),
+            "lines": [{"variant": item, "quantity": 750, "expected_unit_price": "0.01"}],
+            "method": "cash",
+            "amount_paid": "0.00",
+            "customer_id": hala_id,
+        }),
+    )
+    .expect("exact limit succeeds");
+
+    // At 20.00 balance, part-payment leaving 0.01 owed is refused and does not touch drawer.
+    let (code2, details2) = shop.call_err(
+        "sale_create",
+        json!({
+            "client_reference": Uuid::new_v4().to_string(),
+            "lines": [{"variant": box_item, "quantity": 1, "expected_unit_price": "10.00"}],
+            "method": "cash",
+            "amount_paid": "9.99",
+            "customer_id": hala_id,
+        }),
+    );
+    assert_eq!(code2, "credit_limit");
+    assert_eq!(details2["limit"], "20.00");
+    assert_eq!(details2["balance"], "20.00");
+    assert_eq!(
+        shop.call("register_current", json!({})).expect("drawer")["summary"]["expected"],
+        "0.00"
+    );
+
+    // Clearing the limit (null) removes the cap.
+    shop.call(
+        "customer_update",
+        json!({
+            "id": hala_id,
+            "name": "Hala",
+            "phone": "079123",
+            "note": "",
+            "credit_limit": Value::Null,
+        }),
+    )
+    .expect("clear credit limit");
+    shop.call(
+        "sale_create",
+        json!({
+            "client_reference": Uuid::new_v4().to_string(),
+            "lines": [{"variant": box_item, "quantity": 5, "expected_unit_price": "10.00"}],
+            "method": "cash",
+            "amount_paid": "0.00",
+            "customer_id": hala_id,
+        }),
+    )
+    .expect("unlimited sale succeeds");
+    assert_eq!(
+        shop.call("customer_ledger", json!({"customer_id": hala_id})).expect("ledger")["total_remaining"],
+        "70.00"
+    );
+}
+
+// docs/level-understanding.md — "Take payment" & "See who owes money" (duplicate names distinguished by phone)
+#[test]
+fn two_customers_with_same_name_are_distinguished_by_phone_and_keep_separate_balances_and_statements() {
+    let mut shop = Shop::new();
+    shop.call("settings_save", json!({"values": {"language": "en"}}))
+        .expect("en");
+    let item = shop.product("Bread", &[("Loaf", "5.00")])[0];
+
+    let ahmad1 = shop
+        .call("customer_create", json!({"name": "Ahmad", "phone": "079111111"}))
+        .expect("ahmad 1")["id"]
+        .as_i64()
+        .unwrap();
+    let ahmad2 = shop
+        .call("customer_create", json!({"name": "Ahmad", "phone": "079222222"}))
+        .expect("ahmad 2")["id"]
+        .as_i64()
+        .unwrap();
+    assert_ne!(ahmad1, ahmad2);
+
+    // Ahmad #1 owes 10.00; Ahmad #2 owes 25.00.
+    shop.call(
+        "sale_create",
+        json!({
+            "client_reference": Uuid::new_v4().to_string(),
+            "lines": [{"variant": item, "quantity": 2, "expected_unit_price": "5.00"}],
+            "method": "cash",
+            "amount_paid": "0.00",
+            "customer_id": ahmad1,
+        }),
+    )
+    .expect("sale ahmad 1");
+    shop.call(
+        "sale_create",
+        json!({
+            "client_reference": Uuid::new_v4().to_string(),
+            "lines": [{"variant": item, "quantity": 5, "expected_unit_price": "5.00"}],
+            "method": "cash",
+            "amount_paid": "0.00",
+            "customer_id": ahmad2,
+        }),
+    )
+    .expect("sale ahmad 2");
+
+    // Searching by phone finds only the matching Ahmad with their exact balance.
+    let by_phone = shop
+        .call("customers_list", json!({"search": "079222"}))
+        .expect("search by phone");
+    assert_eq!(by_phone.as_array().unwrap().len(), 1);
+    assert_eq!(by_phone[0]["id"], ahmad2);
+    assert_eq!(by_phone[0]["balance"], "25.00");
+
+    // Searching by name lists both separately, each with its own phone.
+    let by_name = shop
+        .call("customers_list", json!({"search": "Ahmad"}))
+        .expect("search by name");
+    assert_eq!(by_name.as_array().unwrap().len(), 2);
+    for (id, phone) in [(ahmad1, "079111111"), (ahmad2, "079222222")] {
+        let entry = by_name
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|customer| customer["id"] == id)
+            .unwrap_or_else(|| panic!("customer {id} missing in {by_name}"));
+        assert_eq!(entry["phone"], phone);
+    }
+
+    // Outstanding debts keep them separate by customer ID.
+    let outstanding = shop.call("debts_outstanding", json!({})).expect("outstanding");
+    assert_eq!(outstanding.as_array().unwrap().len(), 2);
+
+    // Statement for Ahmad #2 shows Ahmad #2's phone and balance, not Ahmad #1's.
+    let statement2 = shop
+        .call("document_get", json!({"kind": "statement", "customer_id": ahmad2}))
+        .expect("statement ahmad 2");
+    let stmt2 = doc_text(&statement2);
+    assert_eq!(find_row(&statement2, "Phone"), Some("079222222"), "{stmt2}");
+    // The 25.00 debt line alone would also show "25.00": the total is read from its own row.
+    assert_eq!(find_row(&statement2, "Owes now"), Some("25.00"), "{stmt2}");
+    assert!(!stmt2.contains("10.00"), "statement shows the other customer's 10.00 debt:\n{stmt2}");
+    assert!(!stmt2.contains("079111111"), "statement leaked other customer's phone:\n{stmt2}");
+}
+
+// docs/level-understanding.md — "See who owes money" & ESSENTIALS-PLAN.md Phase 3 & Phase 6
+#[test]
+fn editing_customer_updates_debts_and_statements_without_rewriting_old_sale_receipts() {
+    let mut shop = Shop::new();
+    shop.call("settings_save", json!({"values": {"language": "en"}}))
+        .expect("en");
+    let tea = shop.product("Tea", &[("Box", "12.00")])[0];
+
+    let sami_id = shop
+        .call("customer_create", json!({"name": "Sami", "phone": "079000111"}))
+        .expect("create sami")["id"]
+        .as_i64()
+        .unwrap();
+    let sale = shop
+        .call(
+            "sale_create",
+            json!({
+                "client_reference": Uuid::new_v4().to_string(),
+                "lines": [{"variant": tea, "quantity": 1, "expected_unit_price": "12.00"}],
+                "method": "cash",
+                "amount_paid": "0.00",
+                "customer_id": sami_id,
+            }),
+        )
+        .expect("sale");
+    shop.call(
+        "debt_create",
+        json!({
+            "client_reference": Uuid::new_v4().to_string(),
+            "customer_id": sami_id,
+            "original_amount": "8.00",
+        }),
+    )
+    .expect("manual debt");
+
+    // Owner updates customer name, phone, note, and credit limit.
+    let updated = shop
+        .call(
+            "customer_update",
+            json!({
+                "id": sami_id,
+                "name": "Sami Haddad",
+                "phone": "079999888",
+                "note": "VIP regular",
+                "credit_limit": "50.00",
+            }),
+        )
+        .expect("update sami");
+    assert_eq!(updated["name"], "Sami Haddad");
+    assert_eq!(updated["phone"], "079999888");
+    assert_eq!(updated["note"], "VIP regular");
+    assert_eq!(updated["credit_limit"], "50.00");
+
+    // docs/level-understanding.md — "What the app always does": the edit is audited with who made it
+    // and what changed (old and new details).
+    let edits = audit_rows_mentioning(&mut shop, "VIP regular");
+    assert_eq!(edits.len(), 1, "{edits:?}");
+    assert_eq!(edits[0]["username"], OWNER);
+    let edit_details = edits[0]["details"].as_str().unwrap();
+    for text in ["079000111", "079999888", "Sami Haddad"] {
+        assert!(edit_details.contains(text), "{text} missing in {edit_details}");
+    }
+
+    // All debts and live statement reflect the new details.
+    let debts = shop.call("debts_list", json!({})).expect("debts");
+    assert!(debts.as_array().unwrap().iter().all(|d| d["customer_name"] == "Sami Haddad"));
+    let statement = shop
+        .call("document_get", json!({"kind": "statement", "customer_id": sami_id}))
+        .expect("statement");
+    let stmt = doc_text(&statement);
+    assert!(stmt.contains("Sami Haddad"), "statement missing updated name:\n{stmt}");
+    assert!(stmt.contains("079999888"), "statement missing updated phone:\n{stmt}");
+    // 12.00 sale debt + 8.00 manual debt; the total is read from its own row.
+    assert_eq!(find_row(&statement, "Owes now"), Some("20.00"), "{stmt}");
+
+    // Old sale receipt keeps the customer name and phone frozen at sale time.
+    let old_receipt = doc_text(
+        &shop
+            .call("document_get", json!({"kind": "receipt", "id": sale["sale"]["id"]}))
+            .expect("old receipt"),
+    );
+    assert!(old_receipt.contains("Sami"), "old receipt missing original name:\n{old_receipt}");
+    assert!(old_receipt.contains("079000111"), "old receipt missing original phone:\n{old_receipt}");
+    assert!(
+        !old_receipt.contains("Sami Haddad") && !old_receipt.contains("079999888"),
+        "old receipt must not rewrite saved customer details:\n{old_receipt}"
+    );
+
+    // Clearing optional fields resets them to null.
+    let cleared = shop
+        .call(
+            "customer_update",
+            json!({
+                "id": sami_id,
+                "name": "Sami Haddad",
+                "phone": "",
+                "note": "",
+                "credit_limit": Value::Null,
+            }),
+        )
+        .expect("clear optional fields");
+    assert_eq!(cleared["phone"], Value::Null);
+    assert_eq!(cleared["note"], Value::Null);
+    assert_eq!(cleared["credit_limit"], Value::Null);
+}
+
+// docs/level-understanding.md — "See who owes money" (card reversal with closed drawer, stays visible in history)
+#[test]
+fn reversing_a_card_payment_works_with_closed_drawer_keeps_entry_in_ledger_and_corrects_report() {
+    let mut shop = Shop::new();
+    shop.freeze_clock("2026-06-15T10:00:00.000000Z");
+
+    let cust_id = shop
+        .call("customer_create", json!({"name": "Fadi"}))
+        .expect("fadi")["id"]
+        .as_i64()
+        .unwrap();
+    let debt_id = shop
+        .call(
+            "debt_create",
+            json!({"client_reference": Uuid::new_v4().to_string(), "customer_id": cust_id, "original_amount": "20.00"}),
+        )
+        .expect("debt")["debt"]["id"]
+        .as_i64()
+        .unwrap();
+
+    // Drawer is closed: card payment and card reversal both work.
+    let payment_id = shop.receive(debt_id, "8.00", "card")["payment"]["id"]
+        .as_i64()
+        .unwrap();
+    assert_eq!(shop.today_report()["collections"]["debt_payments"], "8.00");
+
+    let rev_ref = Uuid::new_v4().to_string();
+    let rev_req = json!({
+        "id": payment_id,
+        "reason": "Card charge bounced",
+        "client_reference": rev_ref,
+    });
+    let reversed = shop
+        .run("debt_payment_reverse", rev_req.clone())
+        .unwrap_or_else(|e| panic!("reverse card payment failed: {e:?}"));
+    assert_eq!(reversed["id"], payment_id);
+    assert_eq!(reversed["duplicate"], false);
+
+    // Replaying the same reference succeeds as duplicate without double-reversing.
+    let replay = shop
+        .call("debt_payment_reverse", rev_req)
+        .expect("replay reversal");
+    assert_eq!(replay["duplicate"], true);
+
+    // A second reversal with a new reference is refused.
+    let (err_code, _) = shop.call_err(
+        "debt_payment_reverse",
+        json!({
+            "id": payment_id,
+            "reason": "Try again",
+            "client_reference": Uuid::new_v4().to_string(),
+        }),
+    );
+    assert_eq!(err_code, "validation");
+
+    // Balance is restored to 20.00, report collections drop back to 0.00, and reversed entry stays in ledger.
+    assert_eq!(shop.today_report()["collections"]["debt_payments"], "0.00");
+    let ledger = shop
+        .call("customer_ledger", json!({"customer_id": cust_id}))
+        .expect("ledger");
+    assert_eq!(ledger["total_remaining"], "20.00");
+    let payment_entry = ledger["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["kind"] == "payment" && e["id"] == payment_id)
+        .expect("reversed payment must remain visible in account history");
+    assert!(
+        payment_entry["reversed_at"].is_string(),
+        "reversed payment should carry reversed_at: {payment_entry}"
+    );
+}
+
+// ESSENTIALS-PLAN.md Phase 3 — "debt_payment_move, debt_payment_reverse" (overpayment & uncovering earlier refund)
+#[test]
+fn moving_or_reversing_a_payment_refuses_destination_overpayment_and_uncovering_a_refund() {
+    let mut shop = Shop::new();
+    let item = shop.product("Soap", &[("Bar", "2.00")])[0];
+    let cust_id = shop
+        .call("customer_create", json!({"name": "Rana"}))
+        .expect("rana")["id"]
+        .as_i64()
+        .unwrap();
+
+    // 1. Moving an 8.00 payment onto a 5.00 debt returns overpayment and changes neither debt.
+    let debt_a = shop
+        .call(
+            "debt_create",
+            json!({"client_reference": Uuid::new_v4().to_string(), "customer_id": cust_id, "original_amount": "10.00"}),
+        )
+        .expect("debt A")["debt"]["id"]
+        .as_i64()
+        .unwrap();
+    let debt_b = shop
+        .call(
+            "debt_create",
+            json!({"client_reference": Uuid::new_v4().to_string(), "customer_id": cust_id, "original_amount": "5.00"}),
+        )
+        .expect("debt B")["debt"]["id"]
+        .as_i64()
+        .unwrap();
+    let pay_a = shop.receive(debt_a, "8.00", "card")["payment"]["id"]
+        .as_i64()
+        .unwrap();
+
+    let move_err = shop
+        .run(
+            "debt_payment_move",
+            json!({
+                "id": pay_a,
+                "debt": debt_b,
+                "reason": "Wrong debt",
+                "client_reference": Uuid::new_v4().to_string(),
+            }),
+        )
+        .expect_err("should fail overpayment");
+    assert_eq!(move_err.code, "overpayment", "unexpected error: {move_err:?}");
+    assert_eq!(
+        shop.call("debt_get", json!({"id": debt_a})).unwrap()["remaining_balance"],
+        "2.00"
+    );
+    assert_eq!(
+        shop.call("debt_get", json!({"id": debt_b})).unwrap()["remaining_balance"],
+        "5.00"
+    );
+
+    // 2. Reversing or moving a sale debt payment that funded an earlier card refund is refused.
+    let sale = shop
+        .call(
+            "sale_create",
+            json!({
+                "client_reference": Uuid::new_v4().to_string(),
+                "lines": [{"variant": item, "quantity": 5, "expected_unit_price": "2.00"}],
+                "method": "cash",
+                "amount_paid": "0.00",
+                "customer_id": cust_id,
+            }),
+        )
+        .expect("credit sale");
+    let item_id = sale["sale"]["items"][0]["id"].as_i64().unwrap();
+    let sale_debt = shop
+        .call("debts_list", json!({}))
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["sale"] == sale["sale"]["id"])
+        .unwrap()["id"]
+        .as_i64()
+        .unwrap();
+    let sale_pay = shop.receive(sale_debt, "10.00", "card")["payment"]["id"]
+        .as_i64()
+        .unwrap();
+
+    // Return 3 bars (6.00 card refund).
+    shop.call(
+        "sale_return",
+        json!({
+            "id": sale["sale"]["id"],
+            "lines": [{"item_id": item_id, "quantity": 3}],
+            "reason": "Defective",
+            "client_reference": Uuid::new_v4().to_string(),
+        }),
+    )
+    .expect("card refund");
+
+    assert_eq!(
+        shop.call_err(
+            "debt_payment_reverse",
+            json!({
+                "id": sale_pay,
+                "reason": "Try undo funded refund",
+                "client_reference": Uuid::new_v4().to_string(),
+            })
+        )
+        .0,
+        "validation"
+    );
+    assert_eq!(
+        shop.call("debt_get", json!({"id": sale_debt})).unwrap()["remaining_balance"],
+        "0.00"
+    );
+
+    // Moving that same payment to another debt that could take all of it would uncover the refund
+    // just the same, so it is refused too (ESSENTIALS-PLAN.md: a correction that would uncover an
+    // earlier refund returns `validation`) and neither debt changes.
+    let debt_c = shop
+        .call(
+            "debt_create",
+            json!({"client_reference": Uuid::new_v4().to_string(), "customer_id": cust_id, "original_amount": "20.00"}),
+        )
+        .expect("debt C")["debt"]["id"]
+        .as_i64()
+        .unwrap();
+    assert_eq!(
+        shop.call_err(
+            "debt_payment_move",
+            json!({
+                "id": sale_pay,
+                "debt": debt_c,
+                "reason": "Try move funded refund",
+                "client_reference": Uuid::new_v4().to_string(),
+            })
+        )
+        .0,
+        "validation"
+    );
+    assert_eq!(
+        shop.call("debt_get", json!({"id": sale_debt})).unwrap()["remaining_balance"],
+        "0.00"
+    );
+    assert_eq!(
+        shop.call("debt_get", json!({"id": debt_c})).unwrap()["remaining_balance"],
+        "20.00"
+    );
 }

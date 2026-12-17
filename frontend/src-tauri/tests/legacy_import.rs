@@ -1,10 +1,8 @@
-//! Bringing in the old shop's data on the first open (plan 2.10).
+//! Bringing in an old shop database on first open.
 //!
-//! The importer only accepts the old database layout it knows: `src/import.rs` checks a
-//! SHA-256 of the exact CREATE statements and of the `django_migrations` list. A test can
-//! only build such a file from those statements, so it reads them from
-//! `tests/fixtures/legacy_schema.sql`: the CREATE statements of the old database and the
-//! INSERTs for `django_migrations`, with **no shop data**. Every shop row below is invented.
+//! The importer only accepts the old database layout it knows. These tests build disposable
+//! databases from `tests/fixtures/legacy_schema.sql` (schema and migrations only, with invented
+//! shop data).
 
 mod common;
 
@@ -24,11 +22,6 @@ const OWNER_PASSWORD: &str = "OldOwner#2026";
 const CASHIER: &str = "sara";
 const CASHIER_PASSWORD: &str = "SaraTill#2026";
 
-// The old shop. Passwords are in the old app's format, worked out outside this crate
-// (PBKDF2-SHA256, 1000 rounds). Money is stored the way the old app stored decimals.
-//
-// Sales: #1 7.50 cash; #2 10.00, 4.00 paid then 2.00 more, أحمد still owes 4.00;
-// #3 2.00 card, cancelled. محمود borrowed 25.25 and paid 5.00: 20.25 left.
 const ROWS: &str = r#"
 INSERT INTO auth_user (id, password, last_login, is_superuser, username, first_name, last_name, email, is_staff, is_active, date_joined) VALUES
  (1, 'pbkdf2_sha256$1000$legacyOwnerSalt$P5kV5aVUu8qYy27PaqogkNxShaxikTWrtXD4Qh9Uu8U=', NULL, 1, 'abu_ali', '', '', '', 1, 1, '2026-01-01 08:00:00.000000'),
@@ -68,7 +61,6 @@ INSERT INTO pos_appsetting (id, key, value, updated_at) VALUES
  (3, 'currency', 'SYP', '2026-01-01 08:00:00.000000');
 "#;
 
-// A disposable copy of "the old shop database" in its own temp folder.
 fn old_shop_database(folder: &Path) -> PathBuf {
     let schema = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(NEEDS))
         .unwrap_or_else(|_| panic!("add {NEEDS}: the old CREATE statements, no shop data"));
@@ -92,7 +84,6 @@ fn apply(candidate: &Value, username: &str, password: &str) -> Value {
     })
 }
 
-// Exactly what the old shop had, as the owner sees it after the import.
 fn assert_the_old_shop_is_all_there(shop: &mut Shop) {
     let staff: Vec<(Value, Value, Value)> = shop
         .call("users_list", json!({}))
@@ -238,8 +229,13 @@ fn the_old_shop_is_brought_in_and_reopens_with_its_staff_prices_sales_and_debts(
     shop.restart();
     shop.login(OWNER, OWNER_PASSWORD);
     assert_the_old_shop_is_all_there(&mut shop);
+    // docs/level-understanding.md — "The very first time the app opens": the old shop had no recovery
+    // code, so the imported shop has none until the owner makes one.
+    assert_eq!(
+        shop.call("recovery_code_get", json!({})).unwrap(),
+        json!({"created_at": null, "username": null})
+    );
 
-    // The cashier signs in with the old password and the next sale follows the old numbers.
     shop.login(CASHIER, CASHIER_PASSWORD);
     let bread = shop.call("variants_list", json!({"product": 1})).unwrap()[0]["id"]
         .as_i64()
@@ -290,7 +286,6 @@ fn only_the_old_owners_password_publishes_the_imported_shop() {
         "candidate_expired"
     );
 
-    // The same preview still works once the right password is typed.
     assert_eq!(
         shop.call("import_apply", apply(&candidate, OWNER, OWNER_PASSWORD))
             .expect("import_apply")["state"],
@@ -314,7 +309,6 @@ fn imported_sale_collections_stay_off_checkout_reports_and_receipts() {
             json!({"from_date": "2026-11-01", "to_date": "2026-11-01"}),
         )
         .unwrap();
-    // The day's other sale contributed 7.50 cash. Order 2 should contribute only 4.00.
     assert_eq!(checkout["split"]["cash"], "11.50");
     assert_eq!(checkout["split"]["pay_later"], "6.00");
     assert_eq!(checkout["collections"]["sale_payments"], "0.00");
@@ -331,12 +325,9 @@ fn imported_sale_collections_stay_off_checkout_reports_and_receipts() {
     );
 
     let receipt = shop
-        .call(
-            "document_get",
-            json!({"kind": "receipt", "id": 2, "utc_offset_minutes": 180}),
-        )
+        .call("document_get", json!({"kind": "receipt", "id": 2}))
         .unwrap();
-    let paid_label = "\u{627}\u{644}\u{645}\u{62f}\u{641}\u{648}\u{639}";
+    let paid_label = "مدفوع نقداً";
     let paid = receipt["lines"]
         .as_array()
         .unwrap()
@@ -351,11 +342,13 @@ fn ambiguous_imported_sale_collections_stay_unlinked_and_warn() {
     let folder = tempfile::tempdir().unwrap();
     let source = old_shop_database(folder.path());
     let connection = Connection::open(&source).unwrap();
-    connection.execute(
-        "INSERT INTO pos_debtpayment (amount, method, occurred_at, debt_id, recorded_by_id)
-         SELECT amount, method, occurred_at, debt_id, recorded_by_id FROM pos_debtpayment WHERE id=1",
-        [],
-    ).unwrap();
+    connection
+        .execute(
+            "INSERT INTO pos_debtpayment (amount, method, occurred_at, debt_id, recorded_by_id)
+             SELECT amount, method, occurred_at, debt_id, recorded_by_id FROM pos_debtpayment WHERE id=1",
+            [],
+        )
+        .unwrap();
     connection.close().unwrap();
 
     let mut shop = Shop::empty();
@@ -386,14 +379,68 @@ fn ambiguous_imported_sale_collections_stay_unlinked_and_warn() {
                 .any(|payment| payment["id"] == 1)
         })
         .unwrap();
-    let request =
-        json!({"id":1,"reason":"Wrong entry","client_reference":uuid::Uuid::new_v4().to_string()});
+    let request = json!({"id": 1, "reason": "Wrong entry", "client_reference": Uuid::new_v4().to_string()});
     assert_eq!(
         shop.call_err("debt_payment_reverse", request).0,
         "inconsistent_balance"
     );
     assert_eq!(
-        shop.call("debt_get", json!({"id":source["id"]})).unwrap(),
+        shop.call("debt_get", json!({"id": source["id"]})).unwrap(),
         *source
     );
+}
+
+#[test]
+fn first_open_refuses_an_incompatible_old_database_and_can_still_start_a_new_shop() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("older-till.sqlite3");
+    let connection = Connection::open(&file).unwrap();
+    connection
+        .execute_batch(
+            "CREATE TABLE old_products (id INTEGER PRIMARY KEY, name TEXT, price TEXT);
+         INSERT INTO old_products VALUES (7, 'Tea', '2.55');",
+        )
+        .unwrap();
+    connection.close().unwrap();
+    let original = fs::read(&file).unwrap();
+    let mut shop = Shop::empty();
+
+    assert_eq!(
+        shop.import_prepare_from(&file),
+        Err("import_invalid".into())
+    );
+    assert_eq!(fs::read(&file).unwrap(), original);
+    assert_eq!(state(&mut shop), "first_run");
+    assert_eq!(
+        shop.call_err(
+            "import_apply",
+            json!({
+                "candidate_id": Uuid::new_v4().to_string(),
+                "username": common::OWNER, "password": common::OWNER_PASSWORD,
+            })
+        )
+        .0,
+        "candidate_expired"
+    );
+    shop.restart();
+    assert_eq!(state(&mut shop), "first_run");
+    assert_eq!(
+        shop.call("setup_create", common::setup_input()).unwrap()["state"],
+        "ready"
+    );
+    shop.login(common::OWNER, common::OWNER_PASSWORD);
+    assert_eq!(shop.call("products_list", json!({})).unwrap(), json!([]));
+}
+
+#[test]
+fn importing_into_an_already_set_up_shop_is_refused() {
+    let folder = tempfile::tempdir().unwrap();
+    let source = old_shop_database(folder.path());
+    let mut shop = Shop::new();
+
+    assert_eq!(
+        shop.import_prepare_from(&source),
+        Err("setup_already_completed".into())
+    );
+    assert_eq!(state(&mut shop), "ready");
 }

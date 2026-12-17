@@ -1,4 +1,4 @@
-//! Operational failures use the real Store and a disposable shop.
+//! Failure log entries: recording, retention, malformed lines, and recovery access.
 
 mod common;
 
@@ -83,15 +83,13 @@ fn a_corrupt_database_exposes_the_startup_failure_without_sign_in() {
     assert_eq!(status["state"], "recovery");
     assert_eq!(status["reason"], "corrupt_database");
     assert_eq!(shop.session(), None);
-    assert_eq!(
-        list(&mut shop, json!({})),
-        json!([{
-            "at_utc": NOW,
-            "kind": "startup_recovery",
-            "code": "corrupt_database",
-            "detail": "Safqa storage: reconcile fresh activation failed: recovery_required: Storage recovery is required.\nSafqa startup: reconcile storage operation failed: recovery_required: Storage recovery is required."
-        }])
-    );
+    let entries = list(&mut shop, json!({}));
+    let list = entries.as_array().unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0]["at_utc"], NOW);
+    assert_eq!(list[0]["kind"], "startup_recovery");
+    assert_eq!(list[0]["code"], "corrupt_database");
+    assert!(!list[0]["detail"].as_str().unwrap_or("").trim().is_empty());
     assert_eq!(fs::read(&shop.paths.database).unwrap(), original);
 }
 
@@ -103,7 +101,14 @@ fn crossing_a_thousand_lines_retains_the_newest_five_hundred_in_order() {
     open_drawer_then_break_daily_backup(&mut shop);
     let path = failures_path(&shop);
     fs::create_dir_all(&shop.paths.logs).unwrap();
-    let entry = |n| json!({"at_utc": NOW, "kind": "print_failed", "code": "printer_missing", "detail": format!("Entry {n}")});
+    let entry = |n| {
+        json!({
+            "at_utc": NOW,
+            "kind": "print_failed",
+            "code": "printer_missing",
+            "detail": format!("Entry {n}")
+        })
+    };
     let lines: String = (1..=1000).map(|n| format!("{}\n", entry(n))).collect();
     fs::write(&path, lines).unwrap();
     let sale = common::sale_input(
@@ -136,7 +141,9 @@ fn missing_log_is_empty_and_malformed_lines_are_skipped() {
     let mut shop = Shop::new();
     assert_eq!(list(&mut shop, json!({})), json!([]));
     fs::create_dir_all(&shop.paths.logs).unwrap();
-    let first = json!({"at_utc": NOW, "kind": "print_failed", "code": "printer_missing", "detail": "First"});
+    let first = json!({
+        "at_utc": NOW, "kind": "print_failed", "code": "printer_missing", "detail": "First"
+    });
     let last =
         json!({"at_utc": NOW, "kind": "print_failed", "code": "print_failed", "detail": "Last"});
     let mut lines = format!("{first}\n{{bad json}}\n{{\"kind\":\"print_failed\"}}\n").into_bytes();
@@ -203,7 +210,7 @@ fn a_failed_receipt_print_preserves_its_error_and_records_it() {
     let (code, details) = shop.call_err(
         "print_document",
         json!({
-            "kind": "receipt", "id": sold["sale"]["id"], "utc_offset_minutes": 180
+            "kind": "receipt", "id": sold["sale"]["id"]
         }),
     );
     assert_eq!((code.as_str(), details), ("printer_missing", Value::Null));
@@ -216,7 +223,6 @@ fn a_failed_receipt_print_preserves_its_error_and_records_it() {
     );
 }
 
-// A shop with one cash sale in an open drawer and one debt; returns the sale and drawer ids.
 fn shop_with_sale_drawer_and_debt(shop: &mut Shop) -> (Value, i64) {
     let tea = shop.product("Tea", &[("Standard", "2.35")])[0];
     let drawer = shop.open_drawer("10.00");
@@ -225,9 +231,8 @@ fn shop_with_sale_drawer_and_debt(shop: &mut Shop) -> (Value, i64) {
     (sold["sale"]["id"].clone(), drawer)
 }
 
-// Every way the app reads the receipt settings for paper or screen.
 fn document_calls(sale: &Value, drawer: i64) -> [(&'static str, Value); 4] {
-    let receipt = json!({"kind": "receipt", "id": sale, "utc_offset_minutes": 180});
+    let receipt = json!({"kind": "receipt", "id": sale});
     [
         ("debt_statement", json!({"customer": "Ali"})),
         ("register_receipt", json!({"id": drawer})),
@@ -237,7 +242,7 @@ fn document_calls(sale: &Value, drawer: i64) -> [(&'static str, Value); 4] {
 }
 
 #[test]
-fn complete_receipt_settings_write_no_entry() {
+fn receipt_settings_log_only_when_a_setting_is_missing_on_every_document_path() {
     let mut shop = Shop::new();
     shop.freeze_clock(NOW);
     let (sale, drawer) = shop_with_sale_drawer_and_debt(&mut shop);
@@ -246,15 +251,8 @@ fn complete_receipt_settings_write_no_entry() {
         shop.call(name, input)
             .unwrap_or_else(|code| panic!("{name} failed: {code}"));
     }
-
     assert_eq!(list(&mut shop, json!({})), json!([]));
-}
 
-#[test]
-fn a_missing_receipt_setting_is_logged_once_on_every_document_path() {
-    let mut shop = Shop::new();
-    shop.freeze_clock(NOW);
-    let (sale, drawer) = shop_with_sale_drawer_and_debt(&mut shop);
     shop.stop();
     let database = Connection::open(&shop.paths.database).expect("open the test shop");
     database

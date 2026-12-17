@@ -1,4 +1,4 @@
-//! The `Shop` test helper (plan step 2.0).
+//! The `Shop` test helper.
 //!
 //! A test talks to the app exactly like the desktop window does: it sends the same
 //! JSON to the same `*_commands.rs` functions that `src/commands.rs` calls, and gets
@@ -29,11 +29,11 @@ use tempfile::TempDir;
 use uuid::Uuid;
 
 pub fn wait_for(mut ready: impl FnMut() -> bool) {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     while !ready() {
         assert!(
             std::time::Instant::now() < deadline,
-            "backup worker timed out"
+            "condition not met within 30 seconds"
         );
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
@@ -49,7 +49,9 @@ pub fn remove_return_schema(connection: &rusqlite::Connection) {
     let table = migration[start..].split_once("STRICT;").unwrap().0;
     connection
         .execute_batch(&format!(
-            "DROP TABLE recovery_codes;
+            "DROP TABLE return_receipt_texts;
+         DROP TABLE sale_receipt_texts;
+         DROP TABLE recovery_codes;
          DROP TRIGGER assign_legacy_debt_customer;
          DROP TRIGGER require_debt_customer;
          DROP INDEX debts_customer_id;

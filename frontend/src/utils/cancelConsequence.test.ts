@@ -5,17 +5,11 @@ type Payment = CancelSale['payments'][number]
 const drawer = (amount: string): Payment => ({ amount, method: 'cash', cash_attached: true })
 const nothing = { drawerCents: 0, cashCents: 0, cardCents: 0, otherCents: 0 }
 
-test('#20, paid 4000.00 into the drawer: give it back from the drawer, no debt to clear', () => {
+test('computes cash refunds and cleared debts for paid, pay-later, and part-paid sales', () => {
   expect(cancelConsequence({ payments: [drawer('4000.00')], remaining: '0.00', customer_name: null }))
     .toEqual({ ...nothing, drawerCents: 400000, clearsDebtOf: null, debtCents: 0 })
-})
-
-test('#16, pay later 2500.00 for محمد: nothing to give back, clears his debt of 2,500.00', () => {
   expect(cancelConsequence({ payments: [], remaining: '2500.00', customer_name: 'محمد' }))
     .toEqual({ ...nothing, clearsDebtOf: 'محمد', debtCents: 250000 })
-})
-
-test('part sale, 1250.25 cash of 4000.00 for Sara: give back 1,250.25 and clear her 2,749.75', () => {
   expect(cancelConsequence({ payments: [drawer('1250.25')], remaining: '2749.75', customer_name: 'Sara' }))
     .toEqual({ ...nothing, drawerCents: 125025, clearsDebtOf: 'Sara', debtCents: 274975 })
 })

@@ -1,14 +1,19 @@
-//! Story 2.5: products and prices. See IMPLEMENTATION-PLAN.md, section 2.5.
-//!
-//! Every test starts with the product Tea: sizes Small 1.00 and Large 2.00.
-//! Card sales let these catalogue tests run with the drawer closed.
+//! Products, sizes, names, prices, and deletion rules.
 
 mod common;
 
 use common::{OWNER, OWNER_PASSWORD, Shop};
 use serde_json::{Value, json};
 
-// A fresh shop with Tea in it. Returns the shop, Tea's id, and the size ids (Small, Large).
+fn product_names(products: &Value) -> Vec<String> {
+    products
+        .as_array()
+        .expect("products array")
+        .iter()
+        .map(|p| p["name"].as_str().unwrap().to_owned())
+        .collect()
+}
+
 fn shop_with_tea() -> (Shop, i64, i64, i64) {
     let mut shop = Shop::new();
     let sizes = shop.product("Tea", &[("Small", "1.00"), ("Large", "2.00")]);
@@ -17,7 +22,6 @@ fn shop_with_tea() -> (Shop, i64, i64, i64) {
     (shop, tea_id, sizes[0], sizes[1])
 }
 
-// Tea as the product list shows it right now (Tea is the only product in these tests).
 fn tea_now(shop: &mut Shop) -> Value {
     let list = shop
         .call("products_list", json!({}))
@@ -27,24 +31,30 @@ fn tea_now(shop: &mut Shop) -> Value {
     list[0].clone()
 }
 
-// One size, written the way the product form sends it.
 fn size(id: i64, name: &str, price: &str) -> Value {
     json!({"id": id, "name": name, "price": price, "is_active": true})
 }
 
-// The whole product, written the way the product form sends it.
 fn product_form(id: i64, name: &str, sizes: Vec<Value>) -> Value {
     json!({"id": id, "name": name, "category": "", "is_active": true, "variants": sizes})
 }
 
-// 1. A price change must not rewrite old sales.
+fn new_product_form(name: &str) -> Value {
+    json!({
+        "id": null,
+        "name": name,
+        "category": "",
+        "is_active": true,
+        "variants": [{"id": null, "name": "Bar", "price": "1.00", "is_active": true}],
+    })
+}
+
 #[test]
 fn changing_a_price_does_not_rewrite_old_sales() {
     let (mut shop, tea, small, large) = shop_with_tea();
     let old = shop.sell(&[(large, 1, "2.00")], "2.00", "card", None);
     let old_sale_id = old["sale"]["id"].as_i64().expect("sale id");
 
-    // The owner raises Large to 2.50, sending the whole product with the same size ids.
     let form = product_form(
         tea,
         "Tea",
@@ -52,11 +62,9 @@ fn changing_a_price_does_not_rewrite_old_sales() {
     );
     shop.call("product_save", form).expect("product_save");
 
-    // The new price is what a new sale costs.
     let new = shop.sell(&[(large, 1, "2.50")], "2.50", "card", None);
     assert_eq!(new["sale"]["total"], "2.50");
 
-    // The first sale still shows 2.00 everywhere.
     let sales = shop.call("sales_list", json!({})).expect("sales_list");
     let old_sale = sales
         .as_array()
@@ -69,20 +77,17 @@ fn changing_a_price_does_not_rewrite_old_sales() {
     assert_eq!(old_sale["items"][0]["line_total"], "2.00");
 }
 
-// 2. A size that was sold cannot be left out of a save, and nothing else in that save sticks.
 #[test]
 fn leaving_out_a_sold_size_is_refused_and_changes_nothing() {
     let (mut shop, tea, small, large) = shop_with_tea();
     shop.sell(&[(small, 1, "1.00")], "1.00", "card", None);
 
-    // Rename Tea and leave Small out of the sizes, in the same save.
     let form = product_form(tea, "Tea2", vec![size(large, "Large", "2.00")]);
     let (code, details) = shop.call_err("product_save", form);
 
     assert_eq!(code, "protected_history");
     assert_eq!(details["variant_ids"], json!([small]));
 
-    // Tea is exactly as before: same name, both sizes.
     let tea = tea_now(&mut shop);
     assert_eq!(tea["name"], "Tea");
     let sizes = tea["variants"].as_array().expect("sizes");
@@ -93,7 +98,6 @@ fn leaving_out_a_sold_size_is_refused_and_changes_nothing() {
     assert_eq!(sizes[1]["price"], "2.00");
 }
 
-// 3. Hiding a sold size moves Tea's price to the next active size.
 #[test]
 fn hiding_a_sold_size_moves_the_product_price() {
     let (mut shop, _tea, small, _large) = shop_with_tea();
@@ -103,16 +107,13 @@ fn hiding_a_sold_size_moves_the_product_price() {
         .call("variant_delete", json!({"id": small, "force": true}))
         .expect("variant_delete");
 
-    // A sold size is hidden, not removed.
     assert_eq!(hidden["deactivated"], true);
     assert_eq!(hidden["deleted"], false);
-    // Large is now the first active size, so it sets Tea's price. Tea stays on.
     let tea = tea_now(&mut shop);
     assert_eq!(tea["price"], "2.00");
     assert_eq!(tea["is_active"], true);
 }
 
-// 4. Hiding every size switches the product off, so the sales screen does not offer it.
 #[test]
 fn hiding_every_sold_size_switches_the_product_off() {
     let (mut shop, _tea, small, large) = shop_with_tea();
@@ -166,21 +167,21 @@ fn removing_a_sold_product_preserves_its_receipt_and_hides_its_sizes() {
     shop.login("sara", "password2");
     shop.freeze_clock("2026-11-22T10:00:00.000000Z");
     let sold = shop.sell(&[(large, 3, "2.00")], "6.00", "card", None);
-    // What the customer was given (the shop is Arabic; the PC is at UTC+3).
     let receipt = json!({"lines": [
         {"type": "text", "text": "Test", "align": "center", "size": "large", "bold": true},
         {"type": "row", "label": "الطلب", "value": "#1", "bold": false},
         {"type": "row", "label": "التاريخ", "value": "22/11/2026 13:00", "bold": false},
         {"type": "row", "label": "الكاشير", "value": "sara", "bold": false},
         {"type": "rule"},
-        {"type": "row", "label": "Tea (Large) × 3", "value": "6.00", "bold": false},
+        {"type": "text", "text": "Tea (Large)", "align": "start", "size": "normal", "bold": false},
+        {"type": "row", "label": "3 × 2.00", "value": "6.00", "bold": false},
         {"type": "rule"},
         {"type": "row", "label": "المجموع", "value": "6.00", "bold": true},
-        {"type": "row", "label": "بطاقة", "value": "6.00", "bold": false},
+        {"type": "row", "label": "مدفوع بالبطاقة", "value": "6.00", "bold": false},
         {"type": "rule"},
         {"type": "text", "text": "شكراً لكم", "align": "center", "size": "normal", "bold": false},
     ]});
-    let reprint = json!({"kind": "receipt", "id": sold["sale"]["id"], "utc_offset_minutes": 180});
+    let reprint = json!({"kind": "receipt", "id": sold["sale"]["id"]});
     assert_eq!(shop.call("document_get", reprint.clone()).unwrap(), receipt);
     assert_eq!(
         shop.call_err("product_delete", json!({"id": tea, "force": true}))
@@ -220,7 +221,6 @@ fn removing_a_sold_product_preserves_its_receipt_and_hides_its_sizes() {
     assert_eq!(history[0]["items"][0]["quantity"], 3);
     assert_eq!(history[0]["items"][0]["unit_price"], "2.00");
     assert_eq!(history[0]["items"][0]["line_total"], "6.00");
-    // The reprint after the product is gone from the till is the same receipt.
     assert_eq!(shop.call("document_get", reprint).unwrap(), receipt);
     let audit = shop
         .call(
@@ -235,4 +235,340 @@ fn removing_a_sold_product_preserves_its_receipt_and_hides_its_sizes() {
         serde_json::from_str::<Value>(audit[0]["details"].as_str().unwrap()).unwrap(),
         json!({"name": "Tea", "forced": true, "deleted": false, "deactivated": true})
     );
+}
+
+#[test]
+fn duplicate_product_names_are_refused_across_case_spaces_arabic_and_inactive_products() {
+    let mut shop = Shop::new();
+    let mut form = new_product_form("Soap");
+    let soap = shop.call("product_save", form.clone()).expect("new Soap");
+    shop.product("شاي", &[("Bar", "1.00")]);
+
+    // Saving a product under its own name succeeds.
+    form["id"] = soap["id"].clone();
+    form["variants"][0]["id"] = soap["variants"][0]["id"].clone();
+    let saved = shop.call("product_save", form).expect("save existing Soap");
+    assert_eq!(saved["id"], soap["id"]);
+    assert_eq!(saved["name"], "Soap");
+
+    // Different case and extra spaces are duplicates; Arabic trailing spaces are too.
+    assert_eq!(
+        shop.call_err("product_save", new_product_form(" soap ")),
+        ("duplicate_name".into(), json!({"name": "Soap"}))
+    );
+    assert_eq!(
+        shop.call_err("product_save", new_product_form("شاي ")),
+        ("duplicate_name".into(), json!({"name": "شاي"}))
+    );
+
+    // Turning a product off still reserves its name.
+    shop.call(
+        "product_set_active",
+        json!({"id": soap["id"], "is_active": false}),
+    )
+    .expect("turn off Soap");
+    assert_eq!(
+        shop.call_err("product_save", new_product_form("Soap")),
+        ("duplicate_name".into(), json!({"name": "Soap"}))
+    );
+}
+
+#[test]
+fn the_name_limit_is_eighty_characters() {
+    let mut shop = Shop::new();
+    let too_long = "ش".repeat(81);
+    let at_limit = "ش".repeat(80);
+
+    let (code, details) = shop.call_err("product_save", new_product_form(&too_long));
+    assert_eq!(code, "name_too_long");
+    assert_eq!(details, json!({"max": 80}));
+
+    let saved = shop
+        .call("product_save", new_product_form(&at_limit))
+        .expect("save an 80-character name");
+    assert_eq!(saved["name"], at_limit);
+}
+
+#[test]
+fn invalid_product_edits_unforced_sold_size_delete_and_cashier_changes_are_refused() {
+    let (mut shop, tea, small, _large) = shop_with_tea();
+    shop.sell(&[(small, 1, "1.00")], "1.00", "card", None);
+
+    // Invalid product forms are refused.
+    for bad in [
+        json!({"id": null, "name": "  ", "category": "", "is_active": true,
+               "variants": [{"id": null, "name": "Cup", "price": "1.00", "is_active": true}]}),
+        json!({"id": null, "name": "Milk", "category": "", "is_active": true, "variants": []}),
+        json!({"id": null, "name": "Milk", "category": "", "is_active": true,
+               "variants": [{"id": null, "name": "Cup", "price": "1.00", "is_active": false}]}),
+        json!({"id": null, "name": "Milk", "category": "", "is_active": true,
+               "variants": [{"id": null, "name": "Cup", "price": "0.00", "is_active": true}]}),
+    ] {
+        assert_eq!(shop.call_err("product_save", bad).0, "validation");
+    }
+
+    // Deleting a sold size without force is refused.
+    assert_eq!(
+        shop.call_err("variant_delete", json!({"id": small, "force": false}))
+            .0,
+        "protected_history"
+    );
+
+    // Cashiers cannot edit products or sizes.
+    shop.add_cashier("sara");
+    shop.login("sara", "password2");
+    assert_eq!(
+        shop.call_err("product_save", new_product_form("Juice")).0,
+        "forbidden"
+    );
+    assert_eq!(
+        shop.call_err("product_set_active", json!({"id": tea, "is_active": false}))
+            .0,
+        "forbidden"
+    );
+    assert_eq!(
+        shop.call_err("variant_delete", json!({"id": small, "force": true}))
+            .0,
+        "forbidden"
+    );
+    assert_eq!(
+        shop.call_err("product_delete", json!({"id": tea})).0,
+        "forbidden"
+    );
+    // None of the refused attempts changed the catalogue.
+    let products = shop.call("products_list", json!({})).expect("products_list");
+    assert_eq!(products.as_array().unwrap().len(), 1);
+    assert_eq!(products[0]["is_active"], true);
+    assert_eq!(products[0]["variants"].as_array().unwrap().len(), 2);
+}
+
+// docs/level-understanding.md — "2. Find a product and choose how many" & 11-api-commands.md "products_list"
+#[test]
+fn catalog_search_category_active_filter_and_ordering_work_in_arabic_and_english() {
+    let mut shop = Shop::new();
+
+    let save = |shop: &mut Shop, name: &str, cat: &str, active: bool, variants: Value| {
+        shop.call(
+            "product_save",
+            json!({"id": null, "name": name, "category": cat, "is_active": active, "variants": variants}),
+        )
+        .expect("save product")
+    };
+
+    save(
+        &mut shop,
+        "Tea",
+        "Drinks",
+        true,
+        json!([
+            {"id": null, "name": "Small", "price": "1.50", "is_active": true},
+            {"id": null, "name": "Large", "price": "3.00", "is_active": true},
+        ]),
+    );
+    save(
+        &mut shop,
+        "Croissant",
+        "Bakery",
+        true,
+        json!([{"id": null, "name": "Butter", "price": "4.00", "is_active": true}]),
+    );
+    save(
+        &mut shop,
+        "كنافة",
+        "حلويات",
+        true,
+        json!([{"id": null, "name": "وسط", "price": "12.00", "is_active": true}]),
+    );
+    save(
+        &mut shop,
+        "Old Cake",
+        "Bakery",
+        false,
+        json!([{"id": null, "name": "Slice", "price": "2.00", "is_active": true}]),
+    );
+
+    // Search matches variant name, category, and Arabic text.
+    assert_eq!(
+        product_names(&shop.call("products_list", json!({"search": "Large"})).unwrap()),
+        vec!["Tea"]
+    );
+    assert_eq!(
+        product_names(&shop.call("products_list", json!({"search": "Butter"})).unwrap()),
+        vec!["Croissant"]
+    );
+    assert_eq!(
+        product_names(&shop.call("products_list", json!({"search": "وسط"})).unwrap()),
+        vec!["كنافة"]
+    );
+    assert_eq!(
+        product_names(&shop.call("products_list", json!({"search": "حلويات"})).unwrap()),
+        vec!["كنافة"]
+    );
+
+    // Category and active filters.
+    assert_eq!(
+        product_names(&shop.call("products_list", json!({"category": "Drinks"})).unwrap()),
+        vec!["Tea"]
+    );
+    assert_eq!(
+        shop.call("products_list", json!({"is_active": true})).unwrap().as_array().unwrap().len(),
+        3
+    );
+    assert_eq!(
+        product_names(&shop.call("products_list", json!({"is_active": false})).unwrap()),
+        vec!["Old Cake"]
+    );
+
+    // Price ordering ascending and descending, plus invalid ordering refusal.
+    assert_eq!(
+        product_names(&shop.call("products_list", json!({"ordering": "price"})).unwrap()),
+        vec!["Tea", "Old Cake", "Croissant", "كنافة"]
+    );
+    assert_eq!(
+        product_names(&shop.call("products_list", json!({"ordering": "-price"})).unwrap()),
+        vec!["كنافة", "Croissant", "Old Cake", "Tea"]
+    );
+    assert_eq!(
+        shop.call_err("products_list", json!({"ordering": "nonexistent"})).0,
+        "validation"
+    );
+}
+
+// docs/level-understanding.md — "1. Add and edit products and prices" ("Press Save once, and everything is saved together")
+#[test]
+fn saving_product_edits_is_atomic_and_old_orders_keep_their_name_and_price() {
+    let mut shop = Shop::new();
+    let variants = shop.product("Tea", &[("Small", "1.50"), ("Large", "2.50")]);
+    let product_id = shop.call("products_list", json!({})).unwrap()[0]["id"]
+        .as_i64()
+        .unwrap();
+
+    // Sell Small once before editing.
+    let old_sale = shop.sell(&[(variants[0], 1, "1.50")], "1.50", "card", None);
+
+    // One atomic product_save: rename product, set category, raise Small price, drop unsold Large, add Medium.
+    let updated = shop
+        .call(
+            "product_save",
+            json!({
+                "id": product_id,
+                "name": "Green Tea",
+                "category": "Hot",
+                "is_active": true,
+                "variants": [
+                    {"id": variants[0], "name": "Small", "price": "2.00", "is_active": true},
+                    {"id": null, "name": "Medium", "price": "2.25", "is_active": true},
+                ],
+            }),
+        )
+        .expect("atomic edit");
+    assert_eq!(updated["name"], "Green Tea");
+    assert_eq!(updated["category"], "Hot");
+    assert_eq!(updated["variants"].as_array().unwrap().len(), 2);
+
+    // An invalid edit fails atomically without committing the new product name.
+    assert_eq!(
+        shop.call_err(
+            "product_save",
+            json!({
+                "id": product_id,
+                "name": "Should Not Commit",
+                "category": "Hot",
+                "is_active": true,
+                "variants": [
+                    {"id": variants[0], "name": "Small", "price": "0.00", "is_active": true},
+                ],
+            })
+        )
+        .0,
+        "validation"
+    );
+    let current = shop.call("products_list", json!({})).expect("products");
+    assert_eq!(current[0]["name"], "Green Tea");
+
+    // Old sale preserves original product name & price; new sale uses 2.00.
+    let history = shop.call("sales_list", json!({})).expect("history");
+    let old_item = &history
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == old_sale["sale"]["id"])
+        .unwrap()["items"][0];
+    assert_eq!(old_item["product_name"], "Tea");
+    assert_eq!(old_item["unit_price"], "1.50");
+
+    let new_sale = shop.sell(&[(variants[0], 1, "2.00")], "2.00", "card", None);
+    assert_eq!(new_sale["sale"]["items"][0]["product_name"], "Green Tea");
+    assert_eq!(new_sale["sale"]["items"][0]["unit_price"], "2.00");
+}
+
+// ESSENTIALS-PLAN.md Phase 6 — "variants_list" (active filter excludes sizes of inactive products)
+#[test]
+fn active_variants_filter_excludes_sizes_of_inactive_products_and_survives_restart() {
+    let mut shop = Shop::new();
+
+    let prod_a = shop
+        .call(
+            "product_save",
+            json!({
+                "id": null,
+                "name": "Coffee",
+                "category": "",
+                "is_active": true,
+                "variants": [
+                    {"id": null, "name": "Active Size", "price": "2.00", "is_active": true},
+                    {"id": null, "name": "Off Size", "price": "3.00", "is_active": false},
+                ],
+            }),
+        )
+        .expect("prod A");
+    let a1 = prod_a["variants"][0]["id"].as_i64().unwrap();
+    let a2 = prod_a["variants"][1]["id"].as_i64().unwrap();
+
+    let prod_b = shop
+        .call(
+            "product_save",
+            json!({
+                "id": null,
+                "name": "Retired Tea",
+                "category": "",
+                "is_active": true,
+                "variants": [
+                    {"id": null, "name": "Cup", "price": "2.00", "is_active": true},
+                ],
+            }),
+        )
+        .expect("prod B");
+    let b_id = prod_b["id"].as_i64().unwrap();
+    let b1 = prod_b["variants"][0]["id"].as_i64().unwrap();
+    shop.call("product_set_active", json!({"id": b_id, "is_active": false}))
+        .expect("turn B off");
+
+    shop.restart();
+    shop.login(OWNER, OWNER_PASSWORD);
+
+    let active = shop
+        .call("variants_list", json!({"is_active": true}))
+        .expect("active variants");
+    let active_ids: Vec<i64> = active
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v["id"].as_i64().unwrap())
+        .collect();
+    assert_eq!(active_ids, vec![a1]);
+
+    let inactive = shop
+        .call("variants_list", json!({"is_active": false}))
+        .expect("inactive variants");
+    let mut inactive_ids: Vec<i64> = inactive
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v["id"].as_i64().unwrap())
+        .collect();
+    inactive_ids.sort();
+    let mut expected_inactive = vec![a2, b1];
+    expected_inactive.sort();
+    assert_eq!(inactive_ids, expected_inactive);
 }

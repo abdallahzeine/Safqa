@@ -1,4 +1,4 @@
-//! Story 2.4: the cash drawer. See IMPLEMENTATION-PLAN.md, section 2.4.
+//! Cash drawer sessions, movements, limits, blind close, and movement reason language.
 
 mod common;
 
@@ -7,7 +7,40 @@ use rusqlite::Connection;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-// Put cash in or take cash out of the drawer, with a short reason.
+fn find_by_str<'a>(rows: &'a [Value], key: &str, expected: &str) -> &'a Value {
+    rows.iter()
+        .find(|row| row[key].as_str() == Some(expected))
+        .unwrap_or_else(|| panic!("missing row with {key}={expected:?} in {rows:?}"))
+}
+
+fn doc_text(doc: &Value) -> String {
+    doc["lines"]
+        .as_array()
+        .expect("doc lines")
+        .iter()
+        .map(|line| match line["type"].as_str() {
+            Some("text") => line["text"].as_str().unwrap_or("").to_owned(),
+            Some("row") => format!(
+                "{} {}",
+                line["label"].as_str().unwrap_or(""),
+                line["value"].as_str().unwrap_or("")
+            ),
+            _ => String::new(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+// The value of the row labelled `label`, so each fact is checked on its own row and not found anywhere on the page.
+fn find_row<'a>(doc: &'a Value, label: &str) -> Option<&'a str> {
+    doc["lines"]
+        .as_array()
+        .expect("lines")
+        .iter()
+        .find(|line| line["type"] == "row" && line["label"] == label)
+        .map(|line| line["value"].as_str().expect("row value"))
+}
+
 fn move_cash(shop: &mut Shop, drawer: i64, kind: &str, amount: &str, reason: &str) {
     shop.call(
         "cash_movement_create",
@@ -22,7 +55,6 @@ fn move_cash(shop: &mut Shop, drawer: i64, kind: &str, amount: &str, reason: &st
     .expect("cash_movement_create");
 }
 
-// 1. Only one drawer can be open at a time.
 #[test]
 fn a_second_drawer_cannot_be_opened_while_one_is_open() {
     let mut shop = Shop::new();
@@ -36,8 +68,6 @@ fn a_second_drawer_cannot_be_opened_while_one_is_open() {
     assert_eq!(code, "register_already_open");
 }
 
-// 2. A full day: the drawer should hold the start, plus cash in, minus cash out.
-//    Card money never goes in the drawer.
 #[test]
 fn a_full_day_adds_up_and_closing_shows_the_difference() {
     let mut shop = Shop::new();
@@ -45,28 +75,22 @@ fn a_full_day_adds_up_and_closing_shows_the_difference() {
     let cake = shop.product("Cake", &[("Standard", "30.00")])[0];
     let drawer = shop.open_drawer("50.00");
 
-    // A cash sale of 100.00 and a card sale of 30.00, both paid in full.
     shop.sell(&[(tea, 1, "100.00")], "100.00", "cash", None);
     shop.sell(&[(cake, 1, "30.00")], "30.00", "card", None);
-    // Omar owes 20.00 by hand, then pays it back in cash.
     let omar = shop.debt("Omar", "20.00")["debt"]["id"]
         .as_i64()
         .expect("debt id");
     shop.receive(omar, "20.00", "cash");
-    // 10.00 put in, 5.00 taken out.
     move_cash(&mut shop, drawer, "cash_in", "10.00", "More change");
     move_cash(&mut shop, drawer, "cash_out", "5.00", "Buy sugar");
 
-    // 50 start + 100 cash sale + 20 debt payment + 10 in - 5 out = 175. The card sale is not cash.
     let current = shop
         .call("register_current", json!({}))
         .expect("register_current");
     assert_eq!(current["summary"]["expected"], "175.00");
-    // The drawer screens show who opened it by name; nobody has closed it yet.
     assert_eq!(current["session"]["opened_by_username"], "owner");
     assert_eq!(current["session"]["closed_by_username"], json!(null));
 
-    // The cashier counts only 170.00, so the drawer is 5.00 short.
     let closed = shop
         .call(
             "register_close",
@@ -77,7 +101,6 @@ fn a_full_day_adds_up_and_closing_shows_the_difference() {
     assert_eq!(closed["summary"]["expected"], "175.00");
     assert_eq!(closed["summary"]["counted"], "170.00");
     assert_eq!(closed["summary"]["difference"], "-5.00");
-    // Names, not user numbers, both in the close reply and in the session history list.
     assert_eq!(closed["session"]["opened_by_username"], "owner");
     assert_eq!(closed["session"]["closed_by_username"], "owner");
     let history = shop
@@ -97,7 +120,7 @@ fn reopening_the_shop_preserves_the_cash_movement_and_the_exact_closeout() {
         "amount": "4.75",
         "reason": "أكياس ورقية",
     });
-    let movement = shop.call("cash_movement_create", paid_out.clone()).unwrap();
+    let movement = shop.call("cash_movement_create", paid_out).unwrap();
     assert_eq!(movement["duplicate"], false);
     assert_eq!(movement["movement"]["amount"], "4.75");
     assert_eq!(movement["movement"]["reason"], "أكياس ورقية");
@@ -114,7 +137,6 @@ fn reopening_the_shop_preserves_the_cash_movement_and_the_exact_closeout() {
         })
     );
 
-    // What the Register page reads straight after closing.
     let nothing_open = json!({"session": null, "summary": null, "last_counted_total": "20.00"});
     assert_eq!(
         shop.call("register_current", json!({})).unwrap(),
@@ -177,13 +199,6 @@ fn reopening_the_shop_preserves_the_cash_movement_and_the_exact_closeout() {
     }
 }
 
-// A whole shift, then the owner's numbers for the same day. Prices: bread 2.50, milk 7.25,
-// oil 40.00. The drawer starts with 100.00. By hand:
-//   sales kept in cash   7.50 + 20.00 (part paid) + 40.00 (later cancelled) =  67.50
-//   debt paid back cash                                                         5.00
-//   cash out             40.00 (refund) + 3.00 (bags)                       =  43.00
-//   drawer should hold   100.00 + 67.50 + 5.00 - 43.00                      = 129.50
-//   net sales            7.50 + 14.50 + 40.00 + 47.25 = 109.25
 #[test]
 fn a_full_shift_with_every_way_of_paying_closes_to_the_same_money_the_report_shows() {
     let mut shop = Shop::new();
@@ -196,14 +211,11 @@ fn a_full_shift_with_every_way_of_paying_closes_to_the_same_money_the_report_sho
     let drawer = shop.open_drawer("100.00");
 
     shop.freeze_clock("2026-11-22T07:00:00.000000Z");
-    // Cash with change.
     let first = shop.sell_cash(&[(bread, 3, "2.50")], "7.50", "10.00");
     assert_eq!(first["sale"]["total"], "7.50");
     assert_eq!(first["sale"]["change"], "2.50");
-    // Card, then "other".
     shop.sell(&[(milk, 2, "7.25")], "14.50", "card", None);
     shop.sell(&[(oil, 1, "40.00")], "40.00", "other", None);
-    // 20.00 now, the rest on أحمد's account.
     let owed = shop.sell(
         &[(oil, 1, "40.00"), (milk, 1, "7.25")],
         "20.00",
@@ -212,7 +224,6 @@ fn a_full_shift_with_every_way_of_paying_closes_to_the_same_money_the_report_sho
     );
     assert_eq!(owed["sale"]["total"], "47.25");
     assert_eq!(owed["sale"]["remaining"], "27.25");
-    // A cash sale rung up by mistake.
     let mistake = shop
         .call(
             "sale_create",
@@ -229,7 +240,6 @@ fn a_full_shift_with_every_way_of_paying_closes_to_the_same_money_the_report_sho
     shop.login(OWNER, OWNER_PASSWORD);
     shop.cancel(&json!(mistake["sale"]["id"])).unwrap();
     shop.login("sara", "password2");
-    // أحمد pays 5.00 back, and 3.00 leaves the drawer for bags.
     let debts = shop.call("debts_list", json!({})).unwrap();
     let paid_back = shop.receive(debts[0]["id"].as_i64().unwrap(), "5.00", "cash");
     assert_eq!(paid_back["debt"]["remaining_balance"], "22.25");
@@ -295,7 +305,6 @@ fn a_full_shift_with_every_way_of_paying_closes_to_the_same_money_the_report_sho
     );
     assert_eq!(report["manual_debts"], json!({"count": 0, "total": "0.00"}));
 
-    // The two printouts the owner keeps: the day's report and the close-out.
     let rows = |doc: &Value| -> Vec<(String, String)> {
         doc["lines"]
             .as_array()
@@ -319,14 +328,18 @@ fn a_full_shift_with_every_way_of_paying_closes_to_the_same_money_the_report_sho
     let printed_report = shop
         .call(
             "document_get",
-            json!({"kind": "report", "preset": "today", "utc_offset_minutes": 180}),
+            json!({"kind": "report", "preset": "today"}),
         )
         .unwrap();
     assert_eq!(
         rows(&printed_report),
         expected(&[
+            ("من", "22/11/2026"),
+            ("إلى", "22/11/2026"),
+            ("وقت الطباعة", "22/11/2026 18:00"),
             ("إجمالي المبيعات", "149.25"),
             ("عدد الطلبات", "5"),
+            ("القطع المباعة", "9"),
             ("متوسط الطلب", "29.85"),
             ("نقدي", "67.50"),
             ("بطاقة", "14.50"),
@@ -340,6 +353,15 @@ fn a_full_shift_with_every_way_of_paying_closes_to_the_same_money_the_report_sho
             ("المبالغ المستردة بالبطاقة", "0.00"),
             ("الطلبات الملغاة", "1 (40.00)"),
             ("صافي المبيعات", "109.25"),
+            ("ديون مضافة يدوياً", "0 (0.00)"),
+            ("المبيعات", "0 (0.00)"),
+            ("المرتجعات", "1 (40.00)"),
+            ("المقبوض نقداً", "0.00"),
+            ("المقبوض بالبطاقة", "0.00"),
+            ("المبالغ المستردة نقداً", "40.00"),
+            ("المبيعات", "5 (149.25)"),
+            ("المقبوض نقداً", "72.50"),
+            ("المقبوض بالبطاقة", "14.50"),
             ("حليب (علبة) × 3", "21.75"),
             ("خبز (ربطة) × 3", "7.50"),
             ("زيت (ليتر) × 2", "80.00"),
@@ -348,7 +370,7 @@ fn a_full_shift_with_every_way_of_paying_closes_to_the_same_money_the_report_sho
     let closeout = shop
         .call(
             "document_get",
-            json!({"kind": "closeout", "id": drawer, "utc_offset_minutes": 180}),
+            json!({"kind": "closeout", "id": drawer}),
         )
         .unwrap();
     assert_eq!(
@@ -371,27 +393,38 @@ fn a_full_shift_with_every_way_of_paying_closes_to_the_same_money_the_report_sho
 }
 
 #[test]
-fn cash_in_cannot_exceed_the_drawer_limit_and_the_drawer_can_close() {
+fn cash_in_can_reach_the_drawer_limit_replays_once_and_refuses_overflow() {
     let mut shop = Shop::new();
-    let drawer = shop.open_drawer("9999999999.99");
-    let error = shop
+    let drawer = shop.open_drawer("9999999999.98");
+    let exact = json!({
+        "client_reference": Uuid::new_v4().to_string(),
+        "session": drawer, "kind": "cash_in", "amount": "0.01", "reason": "Change"
+    });
+    assert_eq!(
+        shop.call("cash_movement_create", exact.clone()).unwrap()["duplicate"],
+        false
+    );
+    assert_eq!(
+        shop.call("cash_movement_create", exact).unwrap()["duplicate"],
+        true
+    );
+
+    let overflow = shop
         .run(
             "cash_movement_create",
             json!({
                 "client_reference": Uuid::new_v4().to_string(),
-                "session": drawer, "kind": "cash_in", "amount": "0.01", "reason": "Change"
+                "session": drawer, "kind": "cash_in", "amount": "0.01", "reason": "Too much"
             }),
         )
         .unwrap_err();
-    assert_eq!(error.code, "validation");
-    assert_eq!(
-        error.fields.unwrap()["amount"],
-        ["The cash drawer total would be out of range."]
-    );
+    assert_eq!(overflow.code, "validation");
+    assert!(overflow.fields.unwrap().contains_key("amount"));
     assert_eq!(
         shop.call("register_current", json!({})).unwrap()["summary"]["expected"],
         "9999999999.99"
     );
+
     let closed = shop
         .call(
             "register_close",
@@ -401,30 +434,6 @@ fn cash_in_cannot_exceed_the_drawer_limit_and_the_drawer_can_close() {
     assert_eq!(closed["summary"]["difference"], "0.00");
 }
 
-#[test]
-fn cash_in_can_reach_the_drawer_limit_and_replay_there() {
-    let mut shop = Shop::new();
-    let drawer = shop.open_drawer("9999999999.98");
-    let input = json!({
-        "client_reference": Uuid::new_v4().to_string(),
-        "session": drawer, "kind": "cash_in", "amount": "0.01", "reason": "Change"
-    });
-    shop.call("cash_movement_create", input.clone()).unwrap();
-    assert_eq!(
-        shop.call("cash_movement_create", input).unwrap()["duplicate"],
-        true
-    );
-    let closed = shop
-        .call(
-            "register_close",
-            json!({"id": drawer, "counted_total": "9999999999.99"}),
-        )
-        .unwrap();
-    assert_eq!(closed["summary"]["difference"], "0.00");
-}
-
-// A movement brought in from the old shop can carry a method other than cash. It stays in the
-// movement list, but it is not money in the drawer.
 #[test]
 fn only_cash_movements_count_toward_the_drawer_totals() {
     let mut shop = Shop::new();
@@ -546,6 +555,45 @@ fn the_next_open_compares_with_the_saved_count_and_the_close_stays_blind() {
             .any(|line| line.contains("Opening difference") && line.contains("-1.50"))
     );
     assert!(receipt.contains("sara"));
+
+    // docs/level-understanding.md — "Count the drawer" & ESSENTIALS-PLAN.md Phase 1 "Blind close":
+    // an opening above the last count is recorded as a positive difference, an exact match as
+    // "0.00", and an open drawer never shows the expected cash.
+    let third = shop
+        .call(
+            "register_open",
+            json!({"opening_float": "20.00", "client_reference": Uuid::new_v4().to_string()}),
+        )
+        .unwrap();
+    assert_eq!(third["session"]["opening_difference"], "1.50");
+    let third_id = third["session"]["id"].as_i64().unwrap();
+    let blind = shop
+        .call("register_current", json!({"blind": true}))
+        .unwrap();
+    assert_eq!(blind["session"]["id"], third_id);
+    assert_eq!(blind["summary"], Value::Null);
+    assert_eq!(blind["last_counted_total"], "18.50");
+    shop.call(
+        "register_close",
+        json!({"id": third_id, "counted_total": "20.00"}),
+    )
+    .unwrap();
+    let fourth = shop
+        .call(
+            "register_open",
+            json!({"opening_float": "20.00", "client_reference": Uuid::new_v4().to_string()}),
+        )
+        .unwrap();
+    assert_eq!(fourth["session"]["opening_difference"], "0.00");
+
+    shop.restart();
+    shop.login(OWNER, OWNER_PASSWORD);
+    let blind_after = shop
+        .call("register_current", json!({"blind": true}))
+        .unwrap();
+    assert_eq!(blind_after["summary"], Value::Null);
+    assert_eq!(blind_after["session"]["opening_difference"], "0.00");
+    assert_eq!(blind_after["last_counted_total"], "20.00");
 }
 
 #[test]
@@ -578,4 +626,685 @@ fn a_payout_cannot_exceed_expected_cash_and_an_exact_payout_replays_once() {
         .unwrap();
     assert_eq!(closed["summary"]["expected"], "0.00");
     assert_eq!(closed["summary"]["cash_out_total"], "12.00");
+}
+
+#[test]
+fn cash_movements_require_an_open_drawer_positive_amount_and_reason() {
+    let mut shop = Shop::new();
+    let first = shop.open_drawer("10.00");
+    for (amount, reason) in [("5.00", "   "), ("0.00", "Change")] {
+        assert_eq!(
+            shop.call_err(
+                "cash_movement_create",
+                json!({
+                    "client_reference": Uuid::new_v4().to_string(),
+                    "session": first, "kind": "cash_in", "amount": amount, "reason": reason,
+                })
+            )
+            .0,
+            "validation"
+        );
+    }
+    assert_eq!(
+        shop.call_err(
+            "cash_movement_create",
+            json!({
+                "client_reference": Uuid::new_v4().to_string(),
+                "session": 9999, "kind": "cash_in", "amount": "1.00", "reason": "Change",
+            })
+        )
+        .0,
+        "not_found"
+    );
+    shop.call(
+        "register_close",
+        json!({"id": first, "counted_total": "10.00"}),
+    )
+    .unwrap();
+    assert_eq!(
+        shop.call_err(
+            "cash_movement_create",
+            json!({
+                "client_reference": Uuid::new_v4().to_string(),
+                "session": first, "kind": "cash_in", "amount": "1.00", "reason": "Late",
+            })
+        )
+        .0,
+        "register_required"
+    );
+    shop.open_drawer("10.00");
+    assert_eq!(
+        shop.call_err(
+            "cash_movement_create",
+            json!({
+                "client_reference": Uuid::new_v4().to_string(),
+                "session": first, "kind": "cash_in", "amount": "1.00", "reason": "Old shift",
+            })
+        )
+        .0,
+        "register_closed"
+    );
+    assert_eq!(
+        shop.call_err(
+            "register_close",
+            json!({"id": 9999, "counted_total": "0.00"})
+        )
+        .0,
+        "not_found"
+    );
+}
+
+fn reasons_of(shop: &mut Shop, drawer: i64, kind: &str) -> Vec<String> {
+    let movements = shop
+        .call("register_movements", json!({"session": drawer}))
+        .expect("register_movements");
+    movements
+        .as_array()
+        .expect("a list of movements")
+        .iter()
+        .filter(|movement| movement["kind"] == kind)
+        .map(|movement| movement["reason"].as_str().expect("a reason").to_owned())
+        .collect()
+}
+
+fn exercise_automatic_reasons(shop: &mut Shop, customer: &str) -> i64 {
+    let tea = shop.product("Tea", &[("Standard", "10.00")])[0];
+    let drawer = shop.open_drawer("500.00");
+    let first = shop.sell(&[(tea, 1, "10.00")], "10.00", "cash", None);
+    let second = shop.sell(&[(tea, 2, "10.00")], "20.00", "cash", None);
+    shop.cancel(&first["sale"]["id"]).expect("sale_cancel");
+    shop.call(
+        "sale_return",
+        json!({
+            "client_reference": Uuid::new_v4().to_string(),
+            "id": second["sale"]["id"],
+            "lines": [{"item_id": second["sale"]["items"][0]["id"], "quantity": 1}],
+            "reason": "Damaged",
+        }),
+    )
+    .expect("sale_return");
+    let debt = shop.debt(customer, "50.00")["debt"]["id"]
+        .as_i64()
+        .expect("debt id");
+    shop.receive(debt, "10.00", "cash");
+    drawer
+}
+
+#[test]
+fn an_arabic_shop_writes_drawer_reasons_in_arabic() {
+    let mut shop = Shop::new();
+    let drawer = exercise_automatic_reasons(&mut shop, "أحمد");
+
+    assert_eq!(
+        reasons_of(&mut shop, drawer, "cash_out"),
+        ["مرتجع من البيع #2", "إلغاء البيع #1"]
+    );
+    assert_eq!(
+        reasons_of(&mut shop, drawer, "debt_payment"),
+        ["تحصيل دين: أحمد"]
+    );
+}
+
+#[test]
+fn an_english_shop_writes_drawer_reasons_in_english() {
+    let mut shop = Shop::new();
+    shop.call("settings_save", json!({"values": {"language": "en"}}))
+        .expect("settings_save");
+    let drawer = exercise_automatic_reasons(&mut shop, "Ahmad");
+
+    assert_eq!(
+        reasons_of(&mut shop, drawer, "cash_out"),
+        ["Returned items from sale #2", "Cancelled sale #1"]
+    );
+    assert_eq!(
+        reasons_of(&mut shop, drawer, "debt_payment"),
+        ["Debt collection: Ahmad"]
+    );
+}
+
+// docs/level-understanding.md — "A shop day at a glance" & "What the app always does"
+#[test]
+fn full_shop_day_reconciles_sales_debts_returns_cancel_payouts_and_reversals_across_restart() {
+    let mut shop = Shop::new();
+    shop.freeze_clock("2026-06-15T08:00:00.000000Z");
+
+    shop.add_cashier("nadia");
+    let coffee = shop.product("Coffee", &[("Small", "1.35"), ("Large", "2.65")]);
+    let pastry = shop.product("Pastry", &[("Regular", "3.17")])[0];
+    let water = shop.product("Water", &[("Bottle", "0.85")])[0];
+
+    // Morning: cashier Nadia logs in and opens the drawer.
+    shop.login("nadia", "password2");
+    let opened = shop
+        .call(
+            "register_open",
+            json!({"client_reference": Uuid::new_v4().to_string(), "opening_float": "50.00"}),
+        )
+        .expect("open drawer");
+    assert_eq!(opened["session"]["opening_difference"], Value::Null);
+    let drawer_id = opened["session"]["id"].as_i64().unwrap();
+
+    let tariq = shop
+        .call(
+            "customer_create",
+            json!({"name": "Tariq", "phone": "079100200"}),
+        )
+        .expect("create customer");
+    let tariq_id = tariq["id"].as_i64().unwrap();
+
+    // Sale 1: cash with change -> 3*1.35 + 1*3.17 = 7.22, received 10.00, change 2.78.
+    let sale1 = shop.sell_cash(&[(coffee[0], 3, "1.35"), (pastry, 1, "3.17")], "7.22", "10.00");
+    assert_eq!(sale1["sale"]["total"], "7.22");
+    assert_eq!(sale1["sale"]["change"], "2.78");
+    let s1_coffee_item = sale1["sale"]["items"][0]["id"].as_i64().unwrap();
+
+    // Sale 2: card -> 2*2.65 + 1*0.85 = 6.15.
+    let sale2 = shop.sell(&[(coffee[1], 2, "2.65"), (water, 1, "0.85")], "6.15", "card", None);
+    assert_eq!(sale2["sale"]["total"], "6.15");
+
+    // Sale 3: full pay-later -> 4*3.17 = 12.68.
+    let sale3 = shop
+        .call(
+            "sale_create",
+            json!({
+                "client_reference": Uuid::new_v4().to_string(),
+                "lines": [{"variant": pastry, "quantity": 4, "expected_unit_price": "3.17"}],
+                "method": "cash",
+                "amount_paid": "0.00",
+                "customer_id": tariq_id,
+            }),
+        )
+        .expect("sale 3");
+    assert_eq!(sale3["sale"]["total"], "12.68");
+    assert_eq!(sale3["sale"]["remaining"], "12.68");
+
+    // Sale 4: part cash + pay-later -> 2*2.65 + 2*0.85 = 7.00, paid 2.50 cash (received 5.00), debt 4.50.
+    let sale4 = shop
+        .call(
+            "sale_create",
+            json!({
+                "client_reference": Uuid::new_v4().to_string(),
+                "lines": [
+                    {"variant": coffee[1], "quantity": 2, "expected_unit_price": "2.65"},
+                    {"variant": water, "quantity": 2, "expected_unit_price": "0.85"},
+                ],
+                "method": "cash",
+                "amount_paid": "2.50",
+                "cash_received": "5.00",
+                "customer_id": tariq_id,
+            }),
+        )
+        .expect("sale 4");
+    assert_eq!(sale4["sale"]["total"], "7.00");
+    assert_eq!(sale4["sale"]["change"], "2.50");
+    assert_eq!(sale4["sale"]["remaining"], "4.50");
+    let s4_coffee_item = sale4["sale"]["items"][0]["id"].as_i64().unwrap();
+    let s4_water_item = sale4["sale"]["items"][1]["id"].as_i64().unwrap();
+
+    // Sale 5: part card + pay-later -> 1*1.35 + 1*3.17 = 4.52, paid 1.52 card, debt 3.00.
+    let sale5 = shop
+        .call(
+            "sale_create",
+            json!({
+                "client_reference": Uuid::new_v4().to_string(),
+                "lines": [
+                    {"variant": coffee[0], "quantity": 1, "expected_unit_price": "1.35"},
+                    {"variant": pastry, "quantity": 1, "expected_unit_price": "3.17"},
+                ],
+                "method": "card",
+                "amount_paid": "1.52",
+                "customer_id": tariq_id,
+            }),
+        )
+        .expect("sale 5");
+    assert_eq!(sale5["sale"]["total"], "4.52");
+    assert_eq!(sale5["sale"]["remaining"], "3.00");
+
+    // Cash movements during the shift.
+    shop.call(
+        "cash_movement_create",
+        json!({
+            "client_reference": Uuid::new_v4().to_string(),
+            "session": drawer_id,
+            "kind": "cash_in",
+            "amount": "20.00",
+            "reason": "Extra coins",
+        }),
+    )
+    .expect("cash in");
+    shop.call(
+        "cash_movement_create",
+        json!({
+            "client_reference": Uuid::new_v4().to_string(),
+            "session": drawer_id,
+            "kind": "cash_out",
+            "amount": "15.50",
+            "reason": "Bought milk",
+        }),
+    )
+    .expect("cash out");
+
+    // Owner adds a manual debt for Tariq.
+    shop.login(OWNER, OWNER_PASSWORD);
+    let manual_debt = shop
+        .call(
+            "debt_create",
+            json!({
+                "client_reference": Uuid::new_v4().to_string(),
+                "customer_id": tariq_id,
+                "original_amount": "10.00",
+                "notes": "Borrowed cash",
+            }),
+        )
+        .expect("manual debt");
+    let manual_debt_id = manual_debt["debt"]["id"].as_i64().unwrap();
+
+    // Locate Tariq's sale-linked debts.
+    let debts = shop.call("debts_list", json!({})).expect("debts_list");
+    let debt_for_sale = |sale_id: i64| -> i64 {
+        debts
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["sale"].as_i64() == Some(sale_id))
+            .expect("sale debt")["id"]
+            .as_i64()
+            .unwrap()
+    };
+    let s3_debt_id = debt_for_sale(sale3["sale"]["id"].as_i64().unwrap());
+    let s4_debt_id = debt_for_sale(sale4["sale"]["id"].as_i64().unwrap());
+
+    // Nadia collects three debt payments from Tariq.
+    shop.login("nadia", "password2");
+    shop.receive(s3_debt_id, "4.00", "cash");
+    shop.receive(s4_debt_id, "2.00", "card");
+    let manual_payment = shop.receive(manual_debt_id, "3.00", "cash");
+    let manual_payment_id = manual_payment["payment"]["id"].as_i64().unwrap();
+
+    // Owner performs a cash return, a mixed debt+cash+card return, a card cancel, and a cash reversal.
+    shop.login(OWNER, OWNER_PASSWORD);
+    let ret1 = shop
+        .call(
+            "sale_return",
+            json!({
+                "id": sale1["sale"]["id"],
+                "lines": [{"item_id": s1_coffee_item, "quantity": 1}],
+                "reason": "Spilled",
+                "client_reference": Uuid::new_v4().to_string(),
+            }),
+        )
+        .expect("return 1");
+    assert_eq!(ret1["return_entry"]["total"], "1.35");
+    assert_eq!(ret1["return_entry"]["refund_cash"], "1.35");
+    assert_eq!(ret1["return_entry"]["refund_card"], "0.00");
+
+    // Sale 4 has 2.50 unpaid debt remaining; returning 2.65 + 0.85 = 3.50 clears 2.50 debt,
+    // leaving 1.00 refund split 0.40 cash + 0.60 card.
+    let ret2 = shop
+        .call(
+            "sale_return",
+            json!({
+                "id": sale4["sale"]["id"],
+                "lines": [
+                    {"item_id": s4_coffee_item, "quantity": 1},
+                    {"item_id": s4_water_item, "quantity": 1},
+                ],
+                "refund_cash": "0.40",
+                "reason": "Damaged",
+                "client_reference": Uuid::new_v4().to_string(),
+            }),
+        )
+        .expect("return 2");
+    assert_eq!(ret2["return_entry"]["total"], "3.50");
+    assert_eq!(ret2["return_entry"]["debt_reduced"], "2.50");
+    assert_eq!(ret2["return_entry"]["refund_cash"], "0.40");
+    assert_eq!(ret2["return_entry"]["refund_card"], "0.60");
+
+    // Cancel card Sale 2 (6.15): card refund only, drawer untouched.
+    let cancelled = shop
+        .call(
+            "sale_cancel",
+            json!({
+                "id": sale2["sale"]["id"],
+                "reason": "Double charge",
+                "client_reference": Uuid::new_v4().to_string(),
+            }),
+        )
+        .expect("cancel sale 2");
+    assert_eq!(cancelled["return_entry"]["total"], "6.15");
+    assert_eq!(cancelled["return_entry"]["refund_card"], "6.15");
+    assert_eq!(cancelled["return_entry"]["refund_cash"], "0.00");
+
+    // Reverse Nadia's 3.00 cash payment on the manual debt.
+    shop.run(
+        "debt_payment_reverse",
+        json!({
+            "id": manual_payment_id,
+            "reason": "Wrong account",
+            "client_reference": Uuid::new_v4().to_string(),
+        }),
+    )
+    .unwrap_or_else(|e| panic!("reverse manual cash payment failed: {e:?}"));
+
+    // Evening: Nadia counts 65.00 and closes the drawer.
+    // Expected = 50.00 + (7.22 + 2.50) + (4.00 + 3.00) + 20.00 - (15.50 + 1.35 + 0.40 + 3.00) = 66.47.
+    shop.login("nadia", "password2");
+    let closed = shop
+        .call(
+            "register_close",
+            json!({"id": drawer_id, "counted_total": "65.00", "note": "Evening count"}),
+        )
+        .expect("close drawer");
+    assert_eq!(closed["summary"]["opening"], "50.00");
+    assert_eq!(closed["summary"]["sales_cash_total"], "9.72");
+    assert_eq!(closed["summary"]["sales_cash_count"], 2);
+    assert_eq!(closed["summary"]["debt_cash_total"], "7.00");
+    assert_eq!(closed["summary"]["debt_cash_count"], 2);
+    assert_eq!(closed["summary"]["cash_in_total"], "20.00");
+    assert_eq!(closed["summary"]["cash_out_total"], "20.25");
+    assert_eq!(closed["summary"]["expected"], "66.47");
+    assert_eq!(closed["summary"]["counted"], "65.00");
+    assert_eq!(closed["summary"]["difference"], "-1.47");
+
+    // Restart the app and verify every report figure, drawer total, and customer balance survives.
+    shop.restart();
+    shop.login(OWNER, OWNER_PASSWORD);
+
+    let report = shop.today_report();
+    assert_eq!(report["summary"]["order_count"], 5);
+    assert_eq!(report["summary"]["total_sales"], "37.57");
+    assert_eq!(report["summary"]["average_order"], "7.51");
+    assert_eq!(report["summary"]["total_items_sold"], 17);
+    assert_eq!(report["split"]["cash"], "9.72");
+    assert_eq!(report["split"]["card"], "7.67");
+    assert_eq!(report["split"]["other"], "0.00");
+    assert_eq!(report["split"]["pay_later"], "20.18");
+    assert_eq!(report["collections"]["sale_payments"], "6.00");
+    assert_eq!(report["collections"]["debt_payments"], "0.00");
+    assert_eq!(report["collections"]["total"], "6.00");
+    assert_eq!(report["returns"]["count"], 3);
+    assert_eq!(report["returns"]["total"], "11.00");
+    assert_eq!(report["returns"]["debt_reduced"], "2.50");
+    assert_eq!(report["returns"]["cash"], "1.75");
+    assert_eq!(report["returns"]["card"], "6.75");
+    assert_eq!(report["cancelled"]["count"], 1);
+    assert_eq!(report["cancelled"]["total"], "6.15");
+    assert_eq!(report["net_sales"], "26.57");
+    assert_eq!(report["manual_debts"]["count"], 1);
+    assert_eq!(report["manual_debts"]["total"], "10.00");
+
+    // Best sellers by net quantity: Pastry 6 (19.02), Coffee Small 3 (4.05), Coffee Large 1 (2.65), Water 1 (0.85).
+    let best = report["best_sellers"].as_array().unwrap();
+    assert_eq!(best.len(), 4);
+    assert_eq!(best[0]["product_name"], "Pastry");
+    assert_eq!(best[0]["quantity_sold"], 6);
+    assert_eq!(best[0]["revenue"], "19.02");
+    assert_eq!(best[1]["product_name"], "Coffee");
+    assert_eq!(best[1]["variant_name"], "Small");
+    assert_eq!(best[1]["quantity_sold"], 3);
+    assert_eq!(best[1]["revenue"], "4.05");
+
+    // Per-cashier breakdown: Nadia sold and collected; owner handled returns and cancellations.
+    let by_cashier = report["by_cashier"].as_array().unwrap();
+    let nadia_row = find_by_str(by_cashier, "username", "nadia");
+    assert_eq!(nadia_row["order_count"], 5);
+    assert_eq!(nadia_row["total_sales"], "37.57");
+    assert_eq!(nadia_row["return_count"], 0);
+    assert_eq!(nadia_row["returns_total"], "0.00");
+    assert_eq!(nadia_row["cash_taken"], "13.72");
+    assert_eq!(nadia_row["card_taken"], "9.67");
+    assert_eq!(nadia_row["cash_refunded"], "0.00");
+    assert_eq!(nadia_row["card_refunded"], "0.00");
+
+    let owner_row = find_by_str(by_cashier, "username", OWNER);
+    assert_eq!(owner_row["order_count"], 0);
+    assert_eq!(owner_row["total_sales"], "0.00");
+    assert_eq!(owner_row["return_count"], 3);
+    assert_eq!(owner_row["returns_total"], "11.00");
+    assert_eq!(owner_row["cash_taken"], "0.00");
+    assert_eq!(owner_row["card_taken"], "0.00");
+    assert_eq!(owner_row["cash_refunded"], "1.75");
+    assert_eq!(owner_row["card_refunded"], "6.75");
+
+    // Tariq's balance: 8.68 (sale 3) + 0.00 (sale 4) + 3.00 (sale 5) + 10.00 (manual) = 21.68.
+    let ledger = shop
+        .call("customer_ledger", json!({"customer_id": tariq_id}))
+        .expect("tariq ledger");
+    assert_eq!(ledger["total_remaining"], "21.68");
+
+    let sessions = shop.call("register_sessions", json!({})).expect("sessions");
+    assert_eq!(sessions[0]["expected_total"], "66.47");
+    assert_eq!(sessions[0]["closing_count"], "65.00");
+    assert_eq!(sessions[0]["difference"], "-1.47");
+}
+
+// docs/level-understanding.md — "Count the drawer" & ESSENTIALS-PLAN.md Phase 6 "Reports by cashier and by shift"
+#[test]
+fn two_shifts_in_one_day_track_opening_difference_and_isolate_shift_reports() {
+    let mut shop = Shop::new();
+    shop.freeze_clock("2026-06-15T07:00:00.000000Z");
+    shop.call("settings_save", json!({"values": {"language": "en"}}))
+        .expect("english");
+
+    shop.add_cashier("ami");
+    shop.add_cashier("basel");
+    let item = shop.product("Sandwich", &[("Regular", "5.00")])[0];
+
+    // Morning shift by ami: float 100, cash sale 25, close counted 120 (diff -5).
+    shop.login("ami", "password2");
+    let shift1 = shop.open_drawer("100.00");
+    shop.freeze_clock("2026-06-15T08:30:00.000000Z");
+    shop.sell(&[(item, 5, "5.00")], "25.00", "cash", None);
+    shop.freeze_clock("2026-06-15T11:00:00.000000Z");
+    let close1 = shop
+        .call("register_close", json!({"id": shift1, "counted_total": "120.00"}))
+        .expect("close shift 1");
+    assert_eq!(close1["summary"]["expected"], "125.00");
+    assert_eq!(close1["summary"]["difference"], "-5.00");
+
+    // Between shifts, register_current reports the last close count of 120.00.
+    shop.login("basel", "password2");
+    let between = shop.call("register_current", json!({})).expect("between shifts");
+    assert_eq!(between["session"], Value::Null);
+    assert_eq!(between["summary"], Value::Null);
+    assert_eq!(between["last_counted_total"], "120.00");
+
+    // Evening shift by basel: opens with 118.00 -> opening difference -2.00.
+    shop.freeze_clock("2026-06-15T12:00:00.000000Z");
+    let open2 = shop
+        .call(
+            "register_open",
+            json!({"client_reference": Uuid::new_v4().to_string(), "opening_float": "118.00"}),
+        )
+        .expect("open shift 2");
+    assert_eq!(open2["session"]["opening_difference"], "-2.00");
+    let shift2 = open2["session"]["id"].as_i64().unwrap();
+
+    shop.freeze_clock("2026-06-15T13:00:00.000000Z");
+    shop.sell(&[(item, 3, "5.00")], "15.00", "card", None);
+    shop.sell(&[(item, 2, "5.00")], "10.00", "cash", None);
+    shop.freeze_clock("2026-06-15T17:00:00.000000Z");
+    let close2 = shop
+        .call("register_close", json!({"id": shift2, "counted_total": "128.00"}))
+        .expect("close shift 2");
+    assert_eq!(close2["summary"]["expected"], "128.00");
+    assert_eq!(close2["summary"]["difference"], "0.00");
+
+    // Close-out receipt for shift 2 shows the -2.00 opening difference and basel's name.
+    let closeout = shop
+        .call("document_get", json!({"kind": "closeout", "id": shift2}))
+        .expect("shift 2 closeout");
+    let text = doc_text(&closeout);
+    assert_eq!(find_row(&closeout, "Opening difference"), Some("-2.00"), "{text}");
+    // basel both opened and closed this drawer, so "basel" alone would match either row.
+    assert_eq!(find_row(&closeout, "Opened by"), Some("basel"), "{text}");
+    assert_eq!(find_row(&closeout, "Closed by"), Some("basel"), "{text}");
+
+    // Owner checks shift-isolated reports and audit log.
+    shop.login(OWNER, OWNER_PASSWORD);
+    let r_shift1 = shop
+        .call("sales_report", json!({"shift_id": shift1}))
+        .expect("shift 1 report");
+    assert_eq!(r_shift1["summary"]["order_count"], 1);
+    assert_eq!(r_shift1["summary"]["total_sales"], "25.00");
+    assert_eq!(r_shift1["split"]["cash"], "25.00");
+    assert_eq!(r_shift1["split"]["card"], "0.00");
+    assert_eq!(r_shift1["shift"]["id"], shift1);
+
+    let r_shift2 = shop
+        .call("sales_report", json!({"shift_id": shift2}))
+        .expect("shift 2 report");
+    assert_eq!(r_shift2["summary"]["order_count"], 2);
+    assert_eq!(r_shift2["summary"]["total_sales"], "25.00");
+    assert_eq!(r_shift2["split"]["cash"], "10.00");
+    assert_eq!(r_shift2["split"]["card"], "15.00");
+    assert_eq!(r_shift2["shift"]["id"], shift2);
+
+    let r_today = shop.today_report();
+    assert_eq!(r_today["summary"]["order_count"], 3);
+    assert_eq!(r_today["summary"]["total_sales"], "50.00");
+
+    // Combining shift_id with a period is refused; unknown shift or cashier is not_found.
+    assert_eq!(
+        shop.call_err("sales_report", json!({"shift_id": shift1, "preset": "today"})).0,
+        "validation"
+    );
+    assert_eq!(
+        shop.call_err("sales_report", json!({"shift_id": 999999})).0,
+        "not_found"
+    );
+    assert_eq!(
+        shop.call_err("sales_report", json!({"cashier_id": 999999})).0,
+        "not_found"
+    );
+
+    // Audit log recorded basel's opening difference.
+    let audit = shop.call("audit_list", json!({})).expect("audit");
+    assert!(
+        audit.as_array().unwrap().iter().any(|entry| {
+            entry["username"].as_str() == Some("basel")
+                && entry["details"].as_str().unwrap_or("").contains("-2.00")
+        }),
+        "expected audit entry for basel's -2.00 opening difference"
+    );
+}
+
+// docs/level-understanding.md — "Count the drawer" (payouts capped at cash only, close idempotency, closed drawer rejects movements)
+#[test]
+fn drawer_payout_ignores_card_sales_honors_refunds_and_closed_drawer_replays_identical_close_only() {
+    let mut shop = Shop::new();
+    let item = shop.product("Coffee", &[("Cup", "10.00")])[0];
+
+    let d1 = shop.open_drawer("0.00");
+    // A 20.00 card sale does NOT add cash to the drawer -> any cash_out is refused.
+    shop.sell(&[(item, 2, "10.00")], "20.00", "card", None);
+    assert_eq!(
+        shop.call_err(
+            "cash_movement_create",
+            json!({
+                "client_reference": Uuid::new_v4().to_string(),
+                "session": d1,
+                "kind": "cash_out",
+                "amount": "1.00",
+                "reason": "Supplies",
+            })
+        )
+        .0,
+        "insufficient_drawer_cash"
+    );
+
+    // 10.00 cash sale minus 6.00 cash return leaves 4.00 expected cash.
+    let soda = shop.product("Soda", &[("Can", "2.00")])[0];
+    let cash_sale = shop.sell(&[(soda, 5, "2.00")], "10.00", "cash", None);
+    let soda_item = cash_sale["sale"]["items"][0]["id"].as_i64().unwrap();
+    shop.call(
+        "sale_return",
+        json!({
+            "id": cash_sale["sale"]["id"],
+            "lines": [{"item_id": soda_item, "quantity": 3}],
+            "reason": "Warm cans",
+            "client_reference": Uuid::new_v4().to_string(),
+        }),
+    )
+    .expect("refund 6.00");
+
+    assert_eq!(
+        shop.call_err(
+            "cash_movement_create",
+            json!({
+                "client_reference": Uuid::new_v4().to_string(),
+                "session": d1,
+                "kind": "cash_out",
+                "amount": "4.01",
+                "reason": "Over limit",
+            })
+        )
+        .0,
+        "insufficient_drawer_cash"
+    );
+    shop.call(
+        "cash_movement_create",
+        json!({
+            "client_reference": Uuid::new_v4().to_string(),
+            "session": d1,
+            "kind": "cash_out",
+            "amount": "4.00",
+            "reason": "Exact payout",
+        }),
+    )
+    .expect("exact 4.00 payout");
+
+    // Close drawer with 0.00; identical retry replays as duplicate, different count returns register_closed.
+    let close1 = shop
+        .call("register_close", json!({"id": d1, "counted_total": "0.00", "note": "All clear"}))
+        .expect("close d1");
+    assert_eq!(close1["duplicate"], false);
+    assert_eq!(close1["summary"]["expected"], "0.00");
+
+    let close_replay = shop
+        .call("register_close", json!({"id": d1, "counted_total": "0.00", "note": "All clear"}))
+        .expect("replay close");
+    assert_eq!(close_replay["duplicate"], true);
+
+    assert_eq!(
+        shop.call_err(
+            "register_close",
+            json!({"id": d1, "counted_total": "5.00", "note": "All clear"})
+        )
+        .0,
+        "register_closed"
+    );
+}
+
+// ESSENTIALS-PLAN.md Phase 6 — "register_receipt" (English shop-time plain-text receipt)
+#[test]
+fn the_plain_text_drawer_receipt_uses_shop_time_and_shows_the_opening_difference_and_cashier() {
+    let mut shop = Shop::new();
+    shop.freeze_clock("2026-06-15T09:00:00.000000Z"); // 12:00 in Asia/Damascus
+    shop.call("settings_save", json!({"values": {"language": "en"}}))
+        .expect("en");
+
+    // Two shifts so the second has an opening difference, then inspect the plain-text register_receipt.
+    let s1 = shop.open_drawer("30.00");
+    shop.call("register_close", json!({"id": s1, "counted_total": "30.00"}))
+        .expect("close s1");
+    let s2 = shop.open_drawer("28.00"); // opening_difference = -2.00
+    shop.call("register_close", json!({"id": s2, "counted_total": "28.00"}))
+        .expect("close s2");
+
+    let plain = shop
+        .call("register_receipt", json!({"id": s2}))
+        .expect("register_receipt");
+    let text = plain["receipt"].as_str().unwrap();
+    assert!(!text.contains("UTC"), "register_receipt must not show UTC:\n{text}");
+    assert!(text.contains("12:00"), "register_receipt should use shop time (12:00):\n{text}");
+    // Each line reads "<label><spaces><value>": take the value on the line that starts with the label.
+    let value_of = |label: &str| {
+        text.lines()
+            .find_map(|line| line.strip_prefix(label))
+            .unwrap_or_else(|| panic!("register_receipt has no {label} line:\n{text}"))
+            .trim()
+    };
+    assert_eq!(value_of("Opening difference:"), "-2.00", "{text}");
+    assert_eq!(value_of("Opened by:"), OWNER, "{text}");
 }

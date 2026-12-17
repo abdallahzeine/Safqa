@@ -1,4 +1,4 @@
-//! Story 2.1: first open and login. See IMPLEMENTATION-PLAN.md, section 2.1.
+//! First open, shop setup, startup crash recovery, and the recovery screen.
 
 mod common;
 
@@ -13,14 +13,28 @@ use safqa::{
     state::Store,
 };
 use serde_json::{Value, json};
-use std::{fs, path::PathBuf};
+use std::{
+    fs::{self, OpenOptions},
+    path::PathBuf,
+};
 
 fn state(shop: &mut Shop) -> String {
     let status = shop.call("app_status", json!({})).expect("app_status");
     status["state"].as_str().expect("state text").to_owned()
 }
 
-// 1. A live shop is never overwritten by a second setup.
+fn truncate_database(shop: &Shop) -> Vec<u8> {
+    let database = OpenOptions::new()
+        .write(true)
+        .open(&shop.paths.database)
+        .expect("open the stopped shop database");
+    assert!(database.metadata().expect("database metadata").len() > 4096);
+    database
+        .set_len(4096)
+        .expect("cut the database to one page");
+    fs::read(&shop.paths.database).expect("read the damaged database")
+}
+
 #[test]
 fn second_setup_is_refused() {
     let mut shop = Shop::new();
@@ -32,11 +46,55 @@ fn second_setup_is_refused() {
 }
 
 #[test]
+fn invalid_setup_details_are_refused_and_leave_the_shop_on_first_run() {
+    let mut shop = Shop::empty();
+    for (field, value) in [
+        ("shop_name", json!("   ")),
+        ("password", json!("short")),
+        ("username", json!("")),
+        ("currency", json!("")),
+        // docs/level-understanding.md — "Start a new shop": only Arabic and English are offered.
+        ("language", json!("fr")),
+    ] {
+        let mut input = setup_input();
+        input[field] = value;
+        assert_eq!(
+            shop.call_err("setup_create", input).0,
+            "validation",
+            "{field}"
+        );
+    }
+    assert_eq!(state(&mut shop), "first_run");
+    assert!(!shop.paths.database.exists());
+}
+
+#[test]
+fn a_new_shop_gets_the_default_receipt_footer_for_its_language() {
+    for (language, expected_footer) in [("en", "Thank you"), ("ar", "شكراً لكم")] {
+        let mut shop = Shop::empty();
+        let mut input = setup_input();
+        input["language"] = json!(language);
+        shop.call("setup_create", input).expect("setup_create");
+        shop.login(OWNER, OWNER_PASSWORD);
+
+        let settings = shop.call("settings_get", json!({})).expect("settings_get");
+        let footer = settings
+            .as_array()
+            .expect("a list of settings")
+            .iter()
+            .find(|setting| setting["key"] == "receipt_footer")
+            .expect("a receipt_footer setting")["value"]
+            .as_str()
+            .expect("footer text");
+        assert_eq!(footer, expected_footer, "{language}");
+    }
+}
+
+#[test]
 fn relocated_completed_setup_opens_and_upgrades() {
     let mut shop = Shop::new();
     shop.stop();
 
-    // Recreate the v1 database and bind the completed setup receipts to that image.
     let connection = Connection::open(&shop.paths.database).expect("open the test shop");
     common::remove_return_schema(&connection);
     connection
@@ -91,13 +149,10 @@ fn relocated_completed_setup_opens_and_upgrades() {
     }
 }
 
-// 2. A new-shop setup cut off halfway must not trap the shop in Recovery.
 #[test]
 fn setup_cut_off_halfway_returns_to_first_run_and_keeps_the_leftovers() {
     let mut shop = Shop::empty();
 
-    // Do what setup_create does, but stop after "prepare" and before "publish".
-    // Dropping the prepared setup without publishing it is the crash.
     let input: SetupCreate = serde_json::from_value(setup_input()).expect("setup input");
     let image = setup::build_staging(&shop.paths, &input).expect("build the setup image");
     let prepared = maintenance::prepare_fresh(
@@ -115,7 +170,6 @@ fn setup_cut_off_halfway_returns_to_first_run_and_keeps_the_leftovers() {
     shop.restart();
 
     assert_eq!(state(&mut shop), "first_run");
-    // The half-finished files are moved aside, not deleted.
     let kept = shop.root().join("aborted-setups").join(id.to_string());
     assert!(kept.join("recovery").join("manifest.json").is_file());
     let image_file = kept
@@ -125,27 +179,12 @@ fn setup_cut_off_halfway_returns_to_first_run_and_keeps_the_leftovers() {
     assert!(image_file.is_file());
     assert!(!shop.root().join("safqa.db").exists());
 
-    // Still first_run on the next start too.
     shop.restart();
     assert_eq!(state(&mut shop), "first_run");
 
-    // The shop is not trapped: a normal setup works.
     shop.call("setup_create", setup_input())
         .expect("setup_create after the cut-off one");
     assert_eq!(state(&mut shop), "ready");
-}
-
-// 3. A damaged safqa.db opens Recovery.
-#[test]
-fn damaged_database_opens_recovery() {
-    let mut shop = Shop::new();
-
-    // Close the database first so no -wal / -shm file is left behind.
-    shop.stop();
-    std::fs::write(shop.root().join("safqa.db"), vec![0x42u8; 4096]).expect("overwrite database");
-    shop.start();
-
-    assert_eq!(state(&mut shop), "recovery");
 }
 
 #[test]
@@ -184,6 +223,46 @@ fn completed_setup_reopens_when_the_temporary_activation_directory_is_gone() {
 }
 
 #[test]
+fn a_damaged_database_opens_recovery_and_preserves_the_file_and_sidecars() {
+    for leave_sidecars in [false, true] {
+        let mut shop = Shop::new();
+        let tea = shop.product("Tea", &[("Standard", "100.00")])[0];
+        shop.sell(&[(tea, 1, "100.00")], "100.00", "card", None);
+        shop.stop();
+
+        if leave_sidecars {
+            for name in ["safqa.db-wal", "safqa.db-shm"] {
+                OpenOptions::new()
+                    .append(true)
+                    .create(true)
+                    .open(shop.root().join(name))
+                    .expect("leave a SQLite sidecar behind");
+            }
+        } else {
+            for name in ["safqa.db-wal", "safqa.db-shm", "safqa.db-journal"] {
+                assert!(!shop.root().join(name).exists());
+            }
+        }
+        let damaged = truncate_database(&shop);
+
+        shop.start();
+
+        let status = shop.call("app_status", json!({})).expect("app_status");
+        assert_eq!(status["state"], "recovery");
+        assert_eq!(status["reason"], "corrupt_database");
+        assert_eq!(
+            fs::read(&shop.paths.database).expect("database kept"),
+            damaged
+        );
+        if leave_sidecars {
+            for name in ["safqa.db-wal", "safqa.db-shm"] {
+                assert!(shop.root().join(name).is_file(), "sidecar {name} kept");
+            }
+        }
+    }
+}
+
+#[test]
 fn recovery_retry_reopens_the_same_shop_after_a_storage_problem_is_cleared() {
     let mut shop = Shop::new();
     let tea = shop.product("Tea", &[("Standard", "1.95")])[0];
@@ -215,76 +294,39 @@ fn recovery_retry_reopens_the_same_shop_after_a_storage_problem_is_cleared() {
     assert_eq!(history[0]["total"], "3.90");
 }
 
-// Sets up a new shop in `language`, logs in and reads the receipt footer back
-// through the settings command.
-fn receipt_footer_of_new_shop(language: &str) -> String {
-    let mut shop = Shop::empty();
-    let mut input = setup_input();
-    input["language"] = json!(language);
-    shop.call("setup_create", input).expect("setup_create");
-    shop.login(OWNER, OWNER_PASSWORD);
-
-    let settings = shop.call("settings_get", json!({})).expect("settings_get");
-    settings
-        .as_array()
-        .expect("a list of settings")
-        .iter()
-        .find(|setting| setting["key"] == "receipt_footer")
-        .expect("a receipt_footer setting")["value"]
-        .as_str()
-        .expect("footer text")
-        .to_owned()
-}
-
-// 4. A new English shop gets the English receipt footer.
+#[cfg(feature = "desktop")]
 #[test]
-fn new_english_shop_gets_the_english_receipt_footer() {
-    assert_eq!(receipt_footer_of_new_shop("en"), "Thank you");
-}
+fn a_broken_storage_lock_is_reported_as_recovery_not_as_an_error() {
+    use safqa::{
+        dto::{Empty, RecoveryReason},
+        state::AppState,
+    };
 
-// 5. A new Arabic shop gets the Arabic receipt footer.
-#[test]
-fn new_arabic_shop_gets_the_arabic_receipt_footer() {
-    assert_eq!(receipt_footer_of_new_shop("ar"), "شكراً لكم");
-}
+    let folder = tempfile::tempdir().expect("temp folder");
+    let state = AppState::new(Store::startup(Paths::app_local(
+        folder.path().to_path_buf(),
+    )));
+    let shared = state.store.clone();
+    std::thread::spawn(move || {
+        let _held = shared.lock().expect("lock");
+        panic!("poison the storage lock on purpose");
+    })
+    .join()
+    .expect_err("the thread must panic");
 
-// 6. Changing the password gives a new session and ends the old one.
-#[test]
-fn changing_password_gives_a_new_session_and_ends_the_old_one() {
-    let mut shop = Shop::new();
-    let old_session = shop.session().expect("logged in");
+    let status = tauri::async_runtime::block_on(state.app_status(Empty {}));
 
-    let changed: Value = shop
-        .call(
-            "auth_change_password",
-            json!({"current": "password1", "new_password": "password9"}),
-        )
-        .expect("change password");
-    let new_session = changed["session_id"]
-        .as_str()
-        .expect("session id")
-        .to_owned();
-    assert_ne!(new_session, old_session);
-
-    // `auth_me` carries no session id (the window calls it after a reload), so the old
-    // session is checked with an ordinary logged-in command.
-    shop.set_session(Some(old_session));
-    assert_eq!(
-        shop.call("settings_get", json!({})),
-        Err("stale_session".to_string())
+    assert!(
+        matches!(
+            status,
+            Ok(AppStatus::Recovery {
+                schema_version: None,
+                dataset_epoch: None,
+                reason: RecoveryReason::StorageError,
+            })
+        ),
+        "{status:?}"
     );
-
-    shop.set_session(Some(new_session.clone()));
-    assert!(shop.call("settings_get", json!({})).is_ok());
-    let me = shop.call("auth_me", json!({})).expect("auth_me");
-    assert_eq!(me["session_id"], new_session);
-    let audit = shop
-        .call(
-            "audit_list",
-            json!({"action": "update", "entity_type": "user", "limit": 1}),
-        )
-        .expect("password change audit");
-    assert_eq!(audit[0]["entity_label"], OWNER);
 }
 
 fn leave_hot_rollback_journal(shop: &Shop) {
@@ -302,7 +344,6 @@ fn leave_hot_rollback_journal(shop: &Shop) {
         )
         .unwrap();
 
-    // Capture the spilled pages and genuinely hot SQLite rollback journal before RAII rolls back.
     let dirty = fs::read(database).unwrap();
     let recovery = fs::read(&journal).unwrap();
     assert!(

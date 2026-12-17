@@ -31,7 +31,7 @@
     "app_status": {
       "dataset_epoch": "0b6f1d2e-3c4a-4b5d-8e9f-a1b2c3d4e5f6",
       "reason": null,
-      "schema_version": 6,
+      "schema_version": 7,
       "state": "ready"
     },
     "auth_recover": {
@@ -150,6 +150,12 @@
           "value": "29/11/2026 12:30"
         },
         {
+          "bold": false,
+          "label": "الكاشير",
+          "type": "row",
+          "value": "owner"
+        },
+        {
           "align": "center",
           "bold": false,
           "size": "normal",
@@ -160,8 +166,15 @@
           "type": "rule"
         },
         {
+          "align": "start",
           "bold": false,
-          "label": "Tea (Standard) × 1",
+          "size": "normal",
+          "text": "Tea (Standard)",
+          "type": "text"
+        },
+        {
+          "bold": false,
+          "label": "1 × 2.35",
           "type": "row",
           "value": "2.35"
         },
@@ -313,7 +326,7 @@
       "kind": "backup_restore",
       "report_path": "",
       "requires_owner_login": false,
-      "schema_version": 6,
+      "schema_version": 7,
       "shop_name": "Test",
       "source_filename": "shop-backup.sqlite3",
       "staff_changes": [
@@ -570,6 +583,20 @@
     },
     "sales_report": {
       "best_sellers": [],
+      "by_cashier": [
+        {
+          "card_refunded": "0.00",
+          "card_taken": "0.00",
+          "cash_refunded": "7.05",
+          "cash_taken": "7.05",
+          "order_count": 1,
+          "return_count": 2,
+          "returns_total": "7.05",
+          "total_sales": "7.05",
+          "user_id": 1,
+          "username": "owner"
+        }
+      ],
       "by_status": {
         "paid": "7.05"
       },
@@ -577,6 +604,13 @@
         "count": 1,
         "total": "4.70"
       },
+      "cashier": null,
+      "cashiers": [
+        {
+          "id": 1,
+          "username": "owner"
+        }
+      ],
       "collections": {
         "debt_payments": "0.00",
         "sale_payments": "0.00",
@@ -597,6 +631,7 @@
         "other": "0.00",
         "total": "7.05"
       },
+      "shift": null,
       "split": {
         "card": "0.00",
         "cash": "7.05",
@@ -617,7 +652,7 @@
       "dataset_epoch": "0b6f1d2e-3c4a-4b5d-8e9f-a1b2c3d4e5f6",
       "reason": null,
       "recovery_code": "7K3M-0QX9-B2RT-H8VW",
-      "schema_version": 6,
+      "schema_version": 7,
       "state": "ready"
     }
   }
