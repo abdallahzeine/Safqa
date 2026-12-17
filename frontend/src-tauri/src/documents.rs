@@ -2,10 +2,11 @@
 //!
 //! A document is a list of lines. The screen draws the lines as they are, and (step 5.2)
 //! the printer draws the very same lines onto paper. Every builder here is pure: it gets
-//! plain data that was already read from the database, the shop's language, and the PC's
-//! clock offset, and it returns a `Doc`. Reading the data happens in `document_read.rs`.
+//! plain data that was already read from the database, the shop's language, and the shop's
+//! time zone, and it returns a `Doc`. Reading the data happens in `document_read.rs`.
 
-use chrono::NaiveDate;
+use chrono::Timelike;
+use chrono_tz::Tz;
 use serde::Serialize;
 
 use crate::{
@@ -13,11 +14,11 @@ use crate::{
     document_texts::{Texts, texts},
     dto::{
         CustomerLedger, DebtStatus, Language, LedgerEntry, Method, RegisterSession, RegisterStatus,
-        RegisterSummary, Sale, SaleReturn, SalesReport,
+        RegisterSummary, Sale, SaleItem, SaleReturn, SalesReport,
     },
-    error::Result,
+    error::{ApiError, Result},
     money::{Money, format_cents},
-    time::{Period, UtcMicros},
+    time::{UtcMicros, local_text},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -72,6 +73,8 @@ pub struct ShopText {
 /// A sale with what a receipt needs besides the sale itself.
 pub struct ReceiptSale<'a> {
     pub sale: &'a Sale,
+    /// Who rang it up, as saved with the sale (or today's name for an older sale).
+    pub cashier: Option<&'a str>,
     /// The customer who owes the unpaid part, when there is one.
     pub customer: Option<&'a str>,
     /// What was paid when the sale was rung up. Debt collections that came later are not in
@@ -153,11 +156,26 @@ fn quantity_label(product: &str, variant: &str, quantity: impl std::fmt::Display
     format!("{} × {quantity}", variant_label(product, variant))
 }
 
-fn method_text(t: &Texts, method: Method) -> &'static str {
+// "Soap (Bar)", then "2 × 3.00" with the line's value at the end.
+fn item_lines(b: &mut Builder, item: &SaleItem, quantity: u32, value: Money) {
+    b.text(
+        &variant_label(&item.product_name, &item.variant_name),
+        Align::Start,
+        Size::Normal,
+        false,
+    );
+    b.row(
+        format!("{quantity} × {}", money_text(&item.unit_price.to_string())),
+        money_text(&value.to_string()),
+        false,
+    );
+}
+
+fn paid_text(t: &Texts, method: Method) -> &'static str {
     match method {
-        Method::Cash => t.cash,
-        Method::Card => t.card,
-        Method::Other => t.other,
+        Method::Cash => t.paid_cash,
+        Method::Card => t.paid_card,
+        Method::Other => t.paid_other,
     }
 }
 
@@ -165,7 +183,7 @@ pub fn receipt_doc(
     receipt: &ReceiptSale<'_>,
     shop: &ShopText,
     language: Language,
-    utc_offset_minutes: i32,
+    zone: Tz,
 ) -> Result<Doc> {
     let sale = receipt.sale;
     let t = texts(language);
@@ -175,51 +193,38 @@ pub fn receipt_doc(
         b.text(t.cancelled, Align::Center, Size::Normal, true);
     }
     b.row(t.order, format!("#{}", sale.order_number), false);
-    b.row(
-        t.date,
-        time_text(sale.occurred_at, utc_offset_minutes)?,
-        false,
-    );
-    if let Some(cashier) = &sale.created_by_username {
-        b.row(t.cashier, cashier.as_str(), false);
+    b.row(t.date, time_text(sale.occurred_at, zone)?, false);
+    if let Some(cashier) = receipt.cashier {
+        b.row(t.cashier, cashier, false);
     }
     b.rule();
     for item in &sale.items {
-        b.row(
-            quantity_label(&item.product_name, &item.variant_name, item.quantity),
-            money_text(&item.line_total.to_string()),
-            false,
-        );
+        item_lines(&mut b, item, item.quantity, item.line_total);
     }
     b.rule();
     b.row(t.total, money_text(&sale.total.to_string()), true);
 
-    let paid = money_text(&receipt.paid.to_string());
+    // What each method paid at checkout, the cash handed over and its change, then the rest.
+    if receipt.paid != Money::ZERO {
+        b.row(
+            paid_text(t, sale.method),
+            money_text(&receipt.paid.to_string()),
+            false,
+        );
+    }
+    if let (Method::Cash, Some(received), Some(change)) =
+        (sale.method, sale.cash_received, sale.change)
+    {
+        b.row(t.cash_received, money_text(&received.to_string()), false);
+        b.row(t.change, money_text(&change.to_string()), false);
+    }
     let owed_cents = i128::from(sale.total.cents()) - i128::from(receipt.paid.cents());
-    let cash_taken = match (sale.method, sale.cash_received, sale.change) {
-        (Method::Cash, Some(received), Some(change)) => Some((
-            money_text(&received.to_string()),
-            money_text(&change.to_string()),
-        )),
-        _ => None,
-    };
     if owed_cents > 0 {
-        // Pay later or part now: what was paid, then who owes the rest.
-        b.row(t.paid, paid, false);
-        if let Some((received, change)) = cash_taken {
-            b.row(t.cash_received, received, false);
-            b.row(t.change, change, false);
-        }
         let owed_by = receipt.customer.map_or_else(
             || t.owed_by.to_owned(),
             |name| format!("{} {name}", t.owed_by),
         );
         b.row(owed_by, money_text(&format_cents(owed_cents)), false);
-    } else if let Some((received, change)) = cash_taken {
-        b.row(t.cash_received, received, false);
-        b.row(t.change, change, false);
-    } else {
-        b.row(method_text(t, sale.method), paid, false);
     }
     b.foot(shop);
     Ok(b.finish())
@@ -230,7 +235,7 @@ pub fn closeout_doc(
     summary: &RegisterSummary,
     shop: &ShopText,
     language: Language,
-    utc_offset_minutes: i32,
+    zone: Tz,
 ) -> Result<Doc> {
     let t = texts(language);
     let name = |user: &Option<String>| user.clone().unwrap_or_else(|| "-".to_owned());
@@ -240,12 +245,12 @@ pub fn closeout_doc(
     b.rule();
     b.row(
         t.opened,
-        time_text(session.opened_at, utc_offset_minutes)?,
+        time_text(session.opened_at, zone)?,
         false,
     );
     b.row(t.opened_by, name(&session.opened_by_username), false);
     if let (RegisterStatus::Closed, Some(closed_at)) = (session.status, session.closed_at) {
-        b.row(t.closed, time_text(closed_at, utc_offset_minutes)?, false);
+        b.row(t.closed, time_text(closed_at, zone)?, false);
         b.row(t.closed_by, name(&session.closed_by_username), false);
     }
     b.rule();
@@ -278,7 +283,7 @@ pub fn statement_doc(
     ledger: &CustomerLedger,
     shop: &ShopText,
     language: Language,
-    utc_offset_minutes: i32,
+    zone: Tz,
 ) -> Result<Doc> {
     let t = texts(language);
     let mut b = Builder::new();
@@ -303,7 +308,7 @@ pub fn statement_doc(
                 } else {
                     t.debt
                 };
-                let mut label = format!("{} {kind}", time_text(*occurred_at, utc_offset_minutes)?);
+                let mut label = format!("{} {kind}", time_text(*occurred_at, zone)?);
                 if let Some(number) = order_number {
                     // Arabic words before "#3" would draw it as "3#", so in Arabic it is
                     // isolated left-to-right (U+2066 … U+2069, both invisible).
@@ -323,7 +328,7 @@ pub fn statement_doc(
                 b.row(
                     format!(
                         "{} {}",
-                        time_text(*occurred_at, utc_offset_minutes)?,
+                        time_text(*occurred_at, zone)?,
                         if reversed_at.is_some() {
                             t.payment_reversed
                         } else {
@@ -342,35 +347,21 @@ pub fn statement_doc(
     Ok(b.finish())
 }
 
-fn report_period(label: &str, period: &Period, t: &Texts) -> String {
-    let day = |value: Option<&str>| {
-        NaiveDate::parse_from_str(value?, "%Y-%m-%d")
-            .ok()
-            .map(|date| date.format("%d/%m/%Y").to_string())
-    };
-    match label {
-        "today" => t.today.to_owned(),
-        "this_week" => t.this_week.to_owned(),
-        "this_month" => t.this_month.to_owned(),
-        "custom" => match (
-            day(period.from_date.as_deref()),
-            day(period.to_date.as_deref()),
-        ) {
-            (Some(from), Some(to)) => format!("{} {from} {} {to}", t.range_from, t.range_to),
-            _ => t.custom_range.to_owned(),
-        },
-        _ => t.all_time.to_owned(),
-    }
+/// One saved return: who made it and the customer, as saved with it.
+pub struct ReturnReceipt<'a> {
+    pub sale: &'a Sale,
+    pub entry: &'a SaleReturn,
+    pub cashier: Option<&'a str>,
+    pub customer: Option<&'a str>,
 }
 
 pub fn return_doc(
-    sale: &Sale,
-    entry: &SaleReturn,
-    customer: Option<&str>,
+    receipt: &ReturnReceipt<'_>,
     shop: &ShopText,
     language: Language,
-    offset: i32,
+    zone: Tz,
 ) -> Result<Doc> {
+    let (sale, entry) = (receipt.sale, receipt.entry);
     let t = texts(language);
     let mut b = Builder::new();
     b.head(shop);
@@ -379,8 +370,11 @@ pub fn return_doc(
         b.text(t.cancelled, Align::Center, Size::Normal, true);
     }
     b.row(t.order, format!("#{}", sale.order_number), false);
-    b.row(t.date, time_text(entry.occurred_at, offset)?, false);
-    if let Some(customer) = customer {
+    b.row(t.date, time_text(entry.occurred_at, zone)?, false);
+    if let Some(cashier) = receipt.cashier {
+        b.row(t.cashier, cashier, false);
+    }
+    if let Some(customer) = receipt.customer {
         b.row(t.customer, customer, false);
     }
     b.centered(&entry.reason, false);
@@ -390,12 +384,8 @@ pub fn return_doc(
             .items
             .iter()
             .find(|item| item.id == line.item_id)
-            .ok_or_else(crate::error::ApiError::internal)?;
-        b.row(
-            quantity_label(&item.product_name, &item.variant_name, line.quantity),
-            money_text(&line.value.to_string()),
-            false,
-        );
+            .ok_or_else(ApiError::internal)?;
+        item_lines(&mut b, item, line.quantity, line.value);
     }
     b.rule();
     b.row(t.return_value, money_text(&entry.total.to_string()), true);
@@ -413,21 +403,86 @@ pub fn return_doc(
     Ok(b.finish())
 }
 
+fn period_name(label: &str, t: &Texts) -> &'static str {
+    match label {
+        "today" => t.today,
+        "this_week" => t.this_week,
+        "this_month" => t.this_month,
+        "custom" => t.custom_range,
+        "shift" => t.shift,
+        _ => t.all_time,
+    }
+}
+
+// A report bound as a shop date, with the time when it is not at midnight. `to` is the last
+// instant inside the report.
+fn bound_text(wire: &str, last: bool, zone: Tz) -> Result<Option<String>> {
+    if wire.is_empty() {
+        return Ok(None);
+    }
+    let at = UtcMicros::parse(wire)?;
+    let edge = if last {
+        UtcMicros::new(at.value().checked_add(1).ok_or_else(ApiError::internal)?)?
+    } else {
+        at
+    };
+    let local = edge.datetime()?.with_timezone(&zone);
+    let midnight = local.hour() == 0 && local.minute() == 0 && local.second() == 0
+        && local.nanosecond() == 0;
+    Ok(Some(local_text(
+        at,
+        zone,
+        if midnight { "%d/%m/%Y" } else { "%d/%m/%Y %H:%M" },
+    )?))
+}
+
+fn count_and_money(count: u64, total: &str) -> String {
+    format!("{count} ({})", money_text(total))
+}
+
+fn non_zero(amount: &str) -> bool {
+    amount.bytes().any(|digit| matches!(digit, b'1'..=b'9'))
+}
+
 pub fn report_doc(
     report: &SalesReport,
-    period: &Period,
     shop: &ShopText,
     language: Language,
+    zone: Tz,
+    printed_at: UtcMicros,
 ) -> Result<Doc> {
     let t = texts(language);
-    let period = report_period(&report.period_label, period, t);
     let mut b = Builder::new();
     b.head(shop);
     b.text(t.report_title, Align::Center, Size::Normal, true);
-    b.text(&period, Align::Center, Size::Normal, false);
+    b.text(
+        period_name(&report.period_label, t),
+        Align::Center,
+        Size::Normal,
+        false,
+    );
+    if let Some(from) = bound_text(&report.from_date, false, zone)? {
+        b.row(t.from, from, false);
+    }
+    if let Some(to) = bound_text(&report.to_date, true, zone)? {
+        b.row(t.to, to, false);
+    }
+    b.row(t.printed, time_text(printed_at, zone)?, false);
+    if let Some(cashier) = &report.cashier {
+        b.row(t.cashier, cashier.username.as_str(), false);
+    }
+    if let Some(shift) = &report.shift {
+        let opener = shift.opened_by_username.as_deref().unwrap_or("-");
+        b.row(t.shift, format!("#{} · {opener}", shift.id.value()), false);
+    }
     b.rule();
     b.row(t.total_sales, money_text(&report.summary.total_sales), true);
     b.row(t.orders, report.summary.order_count.to_string(), false);
+    b.row(
+        t.items_sold,
+        report.summary.total_items_sold.to_string(),
+        false,
+    );
     b.row(
         t.average_order,
         money_text(&report.summary.average_order),
@@ -437,12 +492,7 @@ pub fn report_doc(
     b.row(t.cash, money_text(&report.split.cash), false);
     b.row(t.card, money_text(&report.split.card), false);
     // "Other" only shows when something was paid that way (old imported sales).
-    if report
-        .split
-        .other
-        .bytes()
-        .any(|digit| matches!(digit, b'1'..=b'9'))
-    {
+    if non_zero(&report.split.other) {
         b.row(t.other, money_text(&report.split.other), false);
     }
     b.row(t.pay_later, money_text(&report.split.pay_later), false);
@@ -461,19 +511,52 @@ pub fn report_doc(
     );
     b.row(t.refund_cash, money_text(&report.returns.cash), false);
     b.row(t.refund_card, money_text(&report.returns.card), false);
-    if report.returns.other != "0.00" {
+    if non_zero(&report.returns.other) {
         b.row(t.refund_other, money_text(&report.returns.other), false);
     }
     b.row(
         t.cancelled_orders,
-        format!(
-            "{} ({})",
-            report.cancelled.count,
-            money_text(&report.cancelled.total)
-        ),
+        count_and_money(report.cancelled.count, &report.cancelled.total),
         false,
     );
     b.row(t.net_sales, money_text(&report.net_sales), true);
+    b.row(
+        t.manual_debts,
+        count_and_money(report.manual_debts.count, &report.manual_debts.total),
+        false,
+    );
+    if !report.by_cashier.is_empty() {
+        b.rule();
+        b.text(t.by_cashier, Align::Center, Size::Normal, true);
+        for person in &report.by_cashier {
+            b.text(
+                person.username.as_deref().unwrap_or("-"),
+                Align::Start,
+                Size::Normal,
+                true,
+            );
+            b.row(
+                t.sales,
+                count_and_money(person.order_count, &person.total_sales),
+                false,
+            );
+            if person.return_count > 0 {
+                b.row(
+                    t.return_count,
+                    count_and_money(person.return_count, &person.returns_total),
+                    false,
+                );
+            }
+            b.row(t.cash_taken, money_text(&person.cash_taken), false);
+            b.row(t.card_taken, money_text(&person.card_taken), false);
+            if non_zero(&person.cash_refunded) {
+                b.row(t.refund_cash, money_text(&person.cash_refunded), false);
+            }
+            if non_zero(&person.card_refunded) {
+                b.row(t.refund_card, money_text(&person.card_refunded), false);
+            }
+        }
+    }
     if !report.best_sellers.is_empty() {
         b.rule();
         b.text(t.top_items, Align::Center, Size::Normal, true);
@@ -493,14 +576,14 @@ pub fn test_doc(
     shop_name: &str,
     language: Language,
     now: UtcMicros,
-    utc_offset_minutes: i32,
+    zone: Tz,
     paper_width: &str,
 ) -> Result<Doc> {
     let t = texts(language);
     let mut b = Builder::new();
     b.text(shop_name.trim(), Align::Center, Size::Large, true);
     b.text(t.test_print, Align::Center, Size::Normal, true);
-    b.row(t.date, time_text(now, utc_offset_minutes)?, false);
+    b.row(t.date, time_text(now, zone)?, false);
     b.row(
         t.paper_width,
         format!("{paper_width} {}", t.millimeters),

@@ -1,7 +1,7 @@
 use crate::{
     error::{ApiError, Result},
     money::Money,
-    time::{Period, Preset, UtcMicros},
+    time::{Preset, UtcMicros},
 };
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::BTreeMap;
@@ -575,6 +575,41 @@ pub struct SalesReport {
     pub by_status: BTreeMap<SaleStatus, String>,
     pub collections: Collections,
     pub manual_debts: ManualDebts,
+    /// The person the report is limited to, or null.
+    pub cashier: Option<ReportPerson>,
+    /// The drawer session the report covers, or null for a period.
+    pub shift: Option<ReportShift>,
+    /// One row per person with activity in the report's bounds.
+    pub by_cashier: Vec<CashierTotals>,
+    /// Every user, for the cashier filter.
+    pub cashiers: Vec<ReportPerson>,
+}
+#[derive(Debug, Clone, Serialize)]
+pub struct ReportPerson {
+    pub id: Id,
+    pub username: String,
+}
+#[derive(Debug, Clone, Serialize)]
+pub struct ReportShift {
+    pub id: Id,
+    pub opened_at: UtcMicros,
+    pub closed_at: Option<UtcMicros>,
+    pub opened_by_username: Option<String>,
+}
+/// What one person did in the report's bounds. Cash and card taken are checkout payments plus
+/// debt collections; refunds are the returns they made.
+#[derive(Debug, Serialize)]
+pub struct CashierTotals {
+    pub user_id: Option<Id>,
+    pub username: Option<String>,
+    pub order_count: u64,
+    pub total_sales: String,
+    pub return_count: u64,
+    pub returns_total: String,
+    pub cash_taken: String,
+    pub card_taken: String,
+    pub cash_refunded: String,
+    pub card_refunded: String,
 }
 #[derive(Debug, Serialize)]
 pub struct Setting {
@@ -1091,8 +1126,8 @@ pub enum DocumentKind {
     Test,
 }
 /// What a document needs: a receipt takes a sale `id`, a close-out a drawer `id`, a statement
-/// the `customer`, and a report a period (`preset` or the two dates). A test print only needs
-/// `utc_offset_minutes`, the PC clock's distance east of UTC.
+/// the `customer`, and a report a period (`preset` or the two dates) or a `shift_id`, and
+/// optionally a `cashier_id`. Times are always in the shop's own time zone.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DocumentGet {
@@ -1109,7 +1144,10 @@ pub struct DocumentGet {
     pub from_date: Option<String>,
     #[serde(default, deserialize_with = "present")]
     pub to_date: Option<String>,
-    pub utc_offset_minutes: i32,
+    #[serde(default, deserialize_with = "present")]
+    pub cashier_id: Option<Id>,
+    #[serde(default, deserialize_with = "present")]
+    pub shift_id: Option<Id>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1124,4 +1162,18 @@ pub struct PaymentsFilter {
     pub method: Option<PaymentFilter>,
 }
 
-pub type ReportInput = Period;
+/// A report's scope: a period or one drawer session (`shift_id`), optionally for one person.
+#[derive(Debug, Default, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReportInput {
+    #[serde(default, deserialize_with = "present")]
+    pub preset: Option<Preset>,
+    #[serde(default, deserialize_with = "present")]
+    pub from_date: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    pub to_date: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    pub cashier_id: Option<Id>,
+    #[serde(default, deserialize_with = "present")]
+    pub shift_id: Option<Id>,
+}

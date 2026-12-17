@@ -329,6 +329,7 @@ fn write(
             settlement.other, settlement.drawer_cash.cents(), input.reason, actor.value(), time, input.reference],
         |row| row.get(0),
     )?;
+    crate::receipt_texts::save_for_return(transaction, id, sale_id, actor.value())?;
     for line in settlement.lines {
         transaction.execute(
             "INSERT INTO sale_return_lines(return_id, item_id, quantity, value_cents) VALUES(?1, ?2, ?3, ?4)",

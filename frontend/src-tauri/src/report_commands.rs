@@ -2,11 +2,11 @@
 #![cfg(windows)]
 
 use crate::{
-    dto::{self, AuthEnvelope, PaymentsFilter, SalesReport, UnifiedPayment},
+    dto::{self, AuthEnvelope, PaymentsFilter, ReportInput, SalesReport, UnifiedPayment},
     error::Result,
     reports,
     state::Store,
-    time::{Period, UtcMicros},
+    time::UtcMicros,
 };
 use serde_json::Value;
 
@@ -16,6 +16,6 @@ pub fn payments_history(store: &Store, body: Value) -> Result<Vec<UnifiedPayment
 }
 
 pub fn sales_report(store: &Store, body: Value) -> Result<SalesReport> {
-    let request = dto::decode::<AuthEnvelope<Period>>(body)?.request;
+    let request = dto::decode::<AuthEnvelope<ReportInput>>(body)?.request;
     reports::sales_report(store, &request.session_id, &request.input, UtcMicros::now())
 }

@@ -1,19 +1,20 @@
 //! Payment history and sales report projections.
 #![cfg(windows)]
 
-use rusqlite::{Row, Transaction, TransactionBehavior, params};
+use rusqlite::{OptionalExtension, Row, Transaction, TransactionBehavior, params};
 use std::{cmp::Reverse, collections::BTreeMap};
 
 use crate::{
     dto::{
-        BestSeller, CancelledTotals, CheckoutSplit, Collections, Id, ManualDebts, Method,
-        PaymentFilter, PaymentKind, PaymentsFilter, ReturnTotals, SaleStatus, SalesReport,
-        SalesSummary, UnifiedPayment,
+        BestSeller, CancelledTotals, CashierTotals, CheckoutSplit, Collections, Id, ManualDebts,
+        Method, PaymentFilter, PaymentKind, PaymentsFilter, ReportInput, ReportPerson,
+        ReportShift, ReturnTotals, SaleStatus, SalesReport, SalesSummary, UnifiedPayment,
     },
     error::{ApiError, Result},
     money::{Money, average_cents, format_cents},
+    settings,
     state::{Gate, Store},
-    time::{self, DateBounds, Period, UtcMicros},
+    time::{self, DateBounds, Period, ShopClock, UtcMicros},
 };
 
 pub fn payments_history(
@@ -22,14 +23,6 @@ pub fn payments_history(
     input: &PaymentsFilter,
     now: UtcMicros,
 ) -> Result<Vec<UnifiedPayment>> {
-    let bounds = time::resolve(
-        &Period {
-            preset: input.preset,
-            from_date: input.from_date.clone(),
-            to_date: input.to_date.clone(),
-        },
-        now,
-    )?;
     let method = match input.method {
         None | Some(PaymentFilter::All) => None,
         Some(PaymentFilter::Cash) => Some("cash"),
@@ -39,6 +32,15 @@ pub fn payments_history(
 
     let (transaction, _) =
         store.authorized_transaction(session_id, TransactionBehavior::Deferred, Gate::Staff)?;
+    let bounds = time::resolve(
+        &Period {
+            preset: input.preset,
+            from_date: input.from_date.clone(),
+            to_date: input.to_date.clone(),
+        },
+        now,
+        settings::shop_clock(&transaction)?,
+    )?;
     let payments = {
         let mut statement = transaction.prepare(
             "SELECT kind, payment_id, amount_cents, method, occurred_at, parent_id,
@@ -116,48 +118,143 @@ fn storage_error() -> ApiError {
 pub fn sales_report(
     store: &Store,
     session_id: &str,
-    period: &Period,
+    input: &ReportInput,
     now: UtcMicros,
 ) -> Result<SalesReport> {
-    let bounds = time::resolve(period, now)?;
     let (transaction, _) =
         store.authorized_transaction(session_id, TransactionBehavior::Deferred, Gate::Staff)?;
-    let report = project_sales_report(&transaction, bounds).map_err(|_| storage_error())?;
+    let clock = settings::shop_clock(&transaction)?;
+    let report = report_for(&transaction, input, now, clock)?;
     transaction.commit()?;
     Ok(report)
+}
+
+/// The report for a period or one drawer session, optionally for one person.
+pub(crate) fn report_for(
+    transaction: &Transaction<'_>,
+    input: &ReportInput,
+    now: UtcMicros,
+    clock: ShopClock,
+) -> Result<SalesReport> {
+    let (bounds, shift) = match input.shift_id {
+        Some(id) => {
+            if input.preset.is_some() || input.from_date.is_some() || input.to_date.is_some() {
+                return Err(ApiError::validation(
+                    "shift_id",
+                    "Use a shift or a period.",
+                ));
+            }
+            let shift = read_shift(transaction, id)?;
+            // The close itself belongs to the shift.
+            let to = shift
+                .closed_at
+                .map(|at| at.value().checked_add(1).ok_or_else(storage_error))
+                .transpose()?;
+            (
+                time::bounds(Some(shift.opened_at.value()), to, "shift")?,
+                Some(shift),
+            )
+        }
+        None => (
+            time::resolve(
+                &Period {
+                    preset: input.preset,
+                    from_date: input.from_date.clone(),
+                    to_date: input.to_date.clone(),
+                },
+                now,
+                clock,
+            )?,
+            None,
+        ),
+    };
+    let cashier = input
+        .cashier_id
+        .map(|id| read_person(transaction, id))
+        .transpose()?;
+    project_sales_report(transaction, bounds, cashier, shift).map_err(|_| storage_error())
+}
+
+fn read_shift(transaction: &Transaction<'_>, id: Id) -> Result<ReportShift> {
+    transaction
+        .query_row(
+            "SELECT s.opened_at, s.closed_at, u.username FROM register_sessions s
+             LEFT JOIN users u ON u.id=s.opened_by WHERE s.id=?1",
+            [id.value()],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, Option<i64>>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                ))
+            },
+        )
+        .optional()?
+        .ok_or_else(|| ApiError::new("not_found", "Cash session was not found."))
+        .and_then(|(opened, closed, username)| {
+            Ok(ReportShift {
+                id,
+                opened_at: stored(UtcMicros::new(opened))?,
+                closed_at: stored(closed.map(UtcMicros::new).transpose())?,
+                opened_by_username: username,
+            })
+        })
+}
+
+fn read_person(transaction: &Transaction<'_>, id: Id) -> Result<ReportPerson> {
+    transaction
+        .query_row(
+            "SELECT username FROM users WHERE id=?1",
+            [id.value()],
+            |row| row.get(0),
+        )
+        .optional()?
+        .map(|username| ReportPerson { id, username })
+        .ok_or_else(|| ApiError::new("not_found", "User was not found."))
 }
 
 pub(crate) fn project_sales_report(
     transaction: &Transaction<'_>,
     bounds: DateBounds,
+    cashier: Option<ReportPerson>,
+    shift: Option<ReportShift>,
 ) -> Result<SalesReport> {
-    let sales = sale_totals(transaction, &bounds)?;
-    let returns = return_totals(transaction, &bounds)?;
-    let (total_items_sold, best_sellers) = sale_items(transaction, &bounds)?;
+    let scope = Scope {
+        from: bounds.from_inclusive,
+        to: bounds.to_exclusive,
+        person: cashier.as_ref().map(|person| person.id.value()),
+    };
+    let sales = sale_totals(transaction, &scope)?;
+    let returns = return_totals(transaction, &scope)?;
+    let (total_items_sold, best_sellers) = sale_items(transaction, &scope)?;
     // Only the money collected on a sale's debt. What the sale took at checkout is a sale
     // (see `checkout_split`), not a collection.
     let sale_payments = collection_cents(
         transaction,
-        &bounds,
+        &scope,
         "SELECT p.amount_cents
          FROM sale_payments p JOIN sales s ON s.id=p.sale_id
          WHERE (s.is_cancelled=0 OR EXISTS(SELECT 1 FROM sale_returns r WHERE r.sale_id=s.id AND r.is_cancel=1))
            AND EXISTS(SELECT 1 FROM debt_payments dp WHERE dp.id=p.debt_payment_id AND dp.reversed_at IS NULL)
-           AND (?1 IS NULL OR p.occurred_at >= ?1) AND (?2 IS NULL OR p.occurred_at < ?2)",
+           AND (?1 IS NULL OR p.occurred_at >= ?1) AND (?2 IS NULL OR p.occurred_at < ?2)
+           AND (?3 IS NULL OR p.recorded_by=?3)",
     )?;
     let debt_payments = collection_cents(
         transaction,
-        &bounds,
+        &scope,
         "SELECT p.amount_cents
          FROM debt_payments p JOIN debts d ON d.id=p.debt_id
          WHERE d.sale_id IS NULL AND p.reversed_at IS NULL
-           AND (?1 IS NULL OR p.occurred_at >= ?1) AND (?2 IS NULL OR p.occurred_at < ?2)",
+           AND (?1 IS NULL OR p.occurred_at >= ?1) AND (?2 IS NULL OR p.occurred_at < ?2)
+           AND (?3 IS NULL OR p.recorded_by=?3)",
     )?;
     let collections_total = sale_payments
         .checked_add(debt_payments)
         .ok_or_else(storage_error)?;
-    let manual_debts = manual_debt_totals(transaction, &bounds)?;
+    let manual_debts = manual_debt_totals(transaction, &scope)?;
     let split = checkout_split(&sales.checkout_rows);
+    let by_cashier = cashier_totals(transaction, &scope)?;
+    let cashiers = every_person(transaction)?;
 
     Ok(SalesReport {
         period_label: bounds.period_label,
@@ -198,7 +295,150 @@ pub(crate) fn project_sales_report(
             total: format_cents(collections_total),
         },
         manual_debts,
+        cashier,
+        shift,
+        by_cashier,
+        cashiers,
     })
+}
+
+// The bounds and the person every report query is limited to.
+struct Scope {
+    from: Option<i64>,
+    to: Option<i64>,
+    person: Option<i64>,
+}
+
+impl Scope {
+    fn query<'s>(
+        &self,
+        statement: &'s mut rusqlite::Statement<'_>,
+    ) -> rusqlite::Result<rusqlite::Rows<'s>> {
+        statement.query(params![self.from, self.to, self.person])
+    }
+}
+
+#[derive(Default)]
+struct PersonCents {
+    order_count: u64,
+    total_sales: i128,
+    return_count: u64,
+    returns_total: i128,
+    cash_taken: i128,
+    card_taken: i128,
+    cash_refunded: i128,
+    card_refunded: i128,
+}
+
+fn cashier_totals(transaction: &Transaction<'_>, scope: &Scope) -> Result<Vec<CashierTotals>> {
+    let mut people = BTreeMap::<Option<i64>, PersonCents>::new();
+    {
+        let mut statement = transaction.prepare(
+            "SELECT created_by, total_cents, method, amount_paid_cents -
+                    (SELECT COALESCE(SUM(p.amount_cents), 0) FROM sale_payments p
+                     JOIN debt_payments dp ON dp.id=p.debt_payment_id
+                     WHERE p.sale_id=sales.id AND dp.reversed_at IS NULL)
+             FROM sales
+             WHERE (is_cancelled=0 OR EXISTS(SELECT 1 FROM sale_returns r WHERE r.sale_id=sales.id AND r.is_cancel=1))
+               AND (?1 IS NULL OR occurred_at >= ?1) AND (?2 IS NULL OR occurred_at < ?2)
+               AND (?3 IS NULL OR created_by=?3)",
+        )?;
+        let mut rows = scope.query(&mut statement)?;
+        while let Some(row) = rows.next()? {
+            let person = people.entry(row.get(0)?).or_default();
+            add_count(&mut person.order_count, 1)?;
+            add_cents(&mut person.total_sales, read_cents(row, 1)?)?;
+            let paid = i128::from(row.get::<_, i64>(3)?);
+            take(person, &row.get::<_, String>(2)?, paid)?;
+        }
+    }
+    {
+        let mut statement = transaction.prepare(
+            "SELECT p.recorded_by, p.method, p.amount_cents
+             FROM sale_payments p JOIN sales s ON s.id=p.sale_id
+             WHERE (s.is_cancelled=0 OR EXISTS(SELECT 1 FROM sale_returns r WHERE r.sale_id=s.id AND r.is_cancel=1))
+               AND EXISTS(SELECT 1 FROM debt_payments dp WHERE dp.id=p.debt_payment_id AND dp.reversed_at IS NULL)
+               AND (?1 IS NULL OR p.occurred_at >= ?1) AND (?2 IS NULL OR p.occurred_at < ?2)
+               AND (?3 IS NULL OR p.recorded_by=?3)
+             UNION ALL
+             SELECT p.recorded_by, p.method, p.amount_cents
+             FROM debt_payments p JOIN debts d ON d.id=p.debt_id
+             WHERE d.sale_id IS NULL AND p.reversed_at IS NULL
+               AND (?1 IS NULL OR p.occurred_at >= ?1) AND (?2 IS NULL OR p.occurred_at < ?2)
+               AND (?3 IS NULL OR p.recorded_by=?3)",
+        )?;
+        let mut rows = scope.query(&mut statement)?;
+        while let Some(row) = rows.next()? {
+            let person = people.entry(row.get(0)?).or_default();
+            take(person, &row.get::<_, String>(1)?, read_cents(row, 2)?)?;
+        }
+    }
+    {
+        let mut statement = transaction.prepare(
+            "SELECT actor_id, value_cents, cash_cents, card_cents FROM sale_returns
+             WHERE (?1 IS NULL OR occurred_at >= ?1) AND (?2 IS NULL OR occurred_at < ?2)
+               AND (?3 IS NULL OR actor_id=?3)",
+        )?;
+        let mut rows = scope.query(&mut statement)?;
+        while let Some(row) = rows.next()? {
+            let person = people.entry(row.get(0)?).or_default();
+            add_count(&mut person.return_count, 1)?;
+            add_cents(&mut person.returns_total, read_cents(row, 1)?)?;
+            add_cents(&mut person.cash_refunded, read_cents(row, 2)?)?;
+            add_cents(&mut person.card_refunded, read_cents(row, 3)?)?;
+        }
+    }
+    let names: BTreeMap<i64, String> = every_person(transaction)?
+        .into_iter()
+        .map(|person| (person.id.value(), person.username))
+        .collect();
+    let mut rows = people
+        .into_iter()
+        .map(|(id, cents)| {
+            let username = id.and_then(|id| names.get(&id).cloned());
+            Ok(CashierTotals {
+                user_id: id.filter(|_| username.is_some()).map(Id::new).transpose()?,
+                username,
+                order_count: cents.order_count,
+                total_sales: format_cents(cents.total_sales),
+                return_count: cents.return_count,
+                returns_total: format_cents(cents.returns_total),
+                cash_taken: format_cents(cents.cash_taken),
+                card_taken: format_cents(cents.card_taken),
+                cash_refunded: format_cents(cents.cash_refunded),
+                card_refunded: format_cents(cents.card_refunded),
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    rows.sort_by(|left, right| {
+        (left.username.is_none(), &left.username, left.user_id)
+            .cmp(&(right.username.is_none(), &right.username, right.user_id))
+    });
+    Ok(rows)
+}
+
+// Money a person took, by method. "Other" is only in old imported data and has no column.
+fn take(person: &mut PersonCents, method: &str, cents: i128) -> Result<()> {
+    match method {
+        "cash" => add_cents(&mut person.cash_taken, cents),
+        "card" => add_cents(&mut person.card_taken, cents),
+        "other" => Ok(()),
+        _ => Err(storage_error()),
+    }
+}
+
+fn every_person(transaction: &Transaction<'_>) -> Result<Vec<ReportPerson>> {
+    let mut statement =
+        transaction.prepare("SELECT id, username FROM users ORDER BY username, id")?;
+    let mut rows = statement.query([])?;
+    let mut people = Vec::new();
+    while let Some(row) = rows.next()? {
+        people.push(ReportPerson {
+            id: Id::new(row.get(0)?)?,
+            username: row.get(1)?,
+        });
+    }
+    Ok(people)
 }
 
 #[derive(Default)]
@@ -213,13 +453,14 @@ struct ReturnCents {
     cancelled_total: i128,
 }
 
-fn return_totals(transaction: &Transaction<'_>, bounds: &DateBounds) -> Result<ReturnCents> {
+fn return_totals(transaction: &Transaction<'_>, scope: &Scope) -> Result<ReturnCents> {
     let mut statement = transaction.prepare(
         "SELECT is_cancel, value_cents, debt_reduced_cents, cash_cents, card_cents, other_cents
          FROM sale_returns
-         WHERE (?1 IS NULL OR occurred_at >= ?1) AND (?2 IS NULL OR occurred_at < ?2)",
+         WHERE (?1 IS NULL OR occurred_at >= ?1) AND (?2 IS NULL OR occurred_at < ?2)
+           AND (?3 IS NULL OR actor_id=?3)",
     )?;
-    let mut rows = statement.query(params![bounds.from_inclusive, bounds.to_exclusive])?;
+    let mut rows = scope.query(&mut statement)?;
     let mut totals = ReturnCents::default();
     while let Some(row) = rows.next()? {
         let value = read_cents(row, 1)?;
@@ -284,7 +525,7 @@ pub fn checkout_split(rows: &[CheckoutRow]) -> SplitCents {
     split
 }
 
-fn sale_totals(transaction: &Transaction<'_>, bounds: &DateBounds) -> Result<SaleTotals> {
+fn sale_totals(transaction: &Transaction<'_>, scope: &Scope) -> Result<SaleTotals> {
     // `amount_paid_cents` grows when a debt is collected, so the checkout part is what is
     // left after taking every collection on that sale away.
     let mut statement = transaction.prepare(
@@ -294,9 +535,10 @@ fn sale_totals(transaction: &Transaction<'_>, bounds: &DateBounds) -> Result<Sal
                  JOIN debt_payments dp ON dp.id=p.debt_payment_id
                  WHERE p.sale_id=sales.id AND dp.reversed_at IS NULL)
          FROM sales
-         WHERE (?1 IS NULL OR occurred_at >= ?1) AND (?2 IS NULL OR occurred_at < ?2)",
+         WHERE (?1 IS NULL OR occurred_at >= ?1) AND (?2 IS NULL OR occurred_at < ?2)
+           AND (?3 IS NULL OR created_by=?3)",
     )?;
-    let mut rows = statement.query(params![bounds.from_inclusive, bounds.to_exclusive])?;
+    let mut rows = scope.query(&mut statement)?;
     let mut totals = SaleTotals::default();
     while let Some(row) = rows.next()? {
         let total = read_cents(row, 1)?;
@@ -347,24 +589,23 @@ struct ItemSnapshot {
     variant_name: String,
 }
 
-fn sale_items(
-    transaction: &Transaction<'_>,
-    bounds: &DateBounds,
-) -> Result<(u64, Vec<BestSeller>)> {
+fn sale_items(transaction: &Transaction<'_>, scope: &Scope) -> Result<(u64, Vec<BestSeller>)> {
     let mut statement = transaction.prepare(
         "SELECT i.product_id, i.variant_id, i.product_name, i.variant_name,
                 i.quantity, i.line_total_cents
          FROM sale_items i JOIN sales s ON s.id=i.sale_id
          WHERE (s.is_cancelled=0 OR EXISTS(SELECT 1 FROM sale_returns r WHERE r.sale_id=s.id AND r.is_cancel=1))
            AND (?1 IS NULL OR s.occurred_at >= ?1) AND (?2 IS NULL OR s.occurred_at < ?2)
+           AND (?3 IS NULL OR s.created_by=?3)
          UNION ALL
          SELECT i.product_id, i.variant_id, i.product_name, i.variant_name,
                 -l.quantity, l.value_cents
          FROM sale_return_lines l JOIN sale_returns r ON r.id=l.return_id
               JOIN sale_items i ON i.id=l.item_id
-         WHERE (?1 IS NULL OR r.occurred_at >= ?1) AND (?2 IS NULL OR r.occurred_at < ?2)",
+         WHERE (?1 IS NULL OR r.occurred_at >= ?1) AND (?2 IS NULL OR r.occurred_at < ?2)
+           AND (?3 IS NULL OR r.actor_id=?3)",
     )?;
-    let mut rows = statement.query(params![bounds.from_inclusive, bounds.to_exclusive])?;
+    let mut rows = scope.query(&mut statement)?;
     let mut total_quantity = 0;
     let mut groups = BTreeMap::<ItemSnapshot, (i64, i128)>::new();
     while let Some(row) = rows.next()? {
@@ -414,9 +655,9 @@ fn sale_items(
     Ok((total_quantity, best_sellers))
 }
 
-fn collection_cents(transaction: &Transaction<'_>, bounds: &DateBounds, sql: &str) -> Result<i128> {
+fn collection_cents(transaction: &Transaction<'_>, scope: &Scope, sql: &str) -> Result<i128> {
     let mut statement = transaction.prepare(sql)?;
-    let mut rows = statement.query(params![bounds.from_inclusive, bounds.to_exclusive])?;
+    let mut rows = scope.query(&mut statement)?;
     let mut total = 0;
     while let Some(row) = rows.next()? {
         let amount = Money::from_cents(row.get(0)?)?.positive()?;
@@ -425,13 +666,14 @@ fn collection_cents(transaction: &Transaction<'_>, bounds: &DateBounds, sql: &st
     Ok(total)
 }
 
-fn manual_debt_totals(transaction: &Transaction<'_>, bounds: &DateBounds) -> Result<ManualDebts> {
+fn manual_debt_totals(transaction: &Transaction<'_>, scope: &Scope) -> Result<ManualDebts> {
     let mut statement = transaction.prepare(
         "SELECT original_amount_cents FROM debts
          WHERE sale_id IS NULL
-           AND (?1 IS NULL OR created_at >= ?1) AND (?2 IS NULL OR created_at < ?2)",
+           AND (?1 IS NULL OR created_at >= ?1) AND (?2 IS NULL OR created_at < ?2)
+           AND (?3 IS NULL OR created_by=?3)",
     )?;
-    let mut rows = statement.query(params![bounds.from_inclusive, bounds.to_exclusive])?;
+    let mut rows = scope.query(&mut statement)?;
     let mut count = 0;
     let mut total = 0;
     while let Some(row) = rows.next()? {

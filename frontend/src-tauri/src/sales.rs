@@ -39,14 +39,7 @@ pub fn sales_list(
         "-total" => "s.total_cents DESC",
         _ => return Err(ApiError::validation("ordering", "Invalid ordering.")),
     };
-    let bounds = time::resolve(
-        &Period {
-            preset: input.preset,
-            from_date: input.from_date.clone(),
-            to_date: input.to_date.clone(),
-        },
-        now,
-    )?;
+
     let search = literal_search_term(input.search.as_deref());
     let status = input.status.map(|status| match status {
         SaleStatus::Paid => "paid",
@@ -61,6 +54,15 @@ pub fn sales_list(
 
     let (transaction, _) =
         store.authorized_transaction(session_id, TransactionBehavior::Deferred, Gate::Staff)?;
+    let bounds = time::resolve(
+        &Period {
+            preset: input.preset,
+            from_date: input.from_date.clone(),
+            to_date: input.to_date.clone(),
+        },
+        now,
+        crate::settings::shop_clock(&transaction)?,
+    )?;
     let sales = {
         let mut statement = transaction.prepare(&format!(
             "{SALE_HEADERS}

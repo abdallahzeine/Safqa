@@ -1,15 +1,12 @@
 //! Numbers and times the way a document prints them: "4,000.00", "-1,000.00" and
-//! "23/11/2026 15:54". Pure; the PC's clock offset always comes from the caller.
+//! "23/11/2026 15:54". Pure; the shop's time zone comes from its settings.
 
-use chrono::Duration;
+use chrono_tz::Tz;
 
 use crate::{
-    error::{ApiError, Result},
-    time::UtcMicros,
+    error::Result,
+    time::{UtcMicros, local_text},
 };
-
-/// No time zone is more than 14 hours away from UTC, in either direction.
-const MAX_OFFSET_MINUTES: i32 = 14 * 60;
 
 /// A wire amount ("77500.50", "-1000.00") with the thousands grouped: "77,500.50".
 /// The two decimals are kept as they are.
@@ -28,24 +25,7 @@ pub fn money_text(wire: &str) -> String {
     format!("{sign}{grouped}.{fraction}")
 }
 
-/// The caller's `utc_offset_minutes` (minutes east of UTC) must be a real time zone.
-pub fn check_offset(utc_offset_minutes: i32) -> Result<()> {
-    if (-MAX_OFFSET_MINUTES..=MAX_OFFSET_MINUTES).contains(&utc_offset_minutes) {
-        Ok(())
-    } else {
-        Err(ApiError::validation(
-            "utc_offset_minutes",
-            "The time zone offset is out of range.",
-        ))
-    }
-}
-
 /// A stored UTC time as the shop's local "day/month/year hour:minute".
-pub fn time_text(at: UtcMicros, utc_offset_minutes: i32) -> Result<String> {
-    check_offset(utc_offset_minutes)?;
-    let local = at
-        .datetime()?
-        .checked_add_signed(Duration::minutes(i64::from(utc_offset_minutes)))
-        .ok_or_else(|| ApiError::validation("utc_offset_minutes", "The time is out of range."))?;
-    Ok(local.format("%d/%m/%Y %H:%M").to_string())
+pub fn time_text(at: UtcMicros, zone: Tz) -> Result<String> {
+    local_text(at, zone, "%d/%m/%Y %H:%M")
 }

@@ -652,12 +652,14 @@ pub fn receipt(store: &Store, session_id: &str, id: Id) -> Result<Receipt> {
         );
     }
     let settings = receipt_settings(&transaction, &store.paths)?;
+    let zone = settings::shop_clock(&transaction)?.zone;
     let receipt = Receipt {
         receipt: compose_receipt(
             &session,
             &totals,
             expected,
             settings.each_ref().map(String::as_str),
+            zone,
         )?,
         width: RECEIPT_WIDTH as u32,
         printed: false,
@@ -706,6 +708,16 @@ pub(crate) fn receipt_settings(
     Ok([shop, header, footer])
 }
 
+/// The same three texts without writing to the failure log, for saving with a sale.
+pub(crate) fn receipt_settings_quiet(transaction: &Transaction<'_>) -> Result<[String; 3]> {
+    let mut ignored = Vec::new();
+    Ok([
+        receipt_setting(transaction, "shop_name", "صفقة", &mut ignored)?,
+        receipt_setting(transaction, "receipt_header", "صفقة", &mut ignored)?,
+        receipt_setting(transaction, "receipt_footer", "شكراً لكم", &mut ignored)?,
+    ])
+}
+
 fn receipt_setting(
     transaction: &Transaction<'_>,
     key: &'static str,
@@ -732,11 +744,11 @@ fn compose_receipt(
     totals: &MovementTotals,
     expected: Option<&str>,
     [shop, header, footer]: [&str; 3],
+    zone: chrono_tz::Tz,
 ) -> Result<String> {
     let mut text = String::new();
     receipt_title(&mut text, shop, header);
     receipt_centered(&mut text, "Z-REPORT");
-    receipt_centered(&mut text, "تقرير إغلاق الصندوق");
     let separator = "=".repeat(RECEIPT_WIDTH) + "\n";
     let subsection = "-".repeat(RECEIPT_WIDTH) + "\n";
     text.push_str(&separator);
@@ -746,13 +758,16 @@ fn compose_receipt(
         RegisterStatus::Closed => "closed",
     };
     let actor = |id: Option<Id>| id.map_or_else(|| "-".into(), |id| id.value().to_string());
-    let closed = session.closed_at.map(receipt_minute).transpose()?;
+    let closed = session
+        .closed_at
+        .map(|at| receipt_minute(at, zone))
+        .transpose()?;
     receipt_row(
         &mut text,
         "Session:",
         &format!("#{} ({status})", session.id.value()),
     );
-    receipt_row(&mut text, "Opened:", &receipt_minute(session.opened_at)?);
+    receipt_row(&mut text, "Opened:", &receipt_minute(session.opened_at, zone)?);
     let opener = actor(session.opened_by);
     receipt_row(
         &mut text,

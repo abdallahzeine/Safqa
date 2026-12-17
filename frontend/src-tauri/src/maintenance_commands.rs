@@ -48,7 +48,7 @@ fn backup_selection(store: &Store, session_id: &str) -> Result<BackupSelection> 
     }
     let shop_time = UtcMicros::now()
         .datetime()?
-        .with_timezone(&chrono_tz::Asia::Damascus);
+        .with_timezone(&settings::shop_zone(&database.connection));
     Ok(BackupSelection {
         generation,
         actor: actor.id,

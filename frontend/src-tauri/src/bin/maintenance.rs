@@ -141,7 +141,7 @@ fn run(args: Vec<String>) -> Result<Value> {
             } else {
                 UtcMicros::now()
             };
-            serde_json::to_value(time::resolve(&period, now)?).map_err(|_| ApiError::internal())
+            serde_json::to_value(time::resolve(&period, now, time::ShopClock::default())?).map_err(|_| ApiError::internal())
         }
         "--dev-dir" | "--db" => database_command(&args),
         _ => Err(invalid()),

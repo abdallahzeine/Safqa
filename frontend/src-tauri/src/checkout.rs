@@ -406,20 +406,24 @@ fn write_sale(
     } else {
         None
     };
-    let debt_id: Option<i64> = if remaining > 0 {
+    let (debt_id, customer): (Option<i64>, Option<i64>) = if remaining > 0 {
         let customer_id =
             crate::customers::resolve(transaction, request.customer_id, request.customer_name)?;
         let (customer_name, _) = crate::customers::identity(transaction, customer_id)?;
-        Some(transaction.query_row(
-            "INSERT INTO debts(customer_name, customer_id, sale_id, original_amount_cents, remaining_balance_cents,
-                 status, notes, created_by, created_at, updated_at)
-             VALUES(?1, ?2, ?3, ?4, ?4, 'open', ?5, ?6, ?7, ?7) RETURNING id",
-            params![customer_name, customer_id.value(), sale_id, remaining, request.notes, actor, time],
-            |row| row.get(0),
-        )?)
+        (
+            Some(transaction.query_row(
+                "INSERT INTO debts(customer_name, customer_id, sale_id, original_amount_cents, remaining_balance_cents,
+                     status, notes, created_by, created_at, updated_at)
+                 VALUES(?1, ?2, ?3, ?4, ?4, 'open', ?5, ?6, ?7, ?7) RETURNING id",
+                params![customer_name, customer_id.value(), sale_id, remaining, request.notes, actor, time],
+                |row| row.get(0),
+            )?),
+            Some(customer_id.value()),
+        )
     } else {
-        None
+        (None, None)
     };
+    crate::receipt_texts::save_for_sale(transaction, sale_id, actor, customer)?;
     let cash_attached = if let Some(drawer) = prepared.drawer {
         let payment = payment_id.ok_or_else(storage_error)?;
         if transaction.execute(

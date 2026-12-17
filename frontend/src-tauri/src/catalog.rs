@@ -107,7 +107,8 @@ pub fn variants_list(
     let variants = {
         let mut statement = transaction.prepare(
             "SELECT id,product_id,name,price_cents,is_active,sort_order FROM product_variants \
-             WHERE (?1 IS NULL OR product_id=?1) AND (?2 IS NULL OR is_active=?2) \
+             WHERE (?1 IS NULL OR product_id=?1) \
+             AND (?2 IS NULL OR (is_active AND (SELECT is_active FROM products WHERE id=product_id))=?2) \
              ORDER BY sort_order ASC,id ASC",
         )?;
         let mut rows = statement.query(params![input.product.map(Id::value), input.is_active])?;

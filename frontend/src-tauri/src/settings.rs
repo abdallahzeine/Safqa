@@ -7,7 +7,7 @@ use crate::{
     dto::{Language, Setting, SettingsSave},
     error::{ApiError, Result},
     state::{Gate, Mode, Store},
-    time::UtcMicros,
+    time::{self, ShopClock, UtcMicros},
 };
 
 pub(crate) fn saved_language(connection: &Connection) -> Result<Option<String>> {
@@ -33,6 +33,31 @@ pub(crate) fn paper_width(connection: &Connection) -> Result<&'static str> {
     } else {
         "80"
     })
+}
+
+/// The shop's time zone and day end. A missing or invalid value reads as its default.
+pub(crate) fn shop_clock(connection: &Connection) -> Result<ShopClock> {
+    let value = |key: &str| -> Result<Option<String>> {
+        Ok(connection
+            .query_row("SELECT value FROM settings WHERE key = ?1", [key], |row| {
+                row.get(0)
+            })
+            .optional()?)
+    };
+    let fallback = ShopClock::default();
+    Ok(ShopClock {
+        zone: value("time_zone")?
+            .and_then(|name| time::parse_zone(&name))
+            .unwrap_or(fallback.zone),
+        day_end_minutes: value("day_ends_at")?
+            .and_then(|text| time::parse_day_end(&text))
+            .unwrap_or(fallback.day_end_minutes),
+    })
+}
+
+/// The shop's time zone, or the default when it cannot be read. For file names and copy days.
+pub(crate) fn shop_zone(connection: &Connection) -> chrono_tz::Tz {
+    shop_clock(connection).unwrap_or_default().zone
 }
 
 /// Pick the title language after authorization, without opening a database in Recovery.
@@ -174,8 +199,14 @@ pub(crate) fn validated_value(key: &str, value: &str) -> Result<String> {
         {
             Ok(value.to_owned())
         }
+        // An IANA zone name, such as "Asia/Damascus".
+        "time_zone" if time::parse_zone(value).is_some() => Ok(value.to_owned()),
+        // When the business day ends: "00:00" to "06:00".
+        "day_ends_at" if time::parse_day_end(value).is_some() => Ok(value.to_owned()),
         "language" | "auto_print" | "receipt_header" | "receipt_footer" | "paper_width"
-        | "idle_lock_minutes" => Err(ApiError::validation(key, "Invalid setting value.")),
+        | "idle_lock_minutes" | "time_zone" | "day_ends_at" => {
+            Err(ApiError::validation(key, "Invalid setting value."))
+        }
         _ => Err(ApiError::validation("values", "Unknown setting key.")),
     }
 }

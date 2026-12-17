@@ -5,18 +5,18 @@ use rusqlite::{OptionalExtension, Transaction, TransactionBehavior};
 
 use crate::{
     debts::project_customer_ledger,
-    document_format::check_offset,
     document_texts::language_of,
-    documents::{self, Doc, ReceiptSale, ShopText},
-    dto::{DocumentGet, DocumentKind, Id, Language, Sale},
+    documents::{self, Doc, ReceiptSale, ReturnReceipt, ShopText},
+    dto::{DocumentGet, DocumentKind, Id, Language, ReportInput, Sale},
     error::{ApiError, Result},
     money::Money,
     register::{receipt_settings, session_with_summary, shop_language},
-    reports::project_sales_report,
+    receipt_texts,
+    reports::report_for,
     sales::read_sale,
     settings,
     state::{Gate, Store},
-    time::{self, Period, UtcMicros},
+    time::UtcMicros,
 };
 
 // Each document is as open as the read command it mirrors: sale details (`sales_list`), the
@@ -51,31 +51,45 @@ pub fn document_with<T>(
     now: UtcMicros,
     also: impl FnOnce(&Transaction<'_>, Language) -> Result<T>,
 ) -> Result<(Doc, T)> {
-    let offset = input.utc_offset_minutes;
-    check_offset(offset)?;
     let (transaction, _) = store.authorized_transaction(
         session_id,
         TransactionBehavior::Deferred,
         gate(input.kind),
     )?;
     let language = language_of(&shop_language(&transaction)?);
+    let clock = settings::shop_clock(&transaction)?;
+    let zone = clock.zone;
     let [name, header, footer] = receipt_settings(&transaction, &store.paths)?;
-    let shop = ShopText {
+    let today = ShopText {
         name,
         header,
         footer,
+    };
+    // A receipt reads the texts saved when it was made, when there are any.
+    let saved_shop = |saved: &receipt_texts::SavedTexts| ShopText {
+        name: saved.shop_name.clone(),
+        header: saved.header.clone(),
+        footer: saved.footer.clone(),
     };
 
     let doc = match input.kind {
         DocumentKind::Receipt => {
             let sale = read_sale(&transaction, required_id(input)?)?;
-            let (paid, customer) = checkout_facts(&transaction, &sale)?;
+            let (paid, current_customer) = checkout_facts(&transaction, &sale)?;
+            let saved = receipt_texts::for_sale(&transaction, sale.id.value())?;
+            let shop = saved.as_ref().map_or(today, saved_shop);
+            let cashier = saved.as_ref().map_or_else(
+                || sale.created_by_username.clone(),
+                |saved| saved.cashier.clone(),
+            );
+            let customer = saved.map_or(current_customer, |saved| saved.customer);
             let receipt = ReceiptSale {
                 sale: &sale,
+                cashier: cashier.as_deref(),
                 customer: customer.as_deref(),
                 paid,
             };
-            documents::receipt_doc(&receipt, &shop, language, offset)?
+            documents::receipt_doc(&receipt, &shop, language, zone)?
         }
         DocumentKind::ReturnReceipt => {
             let id = required_id(input)?;
@@ -94,13 +108,27 @@ pub fn document_with<T>(
                 .iter()
                 .find(|entry| entry.id == id)
                 .ok_or_else(missing)?;
-            let customer = sale_customer(&transaction, sale.id)?;
-            documents::return_doc(&sale, entry, customer.as_deref(), &shop, language, offset)?
+            let saved = receipt_texts::for_return(&transaction, id.value())?;
+            let shop = saved.as_ref().map_or(today, saved_shop);
+            let (cashier, customer) = match saved {
+                Some(saved) => (saved.cashier, saved.customer),
+                None => (
+                    username(&transaction, entry.actor)?,
+                    sale_customer(&transaction, sale.id)?,
+                ),
+            };
+            let receipt = ReturnReceipt {
+                sale: &sale,
+                entry,
+                cashier: cashier.as_deref(),
+                customer: customer.as_deref(),
+            };
+            documents::return_doc(&receipt, &shop, language, zone)?
         }
         DocumentKind::Closeout => {
             let (session, summary) = session_with_summary(&transaction, required_id(input)?)?
                 .ok_or_else(|| ApiError::new("not_found", "Cash session was not found."))?;
-            documents::closeout_doc(&session, &summary, &shop, language, offset)?
+            documents::closeout_doc(&session, &summary, &today, language, zone)?
         }
         DocumentKind::Statement => {
             let ledger = project_customer_ledger(
@@ -108,23 +136,24 @@ pub fn document_with<T>(
                 input.customer_id,
                 input.customer.as_deref().unwrap_or_default(),
             )?;
-            documents::statement_doc(&ledger, &shop, language, offset)?
+            documents::statement_doc(&ledger, &today, language, zone)?
         }
         DocumentKind::Report => {
-            let period = Period {
+            let scope = ReportInput {
                 preset: input.preset,
                 from_date: input.from_date.clone(),
                 to_date: input.to_date.clone(),
+                cashier_id: input.cashier_id,
+                shift_id: input.shift_id,
             };
-            let report = project_sales_report(&transaction, time::resolve(&period, now)?)
-                .map_err(|_| storage_error())?;
-            documents::report_doc(&report, &period, &shop, language)?
+            let report = report_for(&transaction, &scope, now, clock)?;
+            documents::report_doc(&report, &today, language, zone, now)?
         }
         DocumentKind::Test => documents::test_doc(
-            &shop.name,
+            &today.name,
             language,
             now,
-            offset,
+            zone,
             settings::paper_width(&transaction)?,
         )?,
     };
@@ -155,6 +184,16 @@ fn checkout_facts(transaction: &Transaction<'_>, sale: &Sale) -> Result<(Money, 
         .filter(|paid| paid.cents() <= sale.total.cents())
         .ok_or_else(storage_error)?;
     Ok((paid, sale_customer(transaction, sale.id)?))
+}
+
+fn username(transaction: &Transaction<'_>, user: Id) -> Result<Option<String>> {
+    Ok(transaction
+        .query_row(
+            "SELECT username FROM users WHERE id=?1",
+            [user.value()],
+            |row| row.get(0),
+        )
+        .optional()?)
 }
 
 fn sale_customer(transaction: &Transaction<'_>, sale: Id) -> Result<Option<String>> {

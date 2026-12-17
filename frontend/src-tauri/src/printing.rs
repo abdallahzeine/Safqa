@@ -1,11 +1,13 @@
 //! Pure fixed-width receipt and statement text formatting.
 #![cfg(windows)]
 
+use chrono_tz::Tz;
+
 use crate::{
     dto::{CustomerLedger, DebtStatus, LedgerEntry, Method},
     error::{ApiError, Result},
     money::{checked_sum, format_cents},
-    time::UtcMicros,
+    time::{UtcMicros, local_text},
 };
 
 pub(crate) const RECEIPT_WIDTH: usize = 32;
@@ -14,6 +16,7 @@ pub(crate) fn compose_debt_statement(
     ledger: &CustomerLedger,
     [shop, header, footer]: [&str; 3],
     generated_at: UtcMicros,
+    zone: Tz,
 ) -> Result<String> {
     let mut text = String::new();
     let separator = "=".repeat(RECEIPT_WIDTH) + "\n";
@@ -21,17 +24,16 @@ pub(crate) fn compose_debt_statement(
 
     receipt_title(&mut text, shop, header);
     receipt_centered(&mut text, "CUSTOMER STATEMENT");
-    receipt_centered(&mut text, "كشف حساب زبون");
     text.push_str(&separator);
     statement_row(&mut text, "Customer:", &ledger.customer_name);
     if let Some(phone) = &ledger.customer_phone {
         statement_row(&mut text, "Phone:", phone);
     }
-    statement_row(&mut text, "Generated UTC:", &receipt_minute(generated_at)?);
+    statement_row(&mut text, "Generated:", &receipt_minute(generated_at, zone)?);
     text.push_str(&subsection);
 
     if ledger.debt_count > 0 {
-        receipt_centered(&mut text, "DEBTS / الديون");
+        receipt_centered(&mut text, "DEBTS");
         for entry in &ledger.entries {
             let LedgerEntry::Debt {
                 amount,
@@ -45,7 +47,7 @@ pub(crate) fn compose_debt_statement(
             else {
                 continue;
             };
-            let mut date = utc_format(*occurred_at, "%Y-%m-%d")?;
+            let mut date = local_text(*occurred_at, zone, "%Y-%m-%d")?;
             if let Some(number) = order_number {
                 date.push_str(&format!(" #{number}"));
             }
@@ -69,7 +71,7 @@ pub(crate) fn compose_debt_statement(
     }
 
     if ledger.payment_count > 0 {
-        receipt_centered(&mut text, "PAYMENTS / المدفوعات");
+        receipt_centered(&mut text, "PAYMENTS");
         for entry in &ledger.entries {
             let LedgerEntry::Payment {
                 amount,
@@ -83,7 +85,7 @@ pub(crate) fn compose_debt_statement(
             };
             statement_row(
                 &mut text,
-                &receipt_minute(*occurred_at)?,
+                &receipt_minute(*occurred_at, zone)?,
                 &amount.to_string(),
             );
             let method = match method {
@@ -93,7 +95,7 @@ pub(crate) fn compose_debt_statement(
             };
             statement_row(&mut text, "Method:", method);
             if let Some(time) = reversed_at {
-                statement_row(&mut text, "Reversed:", &receipt_minute(*time)?);
+                statement_row(&mut text, "Reversed:", &receipt_minute(*time, zone)?);
             }
         }
         text.push_str(&subsection);
@@ -130,14 +132,8 @@ pub(crate) fn receipt_title(output: &mut String, shop: &str, header: &str) {
     }
 }
 
-pub(crate) fn receipt_minute(at: UtcMicros) -> Result<String> {
-    utc_format(at, "%Y-%m-%d %H:%M")
-}
-
-fn utc_format(at: UtcMicros, format: &str) -> Result<String> {
-    at.datetime()
-        .map(|utc| utc.format(format).to_string())
-        .map_err(|_| storage_error())
+pub(crate) fn receipt_minute(at: UtcMicros, zone: Tz) -> Result<String> {
+    local_text(at, zone, "%Y-%m-%d %H:%M")
 }
 
 fn storage_error() -> ApiError {

@@ -148,7 +148,9 @@ pub(crate) fn write_copy(
             "Storage is busy. Retry the same request.",
         ));
     }
-    let local = now.datetime()?.with_timezone(&chrono_tz::Asia::Damascus);
+    let local = now
+        .datetime()?
+        .with_timezone(&crate::settings::shop_zone(&source.connection));
     let shop_day = local.format("%Y-%m-%d").to_string();
     let relative = format!(
         "backups/daily/{}/{}",

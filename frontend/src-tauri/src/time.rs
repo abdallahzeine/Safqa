@@ -1,10 +1,57 @@
 use crate::error::{ApiError, Result};
-use chrono::{DateTime, Datelike, Days, NaiveDate, NaiveDateTime, SecondsFormat, TimeZone, Utc};
-use chrono_tz::{Asia::Damascus, GapInfo};
+use chrono::{
+    DateTime, Datelike, Days, Duration, NaiveDate, NaiveDateTime, SecondsFormat, TimeZone, Utc,
+};
+use chrono_tz::{GapInfo, Tz};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct UtcMicros(i64);
+
+/// The zone a shop uses until the owner picks another one.
+pub const DEFAULT_ZONE_NAME: &str = "Asia/Damascus";
+
+/// The shop's time zone and the time its business day ends (minutes after midnight, 0 to 360).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ShopClock {
+    pub zone: Tz,
+    pub day_end_minutes: u32,
+}
+
+impl Default for ShopClock {
+    fn default() -> Self {
+        Self {
+            zone: chrono_tz::Asia::Damascus,
+            day_end_minutes: 0,
+        }
+    }
+}
+
+/// An IANA zone name the app knows, such as "Asia/Damascus".
+pub fn parse_zone(name: &str) -> Option<Tz> {
+    name.parse::<Tz>().ok()
+}
+
+/// "HH:MM" from "00:00" to "06:00", as minutes after midnight.
+pub fn parse_day_end(value: &str) -> Option<u32> {
+    let bytes = value.as_bytes();
+    if bytes.len() != 5 || bytes[2] != b':' {
+        return None;
+    }
+    let digits = |pair: &[u8]| -> Option<u32> {
+        pair.iter().try_fold(0u32, |total, b| {
+            b.is_ascii_digit().then(|| total * 10 + u32::from(b - b'0'))
+        })
+    };
+    let (hours, minutes) = (digits(&bytes[..2])?, digits(&bytes[3..])?);
+    let total = hours * 60 + minutes;
+    (minutes < 60 && total <= 6 * 60).then_some(total)
+}
+
+/// A stored time as shop-local text, e.g. "%d/%m/%Y %H:%M".
+pub fn local_text(at: UtcMicros, zone: Tz, format: &str) -> Result<String> {
+    Ok(at.datetime()?.with_timezone(&zone).format(format).to_string())
+}
 
 thread_local! {
     static TEST_NOW: std::cell::Cell<Option<i64>> = const { std::cell::Cell::new(None) };
@@ -152,37 +199,45 @@ fn validate_timestamp(value: &str) -> Result<()> {
     Ok(())
 }
 
-fn local(instant: NaiveDateTime) -> Result<i64> {
+fn local(instant: NaiveDateTime, zone: Tz) -> Result<i64> {
     // Neither side of a DST fold/gap is silently selected.
-    let date = Damascus
+    let date = zone
         .from_local_datetime(&instant)
         .single()
         .ok_or_else(invalid)?;
     UtcMicros::from_datetime(date).map(UtcMicros::value)
 }
 
-fn start_of_day(day: NaiveDate) -> Result<i64> {
-    let midnight = day.and_hms_opt(0, 0, 0).ok_or_else(invalid)?;
-    // Calendar ranges begin at the first instant of the day, including after a midnight gap.
-    let first = Damascus
-        .from_local_datetime(&midnight)
+fn start_of_day(day: NaiveDate, minutes: u32, zone: Tz) -> Result<i64> {
+    let start = day
+        .and_hms_opt(0, 0, 0)
+        .ok_or_else(invalid)?
+        .checked_add_signed(Duration::minutes(i64::from(minutes)))
+        .ok_or_else(invalid)?;
+    // Ranges begin at the first instant of the day, including after a gap.
+    let first = zone
+        .from_local_datetime(&start)
         .earliest()
-        .or_else(|| GapInfo::new(&midnight, &Damascus)?.end)
+        .or_else(|| GapInfo::new(&start, &zone)?.end)
         .ok_or_else(invalid)?;
     UtcMicros::from_datetime(first).map(UtcMicros::value)
 }
 
-fn parse_bound(value: &str, upper: bool) -> Result<i64> {
+fn parse_bound(value: &str, upper: bool, zone: Tz) -> Result<i64> {
     if value.len() == 10 {
         if !date_shape(value.as_bytes()) {
             return Err(invalid());
         }
         let day = NaiveDate::parse_from_str(value, "%Y-%m-%d").map_err(|_| invalid())?;
-        return start_of_day(if upper {
-            day.succ_opt().ok_or_else(invalid)?
-        } else {
-            day
-        });
+        return start_of_day(
+            if upper {
+                day.succ_opt().ok_or_else(invalid)?
+            } else {
+                day
+            },
+            0,
+            zone,
+        );
     }
     validate_timestamp(value)?;
     let micros = if let Ok(date) = DateTime::parse_from_rfc3339(value) {
@@ -191,7 +246,7 @@ fn parse_bound(value: &str, upper: bool) -> Result<i64> {
         let date = NaiveDateTime::parse_from_str(value, "%Y-%m-%dT%H:%M:%S%.f")
             .or_else(|_| NaiveDateTime::parse_from_str(value, "%Y-%m-%d %H:%M:%S%.f"))
             .map_err(|_| invalid())?;
-        local(date)?
+        local(date, zone)?
     };
     if upper {
         micros.checked_add(1).ok_or_else(invalid)
@@ -200,7 +255,11 @@ fn parse_bound(value: &str, upper: bool) -> Result<i64> {
     }
 }
 
-pub fn resolve(period: &Period, now: UtcMicros) -> Result<DateBounds> {
+/// Period bounds in the shop zone. The presets begin at the shop's day end; custom dates are
+/// calendar days.
+pub fn resolve(period: &Period, now: UtcMicros, clock: ShopClock) -> Result<DateBounds> {
+    let zone = clock.zone;
+    let day_end = clock.day_end_minutes;
     let explicit = period.from_date.is_some() || period.to_date.is_some();
     if explicit && period.preset.is_some_and(|p| p != Preset::AllTime) {
         return Err(ApiError::validation(
@@ -210,7 +269,13 @@ pub fn resolve(period: &Period, now: UtcMicros) -> Result<DateBounds> {
     }
     let (from, to, label) = match period.preset {
         Some(Preset::Today | Preset::ThisWeek | Preset::ThisMonth) => {
-            let today = now.datetime()?.with_timezone(&Damascus).date_naive();
+            let today = now
+                .datetime()?
+                .with_timezone(&zone)
+                .naive_local()
+                .checked_sub_signed(Duration::minutes(i64::from(day_end)))
+                .ok_or_else(invalid)?
+                .date();
             let first = match period.preset {
                 Some(Preset::ThisWeek) => today
                     .checked_sub_days(Days::new(u64::from(today.weekday().num_days_from_monday())))
@@ -219,8 +284,12 @@ pub fn resolve(period: &Period, now: UtcMicros) -> Result<DateBounds> {
                 _ => today,
             };
             (
-                Some(start_of_day(first)?),
-                Some(start_of_day(today.succ_opt().ok_or_else(invalid)?)?),
+                Some(start_of_day(first, day_end, zone)?),
+                Some(start_of_day(
+                    today.succ_opt().ok_or_else(invalid)?,
+                    day_end,
+                    zone,
+                )?),
                 match period.preset {
                     Some(Preset::ThisWeek) => "this_week",
                     Some(Preset::ThisMonth) => "this_month",
@@ -232,16 +301,21 @@ pub fn resolve(period: &Period, now: UtcMicros) -> Result<DateBounds> {
             period
                 .from_date
                 .as_deref()
-                .map(|v| parse_bound(v, false))
+                .map(|v| parse_bound(v, false, zone))
                 .transpose()?,
             period
                 .to_date
                 .as_deref()
-                .map(|v| parse_bound(v, true))
+                .map(|v| parse_bound(v, true, zone))
                 .transpose()?,
             if explicit { "custom" } else { "allTime" },
         ),
     };
+    bounds(from, to, label)
+}
+
+/// Bounds from raw microseconds: `from` inclusive, `to` exclusive.
+pub fn bounds(from: Option<i64>, to: Option<i64>, label: &str) -> Result<DateBounds> {
     if matches!((from,to), (Some(a),Some(b)) if a >= b) {
         return Err(invalid());
     }

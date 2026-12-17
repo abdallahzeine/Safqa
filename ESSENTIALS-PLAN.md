@@ -24,6 +24,8 @@ Work runs in phases, one agent at a time. Each phase is committed before the nex
 
 ## Phases
 
+From Phase 5 on, phases run on Opus 5.5 at high effort (owner's choice on 2026-12-06, after Sol reached its usage limit).
+
 | # | Phase | What "done" means |
 |---|---|---|
 | 1 | Cash drawer and shift close | Cash is never recorded outside an open drawer. Cash can't go missing between shifts. Payouts can't exceed the drawer. The close is counted blind. |
@@ -344,3 +346,64 @@ Arabic check: `ar.ts` and the Arabic texts in Rust have no lost letters after th
 Spec "Back up the shop data" now uses the review's wording, plus the lock and sign-out case.
 
 Rust passed 227 tests, with 2 manual printer tests ignored and 0 failures. Vitest passed 194. TypeScript passed. ESLint and Clippy reported only the existing warnings: 1 and 17. The lock screen and the banner's re-check after unlock were not exercised interactively.
+
+Phase 5 was committed as 8bd9b4d, the merge as 565c281, and the lock-gap fix as 717ec99. The main session verified the result: Rust 227 passed with 2 ignored, Vitest 194, and tsc clean.
+
+## Phase 6: Receipts and reports
+
+Required behavior:
+
+1. **Reprints keep the original names.**
+   - At sale time, save what the receipt needs: shop name, receipt header and footer lines, cashier name, and customer name and phone.
+   - A reprint shows those saved values, not today's.
+   - Return receipts do the same.
+   - Older sales with no saved values fall back to current values, as today.
+   - Customer statements stay "as of now".
+2. **Clear receipt lines.**
+   - Each line shows quantity × unit price, then the line total.
+   - The payment part shows what each method paid: cash received and change, card, and what is left owed. A partly paid sale says which method paid the deposit.
+3. **Printed reports are complete.**
+   - The printed sales report shows the real date range as dates, never only "Today". It also shows the time printed and the shop name.
+   - It includes every figure the report screen shows: returns, refunds by method, cancellations and net sales.
+4. **Reports by cashier and by shift.**
+   - The report can be filtered by cashier and by drawer session (shift).
+   - The report also gives a per-cashier breakdown: sales, returns, and cash and card taken.
+   - A shift report covers exactly one drawer session.
+   - These work on screen and in print.
+5. **One shop time.**
+   - Receipts, reports, statements, history and daily copies all use the same shop time zone.
+   - Add a Settings choice for it. The default is the zone used today.
+   - No document may take the time zone or offset from the caller.
+6. **Day end for late shops.**
+   - An optional Settings value, "Day ends at", runs from 00:00 to 06:00 and defaults to 00:00.
+   - The report presets Today, This week and This month use it, so a shop open until 2 a.m. keeps that night in the same day.
+   - Daily copies keep using calendar days.
+7. **Text and format clean-up.**
+   - Statements and printed documents use one language throughout, with shop-time dates.
+   - Known error codes, such as not enough cash or a duplicate name, show their own message instead of a generic one.
+8. **Small API fixes.**
+   - The active-sizes filter must not return sizes of products that are switched off.
+   - Payment history gets its client method.
+9. Update the spec sections "Give a receipt", "See sales" and "Shop settings".
+
+### Function contracts
+
+| Function / command | Input | Exact output or error |
+|---|---|---|
+| Migration 7 | Existing databases | Adds `sale_receipt_texts` (one row per sale) and `return_receipt_texts` (one row per return): shop name, receipt header, receipt footer, cashier name, customer name and customer phone. Older sales and returns get no row. Legacy import writes none. |
+| `sale_create` | Existing checkout input | In the same transaction, saves the receipt texts: the current shop name, header and footer (defaults when unset), the cashier's username, and for a sale with debt the customer's current name and phone. A replayed reference saves nothing new. |
+| `sale_return`, `sale_cancel` | Existing input | In the same transaction, saves the same texts for the new return: shop texts, the owner's username and the sale's current customer. A replay saves nothing new. |
+| `document_get`, `print_document` | `kind`, `id`, `customer_id`, `customer`, `preset`, `from_date`, `to_date`, and for a report optional `cashier_id` and `shift_id`. `utc_offset_minutes` is no longer accepted. | Every time on a document is in the shop time zone. Sending `utc_offset_minutes` returns `validation`. A receipt or return receipt with saved texts shows them (shop name, header, footer, cashier, customer and phone) instead of today's; without saved texts it uses today's values. Statements stay "as of now". |
+| `receipt_doc` | Sale, saved texts, language, shop zone | Each item is a text line with its name, then a row `quantity × unit price` → line total. Then the total. Then, when something was paid at checkout, a row "Paid in cash", "Paid by card" or "Paid (other)" with that amount; for cash with a received amount, "Cash received" and "Change"; and when something is left, "Owed by <customer>" with the rest. |
+| `return_doc` | Sale, return, saved texts, language, shop zone | Same item layout with the returned quantity × the saved unit price → returned value. Shows the saved person as cashier and the saved customer. |
+| `report_doc` | Report, language, shop zone, print time | Shop name and header, title, the period name, then "From" and "To" as shop dates (date and time when a bound is not at midnight), "Printed" with the time, and the cashier or shift when filtered. Then every figure the screen shows: total sales, orders, items sold, average order, cash, card, other (when non-zero), pay later, collected from debts, returns count and value, debt reduction, cash, card and other refunds, cancelled orders, net sales, manual debts, the per-cashier breakdown and the top items. |
+| `sales_report` | Period fields, optional `cashier_id`, optional `shift_id` | Adds `cashier` (`{id, username}` or null), `shift` (`{id, opened_at, closed_at, opened_by_username}` or null), `by_cashier` and `cashiers`. With `cashier_id`, every figure counts only that person's sales (`created_by`), returns (actor), collections (`recorded_by`) and hand-added debts (`created_by`). With `shift_id`, the bounds are exactly that drawer session: from its opening to its close (inclusive), or with no end while it is open. A shift with any period field returns `validation`. Unknown cashier or shift returns `not_found`. |
+| `by_cashier` rows | — | `{user_id, username, order_count, total_sales, return_count, returns_total, cash_taken, card_taken, cash_refunded, card_refunded}`. Cash and card taken are checkout payments plus debt collections by that person. Only people with activity in the bounds appear, ordered by username then ID; a deleted user has null ID and name. `cashiers` lists every user as `{id, username}` by username, for the filter. |
+| `time::resolve` | Period, now, shop clock (`zone`, `day_end_minutes`) | Today, This week and This month start at the day end on the shop date of `now − day end`, and end at the next day end. Custom dates and timestamps use calendar days in the shop zone. A shift ignores both. |
+| `settings_save` | Existing values plus optional `time_zone` and `day_ends_at` | `time_zone` accepts an IANA name known to the app (e.g. `Asia/Damascus`), else `validation`. `day_ends_at` accepts `HH:MM` from `00:00` to `06:00`, else `validation`. Both are audited like other settings. Missing or invalid saved values read as `Asia/Damascus` and `00:00`. |
+| Shop zone users | Shop clock | Reports, `sales_list` and `payments_history` periods, documents, the legacy `debt_statement` and `register_receipt` texts, daily copy days and backup file names all read the saved `time_zone`. Daily copies keep calendar days and ignore the day end. |
+| `debt_statement`, `register_receipt` | Existing input | One language (English) with dates in the shop zone; no second-language titles and no "UTC" label. |
+| `variants_list` | `is_active: true` | Only active sizes of active products. `is_active: false` returns sizes that are off or belong to a product that is off. |
+| `api.paymentsHistory` | Period and method | Calls `payments_history` and returns its rows. |
+| `errorMessage` | Any error | `cash_short`, `duplicate_name`, `name_too_long` and `credit_limit` show their own message in the screen's language, with the amount or name from the details. |
+| Screen dates | ISO time, shop zone | `formatDateTime` and `formatDay` take the shop zone name and show "dd/mm/yyyy HH:MM" or "dd/mm/yyyy" in that zone, so History, receipts and reports agree on the day. |
