@@ -545,7 +545,7 @@ fn a_forced_password_change_needs_a_different_password() {
 }
 
 #[test]
-fn an_owner_whose_old_password_needs_updating_can_sign_in_while_the_daily_copy_fails() {
+fn an_old_owner_password_is_updated_at_sign_in_even_while_the_daily_copy_fails() {
     let mut shop = Shop::new();
     shop.freeze_clock("2026-11-22T06:00:00.000000Z");
     shop.product("Tea", &[("Cup", "1.50")]);
@@ -573,11 +573,13 @@ fn an_owner_whose_old_password_needs_updating_can_sign_in_while_the_daily_copy_f
             |row| row.get(0),
         )
         .unwrap();
-    assert_eq!(hash, legacy);
+    assert_ne!(hash, legacy);
     assert_eq!(
         shop.call("failure_log_list", json!({})).unwrap()[0]["kind"],
         "daily_backup_failed"
     );
+    assert_eq!(shop.backup_failures().len(), 1);
+    shop.login(OWNER, OWNER_PASSWORD);
 }
 
 const HASH_PASSWORD: &str = "password1";

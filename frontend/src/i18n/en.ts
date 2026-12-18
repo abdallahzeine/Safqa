@@ -699,7 +699,8 @@ export const en: Strings = {
       'Everything recorded after this date will be replaced and cannot be brought back. Everyone will have to sign in again.',
     confirmRestore: 'Replace my data with this backup',
     dailyCopies: 'Daily copies',
-    dailyCopiesHint: 'A copy is saved before the first change each day and after each drawer close. Select a copy to restore it.',
+    dailyCopiesHint:
+      'A copy is saved before the first change each day and after each drawer close. One copy is kept for each of the last 30 days the shop was used, and one for each of the last 12 months. Select a copy to restore it.',
     dailyCopiesFailed: 'Could not load the daily copies.',
   },
   pageDescription: {

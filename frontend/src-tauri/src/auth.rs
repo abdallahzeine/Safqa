@@ -203,8 +203,6 @@ pub fn login(store: &mut Store, input: &Login) -> Result<AuthSession> {
     if attempt.is_some() {
         clear_password_attempts_standalone(store, user.id.value())?;
     }
-    // Upgrading an old hash is optional. Without today's verified copy, sign in without it (the
-    // failure is logged and shown) so the owner can still reach the failure log and restore.
     #[cfg(windows)]
     let may_write = !verification.needs_rehash || store.before_write().is_ok();
     #[cfg(not(windows))]

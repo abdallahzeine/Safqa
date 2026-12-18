@@ -82,7 +82,9 @@ pub struct Store {
     /// Where paper goes. Tests swap in a fake one; it outlives every restart of the store.
     pub printer: Arc<dyn PrinterPort>,
     #[cfg(windows)]
-    pub(crate) backup_events: Option<crate::daily_backup::BackupEvents>,
+    pub backup_events: Option<crate::daily_backup::BackupEvents>,
+    #[cfg(windows)]
+    pub(crate) daily_backup_failed_at: Cell<Option<UtcMicros>>,
 }
 
 #[derive(Clone)]
@@ -118,6 +120,8 @@ impl Store {
             paths,
             #[cfg(windows)]
             backup_events: None,
+            #[cfg(windows)]
+            daily_backup_failed_at: Cell::new(None),
             database: None,
             mode: Mode::FirstRun,
             session: Cell::new(None),
@@ -409,11 +413,7 @@ impl Store {
 
     #[cfg(windows)]
     pub(crate) fn before_write(&self) -> Result<()> {
-        if let Some(warning) = crate::register::daily_backup_warning(self)?
-            && let Some(events) = &self.backup_events
-        {
-            events(&warning);
-        }
+        crate::register::daily_backup_warning(self)?;
         Ok(())
     }
 
@@ -666,7 +666,9 @@ mod tests {
         }
         fs::create_dir_all(&paths.backups).expect("backups dir");
         fs::write(&daily_dir, b"block daily backup folder").expect("block daily dir");
-        assert!(store.before_write().is_err());
+        assert!(store.before_write().is_ok());
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(store.before_write().is_ok());
         assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 }

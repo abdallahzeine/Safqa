@@ -602,7 +602,6 @@ pub(crate) fn list_daily_copies(
         .into_iter()
         .map(|source| source.copy)
         .filter(|copy| names.insert(copy.name.clone()))
-        .take(14)
         .collect())
 }
 

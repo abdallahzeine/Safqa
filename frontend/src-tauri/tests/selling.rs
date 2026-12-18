@@ -512,7 +512,7 @@ fn the_first_sale_of_the_day_makes_exactly_one_backup() {
 }
 
 #[test]
-fn a_sale_waits_for_a_primary_copy_when_the_daily_folder_is_blocked() {
+fn a_sale_is_saved_when_the_daily_folder_is_blocked_and_the_copy_returns_after_a_restart() {
     let (mut shop, tea, _cake) = shop_without_drawer();
     shop.add_cashier("sara");
     shop.login("sara", "password2");
@@ -528,24 +528,19 @@ fn a_sale_waits_for_a_primary_copy_when_the_daily_folder_is_blocked() {
         None,
     );
 
-    assert_eq!(
-        shop.call("sale_create", request.clone()),
-        Err("invalid_backup".into())
-    );
-    shop.restart();
-    shop.login("sara", "password2");
-    assert_eq!(sales_count(&mut shop), 0);
-    assert_eq!(
-        shop.call("sale_create", request.clone()),
-        Err("invalid_backup".into())
-    );
-
-    std::fs::remove_file(&daily).unwrap();
     let sold = shop.call("sale_create", request).unwrap();
     assert_eq!(sold["sale"]["order_number"], 1);
+    assert_eq!(sales_count(&mut shop), 1);
+    assert!(daily.is_file());
+
+    shop.restart();
+    shop.login("sara", "password2");
+    std::fs::remove_file(&daily).unwrap();
+    let sold = shop.sell(&[(tea, 1, "100.00")], "100.00", "card", None);
+    assert_eq!(sold["sale"]["order_number"], 2);
     assert_eq!(shop.backup_warning(), None);
     assert_eq!(files_under(&daily).len(), 1);
-    assert_eq!(sales_count(&mut shop), 1);
+    assert_eq!(sales_count(&mut shop), 2);
 }
 
 // docs/level-understanding.md — "What the app always does" ("Gets the money right. Totals, change, debts and drawer counts are exact to the last cent")

@@ -751,7 +751,8 @@ Goal: fix the realistic problems listed in `docs/current-problems-in-app.md` sec
 | 10.5 | A mistyped drawer count can't be corrected after close (8). |
 | 10.6 | The activity log has no search, hides typed reasons, and misses new customers and wrong passwords (6). |
 | 10.7 | A failed daily copy blocks closing the drawer, password changes and settings (4). Backups reach back only about a week (5). |
-| 10.8 | Printing can report success when nothing printed, and the button can freeze (1). An Arabic name line prints reversed, and the preview doesn't match the paper (12). |
+| 10.8 | Printing can report success when nothing printed, and the button can freeze (1). |
+| 10.9 | An Arabic name line prints reversed, and the preview doesn't match the paper (12). |
 
 Each part writes its contracts here before any code, and a "Done" note after.
 
@@ -1181,3 +1182,204 @@ Checks:
 - `npx eslint .`: 0 errors, 1 warning (`AuthContext.tsx:185`, baseline).
 
 Left open: the Users page log (search box, reason line) was not exercised interactively in the desktop app because the frontend setup has no React DOM test library and this run did not launch Tauri. A search reads the whole log row by row when it has to look past the newest entries (the time index still orders it); this was not timed on a log of 100,000 or more entries. The activity-log row for a wrong password carries no person, so the person column shows "—", as the spec says.
+
+### Part 10.7: a failed copy doesn't stop the shop, and copies reach back a year
+
+Two problems from the shop.
+
+- Before the first change each day, the app makes a safety copy of the shop data. If that copy fails, the change is refused. So is every change after it, until a copy works. This happens when the disk is full or the backup folder can't be written. Sales stop, the drawer can't be closed, passwords can't be changed, and settings can't be saved.
+- Each backup folder keeps only the newest 14 copies. With a copy each morning and one after each drawer close, that is about a week. A mistake found two weeks later can't be undone from a copy.
+
+Required behavior:
+
+1. **A failed daily copy doesn't stop the change.**
+   - The change is saved as if the copy had worked.
+   - The failure is still recorded in the failure log as today (`daily_backup_failed` with its code).
+   - The screen shows the existing "Today's backup copy failed" message with its Open button, once for that try.
+   - This holds for every change that tries the daily copy today:
+     - sales, returns and cancellations;
+     - debts and debt payments;
+     - drawer open, close, cash movements and count fix;
+     - items and prices, customers, staff and settings;
+     - password changes and recovery codes;
+     - the second backup folder setting;
+     - the password upgrade at sign-in.
+2. **After a failed try, the next try waits 10 minutes.**
+   - Changes in the next 10 minutes don't try the copy and don't show the message again. They are saved normally.
+   - The first change after 10 minutes tries again. If it works, that is the day's copy, as today, and later changes that day don't try.
+   - The wait is kept in memory only. After a restart, the first change tries again.
+3. **Copies reach back a year.** The automatic folder and the second folder follow one rule. A verified copy is kept when any of these is true:
+   - It is one of the newest 14 copies (as today).
+   - It is the newest copy of its day, and that day is one of the newest 30 days that have a copy.
+   - It is the newest copy of its month, and that month is one of the newest 12 months that have a copy.
+   - It is the copy the app last recorded as today's copy. This is as today, so a clock set backwards can't delete it.
+
+   Every other verified copy is deleted. A failed delete gives the same warnings as today.
+
+   Days and months are counted from the copy's saved time in UTC. They don't need to match the shop's business day. They only decide which of two copies near midnight is kept.
+
+   Days and months are counted only when they have a copy. A shop closed for a week still keeps 30 days of copies.
+
+   The rule is a pure function of the copies' names and saved times and the recorded copy's name. It is tested on its own.
+4. **The restore screen says how far copies reach.** The hint above the automatic copies changes:
+
+| Key | English | Arabic |
+|---|---|---|
+| `backup.dailyCopiesHint` | A copy is saved before the first change each day and after each drawer close. One copy is kept for each of the last 30 days the shop was used, and one for each of the last 12 months. Select a copy to restore it. | تُحفظ نسخة قبل أول تغيير في كل يوم وبعد كل إغلاق للصندوق. تُحفظ نسخة لكل يوم من آخر 30 يوم عمل، ونسخة لكل شهر من آخر 12 شهرًا. اختر نسخة لاستعادتها. |
+
+5. **Left as it is.**
+   - The copy after a drawer close, which already only warns.
+   - "Back up now", which still shows its own error.
+   - Restore.
+   - The second folder's own warnings.
+   - Files that aren't verified copies, which stay untouched as today.
+
+### Function contracts (10.7)
+
+| Function / command | Input | Exact output or error |
+|---|---|---|
+| A sale | The daily folder can't be written (a file sits where the folder should be). The first change of the day. | The sale is saved and shows in History. The screen gets one "backup failed" message with the copy's error code. The failure log has one `daily_backup_failed` entry. |
+| A sale | 5 minutes later, the folder is still broken | Saved. No message. Still one `daily_backup_failed` entry. |
+| A sale | 11 minutes after the first failure, the folder is still broken | Saved. One message again. Two `daily_backup_failed` entries. |
+| A sale | 11 minutes after the first failure, the folder is fixed | Saved. No message. The daily copies list has one copy. A sale after that makes no new copy. |
+| Closing the drawer | The folder is broken. This is the first change of the day. | The drawer is closed. The daily copy gives one "backup failed" message. The copy after the close fails too and warns as today. |
+| Saving settings | The folder is broken. This is the first change of the day. | Saved. One "backup failed" message. |
+| Changing a password | The folder is broken. This is the first change of the day. | Saved. The new password signs in. One "backup failed" message. |
+| A change after a restart | A failed try, then a restart within 10 minutes. The folder is still broken. | The change tries again. It is saved, and there is a second `daily_backup_failed` entry. |
+| The keep rule | One copy a day at 08:00 UTC from 2026-01-01 to 2026-12-31 (365 copies). The recorded copy is 2026-12-31. | 41 kept: Dec 2 to Dec 31 (30), and Jan 31, Feb 28, Mar 31, Apr 30, May 31, Jun 30, Jul 31, Aug 31, Sep 30, Oct 31, Nov 30 (11). |
+| The keep rule | Two copies a day, at 08:00 and 20:00 UTC, from 2026-12-01 to 2026-12-20 (40 copies). The recorded copy is Dec 20 20:00. | 27 kept: both copies of Dec 14 to Dec 20 (the newest 14), and the 20:00 copy of Dec 1 to Dec 13 (13). The 08:00 copies of Dec 1 to Dec 13 are deleted. |
+| The keep rule | One copy on the 15th of each month from 2025-05-15 to 2026-12-15 (20 copies) | All 20 kept. Each one is the only copy of a day among the newest 30 days that have a copy. |
+| The keep rule | One copy a day at 08:00 UTC from 2026-11-01 to 2026-12-10 (40 copies). The recorded copy is Nov 1, because the clock was set back. | 31 kept: Nov 11 to Dec 10 (30), and Nov 1 because it is the recorded copy. |
+| The keep rule | No copies | Nothing kept, nothing deleted. |
+| Real copies | One sale each morning for 32 days, 2026-11-01 to 2026-12-02, with a second folder | After the last copy, both folders hold the same 30 copies, Nov 3 to Dec 2. The oldest one restores, and it has the sales of Nov 1 and Nov 2. |
+| Restore screen | Any | It shows the new hint in English and Arabic. |
+
+### Done (10.7)
+
+A failed daily copy no longer refuses the change, and both backup folders now keep copies reaching back a year. The failing tests were written and run first: 4 of the 5 keep-rule unit tests failed on the old "newest 14" rule, and the 9 broken-folder tests failed with `invalid_backup` on the first sale. No schema change, no migration and no new command were added.
+
+- `frontend/src-tauri/src/register.rs`: `backup_warning` handles a failed automatic daily copy in one place. It writes one `daily_backup_failed` failure-log entry, sends one `backup_events` message with the error code, remembers the time, and returns `Ok(None)`, so the change goes on. For 10 minutes after a failed try (`daily_copy_waits`) the daily copy is not tried, no message is sent and nothing is logged. A try that works clears the wait. A clock set back before the failed time ends the wait. The copy after a drawer close ignores the wait and still returns `Some(warning)` as before. The daily failure no longer travels through the commands' `backup_warning` field, so the window gets the message once.
+- `frontend/src-tauri/src/state.rs`: `Store` has `daily_backup_failed_at`, a `Cell<Option<UtcMicros>>` that is empty on every start (also after `recovery_retry`). `before_write` only runs the daily copy; its own second send of the warning is gone. `backup_events` is now `pub`, so a test can listen. The unit test that expected `before_write` to fail on a blocked daily folder now expects `Ok`, one message, and still one message after a second `before_write`.
+- `frontend/src-tauri/src/daily_backup.rs`: new pure `keep(copies, marker)` returns the names to keep: the newest 14, the newest copy of each of the newest 30 UTC days that have a copy, the newest copy of each of the newest 12 UTC months that have a copy, and the recorded copy. `prune` calls it, and the second folder uses the same `prune` (`SecondaryCopy::publish`), so both folders follow one rule. Files that aren't verified copies are untouched and delete failures warn as before. `BackupEvents` is now `pub`. The header line "A failed daily copy blocks the write" was removed.
+- `frontend/src-tauri/src/candidate.rs`: `list_daily_copies` had its own `.take(14)`, so the restore screen would have shown only the newest 14 copies of the 30 on disk. The cap is removed. This is not in the plan. The 32-day test found it.
+- `frontend/src-tauri/src/auth.rs`: removed the comment saying the password upgrade at sign-in is skipped when the copy fails. The code is unchanged. `before_write` now succeeds when the copy fails, so the upgrade goes ahead, as the plan lists.
+- `frontend/src/i18n/en.ts`, `ar.ts`: `backup.dailyCopiesHint` is the text from the plan table, checked against the plan by a script.
+- `frontend/src-tauri/tests/common/mod.rs`: `Shop` records every message sent to the window (the `safqa:daily-backup-warning` event) and `backup_failures()` returns the "today's copy failed" ones, oldest first. The record survives a restart.
+
+New tests:
+- `frontend/src-tauri/src/daily_backup.rs` (+5 unit tests, one per keep-rule row): `a_year_of_daily_copies_keeps_thirty_days_and_one_copy_for_each_other_month`, `two_copies_a_day_keep_both_of_the_newest_fourteen_and_the_last_of_each_older_day`, `one_copy_on_the_fifteenth_of_each_month_keeps_all_twenty`, `a_copy_the_clock_set_back_to_stays_because_it_is_the_recorded_one`, `no_copies_keep_nothing`. The last one already passed on the old rule, as an empty list keeps nothing either way.
+- `frontend/src-tauri/tests/backups.rs` (+9 tests): `a_sale_is_saved_when_the_daily_copy_fails_and_the_window_is_told_once`, `five_minutes_after_a_failed_copy_a_sale_is_saved_without_a_second_message`, `eleven_minutes_after_a_failed_copy_and_still_broken_the_copy_is_tried_and_told_again` (it sells at 5 minutes first, so a skipped change can't push the wait later), `eleven_minutes_after_a_failed_copy_and_fixed_the_copy_is_made_once_for_the_day`, `closing_the_drawer_works_when_the_daily_copy_fails_and_the_copy_after_the_close_warns_too`, `saving_settings_works_when_the_daily_copy_fails`, `changing_a_password_works_when_the_daily_copy_fails_and_the_new_password_signs_in`, `after_a_restart_the_first_change_tries_the_copy_again_even_within_ten_minutes`, and `the_wait_after_a_failed_copy_does_not_stop_the_copy_after_a_drawer_close` (not a table row; it guards the out-of-scope line).
+- `frontend/src/i18n/dailyCopiesHint.test.ts` (+1 test): `the restore screen hint says how far the daily copies reach, in English and Arabic`.
+
+Replaced: `after_fifteen_days_fourteen_copies_remain_and_the_oldest_of_them_restores` is now `after_thirty_two_days_both_folders_hold_the_same_thirty_copies_and_the_oldest_restores` (the "Real copies" row). It sells each morning for 32 days with a second folder. Both folders end with the same 30 copies, Nov 3 to Dec 2, and the oldest restores with the sales of Nov 1 and Nov 2.
+
+Existing tests changed, because they asserted the old refusal:
+- `tests/selling.rs`: `a_sale_waits_for_a_primary_copy_when_the_daily_folder_is_blocked` is now `a_sale_is_saved_when_the_daily_folder_is_blocked_and_the_copy_returns_after_a_restart`. It expects the sale saved, then a copy after a restart with the folder fixed.
+- `tests/failure_log.rs`: `a_cashier_sale_is_refused_without_a_verified_local_copy_and_the_log_survives_restart` is now `a_cashier_sale_is_saved_when_the_local_copy_fails_and_the_log_survives_restart`. `an_unwritable_logs_directory_preserves_the_primary_backup_error` is now `an_unwritable_logs_directory_does_not_stop_a_sale_when_the_daily_copy_fails`. In `crossing_a_thousand_lines_retains_the_newest_five_hundred_in_order` the sale is now expected to succeed; the log expectations are unchanged.
+- `tests/staff_and_security.rs`: `an_owner_whose_old_password_needs_updating_can_sign_in_while_the_daily_copy_fails` is now `an_old_owner_password_is_updated_at_sign_in_even_while_the_daily_copy_fails`. The old hash used to stay as it was. It is now upgraded, one message is sent, and the password still signs in.
+
+Checks:
+- `cargo test -j 2 --all-targets`: 355 passed, 0 failed, 3 ignored (+14 new tests; the 32-day test replaced the old one).
+- `cargo clippy -j 2 --all-targets`: 17 warnings (16 lib + 1 in `tests/receipts_and_printing.rs`, 0 new).
+- `npx vitest run`: 49 files, 231 passed (+1 file, +1 test).
+- `npx tsc -b`: clean.
+- `npx eslint .`: 0 errors, 1 warning (`AuthContext.tsx:185`, baseline).
+
+Left open: the "Today's backup copy failed" toast was not looked at in the running desktop app. The tests listen where the window listens and see exactly one message per failed try, and the frontend side is unchanged. The year-long keep rule is tested on 365 copy names by the pure function, and with real files only over 32 days. With the restore list no longer capped, older dataset folders from before a restore are listed whole, and they are still never pruned, as before. `docs/level-understanding.md` already described this behavior, so it was not edited.
+
+### Part 10.8: "printed" means it printed, and the button never hangs
+
+A problem from the shop. The printer is out of paper or switched off. The cashier presses Print, and the app says it printed, but nothing comes out. Sometimes the button stays busy until the app is restarted.
+
+Why it happens:
+
+- Windows tells the app "done" once the print is handed to the print queue, not when paper comes out. A print waiting in the queue for a printer that is off looks like success.
+- The print call into Windows can wait forever on some printer drivers. The button waits for that call, so it stays busy.
+
+Required behavior:
+
+1. **The app checks the printer before it prints.** If Windows says the printer is off, not connected, paused, or set to "use printer offline", nothing is sent. The print gets `printer_offline`. If Windows says it is out of paper, the paper is stuck, or the door is open, nothing is sent, and the print gets `printer_paper_out`.
+2. **The app watches the print until it leaves the queue.**
+   - When the print leaves the queue or Windows marks it printed, that is success, as today.
+   - If Windows marks it with an error while it waits, the app deletes it from the queue and replies with the matching error:
+     - paper out gives `printer_paper_out`;
+     - offline gives `printer_offline`;
+     - anything else gives `print_failed`.
+   - If it is still waiting after 20 seconds, the app deletes it from the queue and replies `printer_timeout`. A print can't come out minutes later and be printed twice when the cashier presses Print again.
+3. **The button always comes back.** The whole print, including every call into Windows, has 30 seconds.
+   - If a call into Windows hasn't returned by then, the reply is `printer_timeout`, and the button is free again.
+   - When that stuck call returns later, the print it belonged to stops there. It sends no more pages and deletes its print from the queue if it made one.
+   - A stuck print doesn't stop a later print from trying.
+4. **Each failure is recorded and explained.** Every new error goes to the failure log as `print_failed` with its code, as the old ones do. The screen shows the error text in the language of the app:
+
+| Key | English | Arabic |
+|---|---|---|
+| `errors.printer_offline` | The printer is off or not connected. Check it, then try again. | الطابعة مطفأة أو غير موصولة. تحقّق منها ثم حاول مرة أخرى. |
+| `errors.printer_paper_out` | The printer is out of paper or the paper is stuck. Check it, then try again. | نفد الورق من الطابعة أو علق فيها. تحقّق منها ثم حاول مرة أخرى. |
+| `errors.printer_timeout` | The printer didn't print in time, so the print was cancelled. Check that it's on and has paper, then try again. | لم تطبع الطابعة في الوقت المحدد فأُلغيت الطباعة. تحقّق من أنها تعمل وفيها ورق ثم حاول مرة أخرى. |
+| `failureLog.messages.print_failed.printer_offline` | The printer was off or not connected. | كانت الطابعة مطفأة أو غير موصولة. |
+| `failureLog.messages.print_failed.printer_paper_out` | The printer was out of paper or the paper was stuck. | نفد الورق من الطابعة أو علق فيها. |
+| `failureLog.messages.print_failed.printer_timeout` | The printer didn't print in time, so the print was cancelled. | لم تطبع الطابعة في الوقت المحدد فأُلغيت الطباعة. |
+
+5. **How it is tested.**
+   - The reading of Windows printer flags and print flags into an outcome is a pure function, tested with flag values. The flags are offline, paused, error, paper out, paper jam, paper problem, door open, not available, user intervention, "use printer offline", printed, complete, deleted and blocked.
+   - The test printer learns three new failures: offline, paper out, and a print that never returns.
+   - The two time limits can be shortened in tests.
+   - The tests that need a real printer stay ignored.
+6. **Left as it is.** Printing still never changes shop data. The printer list, the printer setting and the printed image don't change. Linux still has no printing.
+
+### Function contracts (10.8)
+
+| Function / command | Input | Exact output or error |
+|---|---|---|
+| The printer check | Flags: offline | `printer_offline` |
+| The printer check | Flags: paused; not available; "use printer offline" | `printer_offline` |
+| The printer check | Flags: paper out; paper jam; paper problem; door open | `printer_paper_out` |
+| The printer check | No flags | Go ahead. |
+| The printer check | Flags: error, or user intervention, with no paper or offline flag | `print_failed` |
+| The print watch | Print flags: printed; complete; or the print is no longer in the queue | Success. |
+| The print watch | Print flags: paper out | Delete the print. `printer_paper_out`. |
+| The print watch | Print flags: offline | Delete the print. `printer_offline`. |
+| The print watch | Print flags: error; blocked; user intervention | Delete the print. `print_failed`. |
+| The print watch | Print flags: spooling or printing, still after 20 seconds | Delete the print. `printer_timeout`. |
+| `print_document` | The test printer is offline | Error `printer_offline`. The failure log has one `print_failed` entry with code `printer_offline`. The printer got no job. |
+| `print_document` | The test printer is out of paper | Error `printer_paper_out`. One failure log entry. |
+| `print_document` | The test printer never returns, with the limit shortened to 200 ms | Error `printer_timeout` within about 200 ms. One failure log entry. A second print with the printer working succeeds right away. |
+| `print_document` | The test printer works | `{ printed: true }`, as today. |
+| Print button | The print fails with `printer_paper_out` | The button is free again. The print failure panel shows the paper-out text, with its retry, as for other print errors. |
+| Texts | Both languages | The six new texts exist in English and Arabic. |
+
+### Part 10.9: the print looks like the preview, and names read in order
+
+A problem from the shop. On the printed shift report, a line with an Arabic cashier name prints in reverse order. The preview on screen is narrower than the paper and uses other letter sizes, so it doesn't show what will come out.
+
+Why it happens:
+
+- The print draws each line in the direction of its first letter. "#3 · أحمد" starts with no letter, then an Arabic one, so in an English report it is drawn right to left: the name first, then "#3".
+- The preview is a separate web page drawing with its own width and font sizes. It isn't the printed picture.
+
+Required behavior:
+
+1. **Each line takes the document's direction.** An English document lays every line and both sides of every row out left to right. An Arabic document lays them out right to left. The first letter of a line no longer decides. Arabic words inside an English line, and English words inside an Arabic line, still read correctly.
+2. **The preview is the printed picture.**
+   - A new command, `document_image`, takes the same input and has the same rights as `document_get`.
+   - It reads the paper width and the shop language the same way printing does, and draws the same picture.
+   - It replies `{ "width": <dots>, "height": <dots>, "bits": "<base64>" }`. Each row is width ÷ 8 bytes, rounded up. The first bit of each byte is the leftmost dot, and 1 is black, as the printer gets it.
+   - Every preview of a document on screen shows this picture on a white background, at half a screen pixel per dot. That is 288 pixels wide for 80 mm paper and 192 pixels for 58 mm.
+   - The words of the document stay in the page for screen readers, hidden from view.
+   - While the picture loads, and on an error with its retry, the preview behaves as it does today.
+3. **Left as it is.** The printed picture itself only changes as point 1 says. The paper widths, letter sizes and margins don't change. Plain-text exports don't change.
+
+### Function contracts (10.9)
+
+| Function / command | Input | Exact output or error |
+|---|---|---|
+| Drawing a line | An English document with the line "#3 · أحمد", aligned to the start | "#3" is at the left edge, and the name is the right-most ink. |
+| Drawing a line | An Arabic document with the line "#3 · Ahmad", aligned to the start | "#3" is at the right edge, and "Ahmad" is the left-most ink. |
+| Drawing a row | An English document, the row "Shift" with the value "#3 · أحمد" | The value's "#3" is left of the name. |
+| Drawing a line | An English line with no Arabic, or an Arabic line with no English | The same dots as before this change. The existing render tests still pass. |
+| `document_image` | A receipt, with 80 mm paper | The same width, height and dots as the picture `print_document` sends for it (width 576). |
+| `document_image` | The same receipt, with 58 mm paper | Width 384. |
+| `document_image` | A cashier asks for a document `document_get` refuses them | The same error as `document_get`. |
+| Turning bits into a picture | Width 9, height 2, bits `[0x80,0x80, 0x00,0x00]` | Dots (0,0) and (8,0) are black. All other dots are white. |
+| Preview | A receipt on History | A picture 288 pixels wide, and the receipt's words in the page, hidden from view. |

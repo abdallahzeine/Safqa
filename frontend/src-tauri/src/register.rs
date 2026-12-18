@@ -207,41 +207,53 @@ pub(crate) fn daily_backup_warning(store: &Store) -> Result<Option<RegisterBacku
     backup_warning(store, false)
 }
 
+const DAILY_COPY_RETRY_WAIT_MICROS: i64 = 10 * 60 * 1_000_000;
+
+fn daily_copy_waits(store: &Store, now: UtcMicros) -> bool {
+    store.daily_backup_failed_at.get().is_some_and(|failed_at| {
+        failed_at <= now && now.value() - failed_at.value() < DAILY_COPY_RETRY_WAIT_MICROS
+    })
+}
+
 fn backup_warning(store: &Store, after_close: bool) -> Result<Option<RegisterBackupWarning>> {
     let database = store.database.as_ref().ok_or_else(storage_error)?;
     let now = UtcMicros::now();
-    Ok(
-        match daily_backup::write_copy(
-            database,
-            &store.paths,
-            now,
-            if after_close {
-                CopyKind::ShiftClose
-            } else {
-                CopyKind::Daily
-            },
-            Pruning::Background(store.backup_events.as_ref()),
-        ) {
-            Err(error) => {
-                failure_log::record(
-                    &store.paths,
-                    now,
-                    "daily_backup_failed",
-                    error.code,
-                    error.message,
-                );
-                let warning = RegisterBackupWarning::Failed { code: error.code };
-                if !after_close {
-                    if let Some(events) = &store.backup_events {
-                        events(&warning);
-                    }
-                    return Err(error);
-                }
-                Some(warning)
-            }
-            Ok(_) => None,
+    if !after_close && daily_copy_waits(store, now) {
+        return Ok(None);
+    }
+    let copy = daily_backup::write_copy(
+        database,
+        &store.paths,
+        now,
+        if after_close {
+            CopyKind::ShiftClose
+        } else {
+            CopyKind::Daily
         },
-    )
+        Pruning::Background(store.backup_events.as_ref()),
+    );
+    let Err(error) = copy else {
+        if !after_close {
+            store.daily_backup_failed_at.set(None);
+        }
+        return Ok(None);
+    };
+    failure_log::record(
+        &store.paths,
+        now,
+        "daily_backup_failed",
+        error.code,
+        error.message,
+    );
+    let warning = RegisterBackupWarning::Failed { code: error.code };
+    if after_close {
+        return Ok(Some(warning));
+    }
+    store.daily_backup_failed_at.set(Some(now));
+    if let Some(events) = &store.backup_events {
+        events(&warning);
+    }
+    Ok(None)
 }
 
 fn check_open(

@@ -35,7 +35,7 @@ fn backup_failure() -> Value {
 }
 
 #[test]
-fn a_cashier_sale_is_refused_without_a_verified_local_copy_and_the_log_survives_restart() {
+fn a_cashier_sale_is_saved_when_the_local_copy_fails_and_the_log_survives_restart() {
     let mut shop = Shop::new();
     let tea = shop.product("Tea", &[("Standard", "2.35")])[0];
     shop.add_cashier("sara");
@@ -51,8 +51,9 @@ fn a_cashier_sale_is_refused_without_a_verified_local_copy_and_the_log_survives_
         None,
     );
     sale["cash_received"] = json!("10.00");
-    assert_eq!(shop.call("sale_create", sale), Err("invalid_backup".into()));
-    assert_eq!(shop.rows("sales_list", json!({})).unwrap(), json!([]));
+    shop.call("sale_create", sale).expect("the sale is saved");
+    let sales = shop.rows("sales_list", json!({})).unwrap();
+    assert_eq!(sales.as_array().unwrap().len(), 1);
     let expected = json!([backup_failure()]);
     assert_eq!(list(&mut shop, json!({})), expected);
 
@@ -118,7 +119,7 @@ fn crossing_a_thousand_lines_retains_the_newest_five_hundred_in_order() {
         "cash",
         None,
     );
-    assert_eq!(shop.call("sale_create", sale), Err("invalid_backup".into()));
+    shop.call("sale_create", sale).expect("the sale is saved");
 
     let expected: Vec<_> = std::iter::once(backup_failure())
         .chain((502..=1000).rev().map(entry))
@@ -155,7 +156,7 @@ fn missing_log_is_empty_and_malformed_lines_are_skipped() {
 }
 
 #[test]
-fn an_unwritable_logs_directory_preserves_the_primary_backup_error() {
+fn an_unwritable_logs_directory_does_not_stop_a_sale_when_the_daily_copy_fails() {
     let mut shop = Shop::new();
     let tea = shop.product("Tea", &[("Standard", "2.35")])[0];
     shop.freeze_clock(NOW);
@@ -169,8 +170,9 @@ fn an_unwritable_logs_directory_preserves_the_primary_backup_error() {
         "cash",
         None,
     );
-    assert_eq!(shop.call("sale_create", sale), Err("invalid_backup".into()));
-    assert_eq!(shop.rows("sales_list", json!({})).unwrap(), json!([]));
+    shop.call("sale_create", sale).expect("the sale is saved");
+    let sales = shop.rows("sales_list", json!({})).unwrap();
+    assert_eq!(sales.as_array().unwrap().len(), 1);
     assert_eq!(fs::read(&shop.paths.logs).unwrap(), b"not a directory");
 }
 

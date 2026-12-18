@@ -24,7 +24,7 @@ use safqa::{
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use tempfile::TempDir;
 use uuid::Uuid;
 
@@ -116,6 +116,7 @@ pub struct Shop {
     printer: Arc<FakePrinter>,
     // What the window would be told about the daily backup after the last command.
     backup_warning: Option<Value>,
+    backup_events: Arc<Mutex<Vec<Value>>>,
     froze_clock: bool,
     // The code `setup_create` showed for this shop, when the helper set it up.
     recovery_code: Option<String>,
@@ -135,8 +136,10 @@ impl Shop {
         let dir = tempfile::tempdir().expect("temp folder");
         let paths = Paths::app_local(dir.path().to_path_buf());
         let printer = Arc::new(FakePrinter::new());
+        let backup_events = Arc::new(Mutex::new(Vec::new()));
         let mut store = Store::startup(paths.clone());
         store.printer = printer.clone();
+        listen_for_backup_events(&mut store, &backup_events);
         Shop {
             store: Some(store),
             paths,
@@ -144,6 +147,7 @@ impl Shop {
             session_id: None,
             printer,
             backup_warning: None,
+            backup_events,
             froze_clock: false,
             recovery_code: None,
         }
@@ -175,6 +179,16 @@ impl Shop {
     /// (`safqa:daily-backup-warning`); `None` when there was none.
     pub fn backup_warning(&self) -> Option<&Value> {
         self.backup_warning.as_ref()
+    }
+
+    pub fn backup_failures(&self) -> Vec<Value> {
+        self.backup_events
+            .lock()
+            .expect("backup events")
+            .iter()
+            .filter(|event| event.get("code").is_some())
+            .cloned()
+            .collect()
     }
 
     /// The printer this shop prints to: it remembers every image it got.
@@ -218,6 +232,7 @@ impl Shop {
         assert!(self.store.is_none(), "the shop is already running");
         let mut store = Store::startup(self.paths.clone());
         store.printer = self.printer.clone();
+        listen_for_backup_events(&mut store, &self.backup_events);
         self.store = Some(store);
     }
 
@@ -628,6 +643,16 @@ impl Shop {
             .as_mut()
             .expect("the shop is stopped; call start() first")
     }
+}
+
+fn listen_for_backup_events(store: &mut Store, events: &Arc<Mutex<Vec<Value>>>) {
+    let events = Arc::clone(events);
+    store.backup_events = Some(Arc::new(move |warning| {
+        events
+            .lock()
+            .expect("backup events")
+            .push(serde_json::to_value(warning).expect("warning is JSON"));
+    }));
 }
 
 /// The JSON that `sale_create` takes. `lines` are (size ID, quantity, expected price).

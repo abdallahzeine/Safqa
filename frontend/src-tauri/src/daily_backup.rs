@@ -1,7 +1,6 @@
 //! Daily and shift-close backup copies. Callers hold the `Store` lock and run
 //! this outside any write transaction (`Store::before_write` or
 //! `register::daily_backup_warning` before the write's `Immediate` transaction).
-//! A failed daily copy blocks the write; a failed shift-close copy returns a warning.
 
 #[cfg(windows)]
 use crate::{
@@ -264,15 +263,13 @@ pub(crate) fn prune(
             Err(_) => warnings.unverifiable += 1,
         }
     }
-    verified.sort_by(|a, b| {
-        b.1.created_at
-            .cmp(&a.1.created_at)
-            .then_with(|| b.0.cmp(&a.0))
-    });
-    // Keep the newest 14 AND the marker if a backwards clock put it earlier.
-    // An unverifiable marker is already protected by the inspection refusal.
-    for (index, (name, file)) in verified.into_iter().enumerate() {
-        if index < 14 || name == marker_name {
+    let copies: Vec<(String, UtcMicros)> = verified
+        .iter()
+        .map(|(name, file)| (name.clone(), file.created_at))
+        .collect();
+    let kept = keep(&copies, Some(marker_name));
+    for (name, file) in verified {
+        if kept.contains(name.as_str()) {
             continue;
         }
         if file.remove().is_err() {
@@ -283,7 +280,37 @@ pub(crate) fn prune(
 }
 
 #[cfg(windows)]
-pub(crate) type BackupEvents =
+fn keep<'a>(
+    copies: &'a [(String, UtcMicros)],
+    marker: Option<&'a str>,
+) -> std::collections::HashSet<&'a str> {
+    use chrono::Datelike;
+    let mut newest: Vec<&(String, UtcMicros)> = copies.iter().collect();
+    newest.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.0.cmp(&a.0)));
+    let mut kept: std::collections::HashSet<&str> = newest
+        .iter()
+        .take(14)
+        .map(|copy| copy.0.as_str())
+        .chain(marker)
+        .collect();
+    let mut days = std::collections::HashSet::new();
+    let mut months = std::collections::HashSet::new();
+    for (name, at) in newest {
+        let Ok(time) = at.datetime() else {
+            continue;
+        };
+        if days.len() < 30 && days.insert(time.date_naive()) {
+            kept.insert(name);
+        }
+        if months.len() < 12 && months.insert((time.year(), time.month())) {
+            kept.insert(name);
+        }
+    }
+    kept
+}
+
+#[cfg(windows)]
+pub type BackupEvents =
     std::sync::Arc<dyn Fn(&crate::register::RegisterBackupWarning) + Send + Sync>;
 
 #[cfg(windows)]
@@ -452,5 +479,113 @@ fn enqueue_pruning(
             scan_failed: true,
             ..Default::default()
         });
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use chrono::NaiveDate;
+
+    fn date(text: &str) -> NaiveDate {
+        NaiveDate::parse_from_str(text, "%Y-%m-%d").expect("test date")
+    }
+
+    fn times(from: &str, to: &str, hours: &[&str]) -> Vec<String> {
+        let to = date(to);
+        date(from)
+            .iter_days()
+            .take_while(|day| *day <= to)
+            .flat_map(|day| {
+                hours
+                    .iter()
+                    .map(move |hour| format!("{day}T{hour}:00:00.000000Z"))
+            })
+            .collect()
+    }
+
+    fn kept(times: &[String], marker: Option<&str>) -> Vec<String> {
+        let copies: Vec<(String, UtcMicros)> = times
+            .iter()
+            .map(|time| {
+                (
+                    format!("copy-{time}"),
+                    UtcMicros::parse(time).expect("test time"),
+                )
+            })
+            .collect();
+        let marker = marker.map(|time| format!("copy-{time}"));
+        let mut kept: Vec<String> = keep(&copies, marker.as_deref())
+            .into_iter()
+            .map(|name| name.trim_start_matches("copy-").to_owned())
+            .collect();
+        kept.sort();
+        kept
+    }
+
+    fn sorted(mut times: Vec<String>) -> Vec<String> {
+        times.sort();
+        times
+    }
+
+    #[test]
+    fn a_year_of_daily_copies_keeps_thirty_days_and_one_copy_for_each_other_month() {
+        let all = times("2026-01-01", "2026-12-31", &["08"]);
+        assert_eq!(all.len(), 365);
+
+        let mut expected = times("2026-12-02", "2026-12-31", &["08"]);
+        expected.extend(
+            [
+                "01-31", "02-28", "03-31", "04-30", "05-31", "06-30", "07-31", "08-31", "09-30",
+                "10-31", "11-30",
+            ]
+            .map(|day| format!("2026-{day}T08:00:00.000000Z")),
+        );
+
+        let kept = kept(&all, Some("2026-12-31T08:00:00.000000Z"));
+        assert_eq!(kept.len(), 41);
+        assert_eq!(kept, sorted(expected));
+    }
+
+    #[test]
+    fn two_copies_a_day_keep_both_of_the_newest_fourteen_and_the_last_of_each_older_day() {
+        let all = times("2026-12-01", "2026-12-20", &["08", "20"]);
+        assert_eq!(all.len(), 40);
+
+        let mut expected = times("2026-12-14", "2026-12-20", &["08", "20"]);
+        expected.extend(times("2026-12-01", "2026-12-13", &["20"]));
+
+        let kept = kept(&all, Some("2026-12-20T20:00:00.000000Z"));
+        assert_eq!(kept.len(), 27);
+        assert_eq!(kept, sorted(expected));
+    }
+
+    #[test]
+    fn one_copy_on_the_fifteenth_of_each_month_keeps_all_twenty() {
+        let all: Vec<String> = (5..=12)
+            .map(|month| format!("2025-{month:02}-15T08:00:00.000000Z"))
+            .chain((1..=12).map(|month| format!("2026-{month:02}-15T08:00:00.000000Z")))
+            .collect();
+        assert_eq!(all.len(), 20);
+
+        assert_eq!(kept(&all, None), sorted(all));
+    }
+
+    #[test]
+    fn a_copy_the_clock_set_back_to_stays_because_it_is_the_recorded_one() {
+        let all = times("2026-11-01", "2026-12-10", &["08"]);
+        assert_eq!(all.len(), 40);
+
+        let mut expected = times("2026-11-11", "2026-12-10", &["08"]);
+        expected.push("2026-11-01T08:00:00.000000Z".into());
+
+        let kept = kept(&all, Some("2026-11-01T08:00:00.000000Z"));
+        assert_eq!(kept.len(), 31);
+        assert_eq!(kept, sorted(expected));
+    }
+
+    #[test]
+    fn no_copies_keep_nothing() {
+        assert_eq!(kept(&[], None), Vec::<String>::new());
     }
 }

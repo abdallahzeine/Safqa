@@ -501,18 +501,34 @@ fn a_damaged_database_comes_back_exactly_from_the_automatic_daily_copy() {
 }
 
 #[test]
-fn after_fifteen_days_fourteen_copies_remain_and_the_oldest_of_them_restores() {
+fn after_thirty_two_days_both_folders_hold_the_same_thirty_copies_and_the_oldest_restores() {
     let mut shop = Shop::new();
     shop.freeze_clock("2026-11-01T08:00:00.000000Z");
     let external = tempfile::tempdir().unwrap();
     shop.select_second_backup_folder(external.path()).unwrap();
     let tea = shop.product("Tea", &[("Standard", "100.00")])[0];
-    let morning = |day: u32| format!("2026-11-{day:02}T08:00:00.000000Z");
-    for day in 1..=15 {
+    let first_day = chrono::NaiveDate::from_ymd_opt(2026, 11, 1).unwrap();
+    let morning = |day: u64| {
+        format!(
+            "{}T08:00:00.000000Z",
+            first_day + chrono::Days::new(day - 1)
+        )
+    };
+    for day in 1..=32 {
         shop.freeze_clock(&morning(day));
         shop.sell(&[(tea, 1, "100.00")], "100.00", "card", None);
         assert_eq!(shop.backup_warning(), None, "day {day}");
     }
+
+    let epoch = daily_folder(&shop);
+    wait_for(|| entry_names(&epoch).len() == 30);
+    let secondary = external.path().join("Safqa-backups").join(
+        epoch
+            .strip_prefix(shop.paths.backups.join("daily"))
+            .unwrap(),
+    );
+    let expected = entry_names(&epoch);
+    wait_for(|| secondary.is_dir() && entry_names(&secondary) == expected);
 
     shop.restart();
     shop.login(OWNER, OWNER_PASSWORD);
@@ -523,27 +539,210 @@ fn after_fifteen_days_fourteen_copies_remain_and_the_oldest_of_them_restores() {
         .iter()
         .map(|copy| copy["created_at"].as_str().unwrap())
         .collect();
-    assert_eq!(dates, (2..=15).rev().map(morning).collect::<Vec<_>>());
-    let epoch = daily_folder(&shop);
-    wait_for(|| fs::read_dir(&epoch).unwrap().count() == 14);
-    // docs/level-understanding.md — "Back up the shop data": both folders keep the most recent 14 copies.
-    let secondary = external
-        .path()
-        .join("Safqa-backups")
-        .join(epoch.strip_prefix(shop.paths.backups.join("daily")).unwrap());
-    // Fourteen files in the second folder is also true on day 14, before day 15 is copied, so wait
-    // until its names are exactly the main folder's.
-    let expected = entry_names(&epoch);
-    wait_for(|| secondary.is_dir() && entry_names(&secondary) == expected);
+    assert_eq!(dates, (3..=32).rev().map(morning).collect::<Vec<_>>());
 
-    let candidate = restore_daily_copy(&mut shop, &copies[13]);
-    assert_eq!(candidate["backup_created_at"], morning(2));
-    assert_eq!(candidate["counts"]["sales"], 1);
+    let candidate = restore_daily_copy(&mut shop, &copies[29]);
+    assert_eq!(candidate["backup_created_at"], morning(3));
+    assert_eq!(candidate["counts"]["sales"], 2);
     let history = shop.rows("sales_list", json!({})).unwrap();
-    assert_eq!(history.as_array().unwrap().len(), 1);
-    assert_eq!(history[0]["order_number"], 1);
-    assert_eq!(history[0]["total"], "100.00");
-    assert_eq!(history[0]["occurred_at"], morning(1));
+    let mut sold: Vec<&str> = history
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|sale| sale["occurred_at"].as_str().unwrap())
+        .collect();
+    sold.sort();
+    assert_eq!(sold, [morning(1), morning(2)]);
+}
+
+fn break_daily_folder(shop: &Shop) {
+    let daily = shop.paths.backups.join("daily");
+    wait_for(|| {
+        !daily.is_dir() || fs::rename(&daily, shop.paths.backups.join("daily-moved")).is_ok()
+    });
+    fs::write(&daily, b"not a folder").unwrap();
+}
+
+fn repair_daily_folder(shop: &Shop) {
+    fs::remove_file(shop.paths.backups.join("daily")).unwrap();
+}
+
+fn daily_failures_logged(shop: &mut Shop) -> usize {
+    shop.call("failure_log_list", json!({}))
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|entry| entry["kind"] == "daily_backup_failed")
+        .count()
+}
+
+fn failed() -> Value {
+    json!({"code": "invalid_backup"})
+}
+
+fn shop_whose_daily_folder_breaks_on_the_second_day() -> (Shop, i64) {
+    let mut shop = Shop::new();
+    shop.freeze_clock("2026-12-01T06:00:00.000000Z");
+    let tea = shop.product("Tea", &[("Cup", "1.50")])[0];
+    shop.freeze_clock("2026-12-02T06:00:00.000000Z");
+    break_daily_folder(&shop);
+    (shop, tea)
+}
+
+fn sell_by_card(shop: &mut Shop, tea: i64) {
+    shop.sell(&[(tea, 1, "1.50")], "1.50", "card", None);
+}
+
+#[test]
+fn a_sale_is_saved_when_the_daily_copy_fails_and_the_window_is_told_once() {
+    let (mut shop, tea) = shop_whose_daily_folder_breaks_on_the_second_day();
+
+    let sale = shop.sell(&[(tea, 1, "1.50")], "1.50", "card", None);
+
+    assert_eq!(shop.backup_warning(), None);
+    assert_eq!(sale["sale"]["order_number"], 1);
+    assert_eq!(sales_count(&mut shop), 1);
+    assert_eq!(shop.backup_failures(), [failed()]);
+    assert_eq!(daily_failures_logged(&mut shop), 1);
+}
+
+#[test]
+fn five_minutes_after_a_failed_copy_a_sale_is_saved_without_a_second_message() {
+    let (mut shop, tea) = shop_whose_daily_folder_breaks_on_the_second_day();
+    sell_by_card(&mut shop, tea);
+
+    shop.freeze_clock("2026-12-02T06:05:00.000000Z");
+    sell_by_card(&mut shop, tea);
+
+    assert_eq!(sales_count(&mut shop), 2);
+    assert_eq!(shop.backup_failures(), [failed()]);
+    assert_eq!(daily_failures_logged(&mut shop), 1);
+}
+
+#[test]
+fn eleven_minutes_after_a_failed_copy_and_still_broken_the_copy_is_tried_and_told_again() {
+    let (mut shop, tea) = shop_whose_daily_folder_breaks_on_the_second_day();
+    sell_by_card(&mut shop, tea);
+    shop.freeze_clock("2026-12-02T06:05:00.000000Z");
+    sell_by_card(&mut shop, tea);
+
+    shop.freeze_clock("2026-12-02T06:11:00.000000Z");
+    sell_by_card(&mut shop, tea);
+
+    assert_eq!(sales_count(&mut shop), 3);
+    assert_eq!(shop.backup_failures(), [failed(), failed()]);
+    assert_eq!(daily_failures_logged(&mut shop), 2);
+}
+
+#[test]
+fn eleven_minutes_after_a_failed_copy_and_fixed_the_copy_is_made_once_for_the_day() {
+    let (mut shop, tea) = shop_whose_daily_folder_breaks_on_the_second_day();
+    sell_by_card(&mut shop, tea);
+    repair_daily_folder(&shop);
+
+    shop.freeze_clock("2026-12-02T06:11:00.000000Z");
+    sell_by_card(&mut shop, tea);
+
+    assert_eq!(sales_count(&mut shop), 2);
+    assert_eq!(shop.backup_failures(), [failed()]);
+    assert_eq!(daily_failures_logged(&mut shop), 1);
+    assert_eq!(copy_count(&mut shop), 1);
+
+    shop.freeze_clock("2026-12-02T15:00:00.000000Z");
+    sell_by_card(&mut shop, tea);
+    assert_eq!(copy_count(&mut shop), 1);
+    assert_eq!(shop.backup_failures(), [failed()]);
+}
+
+#[test]
+fn closing_the_drawer_works_when_the_daily_copy_fails_and_the_copy_after_the_close_warns_too() {
+    let mut shop = Shop::new();
+    shop.freeze_clock("2026-12-01T06:00:00.000000Z");
+    shop.product("Tea", &[("Cup", "1.50")]);
+    let drawer = shop.open_drawer("10.00");
+    shop.freeze_clock("2026-12-02T06:00:00.000000Z");
+    break_daily_folder(&shop);
+
+    shop.call(
+        "register_close",
+        json!({"id": drawer, "counted_total": "10.00"}),
+    )
+    .expect("the drawer closes");
+
+    assert_eq!(shop.backup_warning(), Some(&failed()));
+    let drawers = shop.call("register_sessions", json!({})).unwrap();
+    assert_eq!(drawers[0]["status"], "closed");
+    assert_eq!(shop.backup_failures(), [failed()]);
+    assert_eq!(daily_failures_logged(&mut shop), 2);
+}
+
+#[test]
+fn the_wait_after_a_failed_copy_does_not_stop_the_copy_after_a_drawer_close() {
+    let mut shop = Shop::new();
+    shop.freeze_clock("2026-12-01T06:00:00.000000Z");
+    let tea = shop.product("Tea", &[("Cup", "1.50")])[0];
+    let drawer = shop.open_drawer("10.00");
+    shop.freeze_clock("2026-12-02T06:00:00.000000Z");
+    break_daily_folder(&shop);
+    sell_by_card(&mut shop, tea);
+    assert_eq!(shop.backup_failures(), [failed()]);
+
+    shop.freeze_clock("2026-12-02T06:02:00.000000Z");
+    repair_daily_folder(&shop);
+    shop.call(
+        "register_close",
+        json!({"id": drawer, "counted_total": "10.00"}),
+    )
+    .expect("the drawer closes");
+
+    assert_eq!(shop.backup_warning(), None);
+    assert_eq!(shop.backup_failures(), [failed()]);
+    assert_eq!(copy_count(&mut shop), 1);
+}
+
+#[test]
+fn saving_settings_works_when_the_daily_copy_fails() {
+    let (mut shop, _tea) = shop_whose_daily_folder_breaks_on_the_second_day();
+
+    shop.call("settings_save", json!({"values": {"language": "en"}}))
+        .expect("settings are saved");
+
+    let settings = shop.call("settings_get", json!({})).unwrap();
+    assert_eq!(setting_value(&settings, "language").as_deref(), Some("en"));
+    assert_eq!(shop.backup_failures(), [failed()]);
+}
+
+#[test]
+fn changing_a_password_works_when_the_daily_copy_fails_and_the_new_password_signs_in() {
+    let (mut shop, _tea) = shop_whose_daily_folder_breaks_on_the_second_day();
+
+    let changed = shop
+        .call(
+            "auth_change_password",
+            json!({"current": OWNER_PASSWORD, "new_password": "password3"}),
+        )
+        .expect("the password is changed");
+
+    shop.set_session(Some(changed["session_id"].as_str().unwrap().to_owned()));
+    shop.login(OWNER, "password3");
+    assert_eq!(shop.backup_failures(), [failed()]);
+}
+
+#[test]
+fn after_a_restart_the_first_change_tries_the_copy_again_even_within_ten_minutes() {
+    let (mut shop, tea) = shop_whose_daily_folder_breaks_on_the_second_day();
+    sell_by_card(&mut shop, tea);
+    assert_eq!(daily_failures_logged(&mut shop), 1);
+
+    shop.restart();
+    shop.login(OWNER, OWNER_PASSWORD);
+    shop.freeze_clock("2026-12-02T06:03:00.000000Z");
+    sell_by_card(&mut shop, tea);
+
+    assert_eq!(sales_count(&mut shop), 2);
+    assert_eq!(shop.backup_failures(), [failed(), failed()]);
+    assert_eq!(daily_failures_logged(&mut shop), 2);
 }
 
 #[test]
