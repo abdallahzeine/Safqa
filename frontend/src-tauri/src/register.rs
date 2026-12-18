@@ -774,7 +774,12 @@ fn compose_receipt(
         "Opened by:",
         session.opened_by_username.as_deref().unwrap_or(&opener),
     );
-    receipt_row(&mut text, "Closed by:", &actor(session.closed_by));
+    let closer = actor(session.closed_by);
+    receipt_row(
+        &mut text,
+        "Closed by:",
+        session.closed_by_username.as_deref().unwrap_or(&closer),
+    );
     receipt_row(&mut text, "Closed:", closed.as_deref().unwrap_or("-"));
     text.push_str(&subsection);
 
@@ -1100,4 +1105,75 @@ fn movement_totals(transaction: &Transaction<'_>, id: Id) -> Result<MovementTota
 
 fn storage_error() -> ApiError {
     ApiError::new("storage_error", "Storage is unavailable.")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_session(closed_by: Option<Id>, closed_by_username: Option<&str>) -> RegisterSession {
+        let at = UtcMicros::parse("2026-06-15T09:00:00.000000Z").unwrap();
+        RegisterSession {
+            id: Id::new(1).unwrap(),
+            status: RegisterStatus::Closed,
+            opened_at: at,
+            closed_at: Some(at),
+            opening_float: Money::ZERO,
+            closing_count: Some(Money::ZERO),
+            expected_total: Some("0.00".into()),
+            difference: Some("0.00".into()),
+            opened_by: Some(Id::new(1).unwrap()),
+            opened_by_username: Some("owner".into()),
+            closed_by,
+            closed_by_username: closed_by_username.map(str::to_owned),
+            opening_difference: None,
+            opening_note: String::new(),
+            closing_note: String::new(),
+        }
+    }
+
+    fn row_value(text: &str, label: &str) -> String {
+        text.lines()
+            .find_map(|line| line.strip_prefix(label))
+            .unwrap_or_else(|| panic!("missing {label} in:\n{text}"))
+            .trim()
+            .to_owned()
+    }
+
+    #[test]
+    fn compose_receipt_prints_closer_username_then_id_then_dash() {
+        let totals = MovementTotals::default();
+        let headers = ["Test", "", ""];
+        let zone = chrono_tz::Asia::Damascus;
+
+        let named = compose_receipt(
+            &sample_session(Some(Id::new(7).unwrap()), Some("sara")),
+            &totals,
+            Some("0.00"),
+            headers,
+            zone,
+        )
+        .unwrap();
+        assert_eq!(row_value(&named, "Closed by:"), "sara");
+
+        let by_id = compose_receipt(
+            &sample_session(Some(Id::new(7).unwrap()), None),
+            &totals,
+            Some("0.00"),
+            headers,
+            zone,
+        )
+        .unwrap();
+        assert_eq!(row_value(&by_id, "Closed by:"), "7");
+
+        let missing = compose_receipt(
+            &sample_session(None, None),
+            &totals,
+            Some("0.00"),
+            headers,
+            zone,
+        )
+        .unwrap();
+        assert_eq!(row_value(&missing, "Closed by:"), "-");
+    }
 }

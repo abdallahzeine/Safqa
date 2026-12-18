@@ -246,23 +246,14 @@ fn collect(
         return Err(storage_error());
     }
     if let Some(sale) = &collection.sale {
-        let status = if sale.remaining == Money::ZERO {
-            "paid"
-        } else {
-            "partial"
-        };
         if transaction.execute(
-            "UPDATE sales SET amount_paid_cents=?1, remaining_cents=?2, status=?3 WHERE id=?4",
-            params![
-                sale.paid.cents(),
-                sale.remaining.cents(),
-                status,
-                sale.id.value()
-            ],
+            "UPDATE sales SET amount_paid_cents=?1, remaining_cents=?2 WHERE id=?3",
+            params![sale.paid.cents(), sale.remaining.cents(), sale.id.value()],
         )? != 1
         {
             return Err(storage_error());
         }
+        crate::sales::refresh_sale_status(transaction, sale.id)?;
         if transaction.execute(
             "INSERT INTO sale_payments(sale_id, amount_cents, method, occurred_at, recorded_by, debt_payment_id)
              VALUES(?1, ?2, ?3, ?4, ?5, ?6)",

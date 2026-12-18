@@ -1307,4 +1307,44 @@ fn the_plain_text_drawer_receipt_uses_shop_time_and_shows_the_opening_difference
     };
     assert_eq!(value_of("Opening difference:"), "-2.00", "{text}");
     assert_eq!(value_of("Opened by:"), OWNER, "{text}");
+    assert_eq!(value_of("Closed by:"), OWNER, "{text}");
+}
+
+#[test]
+fn the_plain_text_drawer_receipt_prints_the_closers_username_and_dash_when_open() {
+    let mut shop = Shop::new();
+    shop.call("settings_save", json!({"values": {"language": "en"}}))
+        .expect("en");
+    shop.add_cashier("sara");
+
+    let s1 = shop.open_drawer("30.00");
+    shop.login("sara", "password2");
+    shop.call("register_close", json!({"id": s1, "counted_total": "30.00"}))
+        .expect("sara closes drawer");
+
+    let closed_text = shop
+        .call("register_receipt", json!({"id": s1}))
+        .expect("register_receipt")["receipt"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let value_of = |text: &str, label: &str| {
+        text.lines()
+            .find_map(|line| line.strip_prefix(label))
+            .unwrap_or_else(|| panic!("register_receipt has no {label} line:\n{text}"))
+            .trim()
+            .to_owned()
+    };
+    assert_eq!(value_of(&closed_text, "Opened by:"), OWNER, "{closed_text}");
+    assert_eq!(value_of(&closed_text, "Closed by:"), "sara", "{closed_text}");
+
+    let s2 = shop.open_drawer("30.00");
+    let open_text = shop
+        .call("register_receipt", json!({"id": s2}))
+        .expect("register_receipt")["receipt"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(value_of(&open_text, "Opened by:"), "sara", "{open_text}");
+    assert_eq!(value_of(&open_text, "Closed by:"), "-", "{open_text}");
 }

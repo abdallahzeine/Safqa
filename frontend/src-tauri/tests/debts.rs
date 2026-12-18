@@ -1995,3 +1995,227 @@ fn the_customer_list_balances_match_each_customers_own_balance_for_every_kind_of
     let wanted: Vec<&Value> = rows.iter().filter(|row| row["name"] == "Ali").collect();
     assert_eq!(found.as_array().unwrap().iter().collect::<Vec<_>>(), wanted);
 }
+
+#[test]
+fn reversing_an_unattached_imported_cash_payment_needs_no_drawer_and_adds_no_movement() {
+    let mut shop = Shop::new();
+    shop.freeze_clock("2026-06-15T10:00:00.000000Z");
+
+    let debt_a = shop.debt("Fadi", "20.00")["debt"]["id"].as_i64().unwrap();
+    let debt_b = shop.debt("Rami", "20.00")["debt"]["id"].as_i64().unwrap();
+
+    // Insert two imported-style cash payments (NULL client_reference, no register_movements row).
+    shop.stop();
+    let connection = Connection::open(&shop.paths.database).expect("open db");
+    let (imp_a, imp_b): (i64, i64) = {
+        let now_us: i64 = 1_781_517_600_000_000;
+        let p1: i64 = connection
+            .query_row(
+                "INSERT INTO debt_payments(debt_id, amount_cents, method, occurred_at, recorded_by, client_reference)
+                 VALUES(?1, 800, 'cash', ?2, 1, NULL) RETURNING id",
+                params![debt_a, now_us],
+                |row| row.get(0),
+            )
+            .expect("insert imported payment a");
+        connection
+            .execute(
+                "UPDATE debts SET remaining_balance_cents = 1200 WHERE id = ?1",
+                [debt_a],
+            )
+            .expect("update debt a");
+        let p2: i64 = connection
+            .query_row(
+                "INSERT INTO debt_payments(debt_id, amount_cents, method, occurred_at, recorded_by, client_reference)
+                 VALUES(?1, 500, 'cash', ?2, 1, NULL) RETURNING id",
+                params![debt_b, now_us],
+                |row| row.get(0),
+            )
+            .expect("insert imported payment b");
+        connection
+            .execute(
+                "UPDATE debts SET remaining_balance_cents = 1500 WHERE id = ?1",
+                [debt_b],
+            )
+            .expect("update debt b");
+        (p1, p2)
+    };
+    connection.close().expect("close db");
+
+    shop.start();
+    shop.login(OWNER, OWNER_PASSWORD);
+
+    let before = shop.call("debt_get", json!({"id": debt_a})).expect("debt_get");
+    assert_eq!(before["payments"][0]["method"], "cash");
+    assert_eq!(before["payments"][0]["cash_attached"], Value::Null);
+
+    // 1. No drawer open: unattached imported cash payment reverses and adds no register movement.
+    let rev_a = shop
+        .call(
+            "debt_payment_reverse",
+            json!({
+                "id": imp_a,
+                "reason": "Imported mistake",
+                "client_reference": Uuid::new_v4().to_string(),
+            }),
+        )
+        .expect("reverse unattached imported cash with closed drawer");
+    assert_eq!(rev_a["id"], imp_a);
+    let after_a = shop.call("debt_get", json!({"id": debt_a})).expect("debt_get a");
+    assert_eq!(after_a["remaining_balance"], "20.00");
+    assert!(after_a["payments"][0]["reversed_at"].is_string());
+    assert!(
+        shop.call("register_movements", json!({}))
+            .expect("movements")
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+
+    // 2. With an open drawer, reversing an unattached imported cash payment still adds no movement.
+    let drawer = shop.open_drawer("50.00");
+    shop.call(
+        "debt_payment_reverse",
+        json!({
+            "id": imp_b,
+            "reason": "Imported mistake 2",
+            "client_reference": Uuid::new_v4().to_string(),
+        }),
+    )
+    .expect("reverse unattached imported cash with open drawer");
+    assert_eq!(
+        shop.call("debt_get", json!({"id": debt_b})).unwrap()["remaining_balance"],
+        "20.00"
+    );
+    assert!(
+        shop.call("register_movements", json!({"session": drawer}))
+            .expect("drawer movements")
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+
+    // 3. Attached cash payment still needs an open drawer and adds a cash_out movement.
+    let attached = shop.receive(debt_a, "10.00", "cash")["payment"]["id"]
+        .as_i64()
+        .unwrap();
+    shop.call(
+        "register_close",
+        json!({"id": drawer, "counted_total": "60.00"}),
+    )
+    .expect("close drawer");
+    assert_eq!(
+        shop.call_err(
+            "debt_payment_reverse",
+            json!({
+                "id": attached,
+                "reason": "No drawer",
+                "client_reference": Uuid::new_v4().to_string(),
+            }),
+        )
+        .0,
+        "register_required"
+    );
+    let drawer2 = shop.open_drawer("20.00");
+    shop.call(
+        "debt_payment_reverse",
+        json!({
+            "id": attached,
+            "reason": "Wrong entry",
+            "client_reference": Uuid::new_v4().to_string(),
+        }),
+    )
+    .expect("reverse attached cash with open drawer");
+    let movements = shop
+        .call("register_movements", json!({"session": drawer2}))
+        .expect("drawer2 movements");
+    let rows = movements.as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0]["kind"], "cash_out");
+    assert_eq!(rows[0]["amount"], "10.00");
+}
+
+#[test]
+fn customer_update_refuses_missing_credit_limit_and_keeps_the_customer_unchanged() {
+    let mut shop = Shop::new();
+    let created = shop
+        .call(
+            "customer_create",
+            json!({"name": "Nadia", "phone": "079111222", "note": "Regular"}),
+        )
+        .expect("customer_create");
+    let id = created["id"].as_i64().unwrap();
+
+    let set = shop
+        .call(
+            "customer_update",
+            json!({
+                "id": id,
+                "name": "Nadia",
+                "phone": "079111222",
+                "note": "Regular",
+                "credit_limit": "50.00",
+            }),
+        )
+        .expect("set credit limit");
+    assert_eq!(set["credit_limit"], "50.00");
+
+    let err = shop
+        .run(
+            "customer_update",
+            json!({
+                "id": id,
+                "name": "Nadia Changed",
+                "phone": "079999999",
+                "note": "Changed",
+            }),
+        )
+        .expect_err("missing credit_limit must be refused");
+    assert_eq!(err.code, "validation");
+    assert_eq!(
+        err.fields
+            .as_ref()
+            .and_then(|fields| fields.get("input"))
+            .map(Vec::as_slice),
+        Some(&["Invalid command input.".to_string()][..])
+    );
+
+    let list = shop.call("customers_list", json!({})).expect("customers_list");
+    let nadia = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == id)
+        .expect("nadia still exists");
+    assert_eq!(nadia["name"], "Nadia");
+    assert_eq!(nadia["phone"], "079111222");
+    assert_eq!(nadia["note"], "Regular");
+    assert_eq!(nadia["credit_limit"], "50.00");
+
+    let cleared = shop
+        .call(
+            "customer_update",
+            json!({
+                "id": id,
+                "name": "Nadia",
+                "phone": "079111222",
+                "note": "Regular",
+                "credit_limit": Value::Null,
+            }),
+        )
+        .expect("clear credit limit");
+    assert_eq!(cleared["credit_limit"], Value::Null);
+
+    let set_again = shop
+        .call(
+            "customer_update",
+            json!({
+                "id": id,
+                "name": "Nadia",
+                "phone": "079111222",
+                "note": "Regular",
+                "credit_limit": "50.00",
+            }),
+        )
+        .expect("set credit limit again");
+    assert_eq!(set_again["credit_limit"], "50.00");
+}

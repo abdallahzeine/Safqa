@@ -938,3 +938,219 @@ fn return_reason_is_trimmed_capped_at_120_chars_and_written_to_audit_log() {
     let details: Value = serde_json::from_str(rows[0]["details"].as_str().unwrap()).unwrap();
     assert_eq!(details["reason"], max_reason);
 }
+
+#[test]
+fn sale_status_follows_what_is_owed_after_returns_and_debt_collections() {
+    let mut shop = Shop::new();
+    let item = shop.product("Jacket", &[("One", "20.00")])[0];
+
+    // 1. Debt sale 100.00 (0 paid), return 40.00 off debt, collect 20.00 (partial), then 40.00 (paid).
+    let debt_sale = shop.sell(&[(item, 5, "20.00")], "0.00", "card", Some("Ali"));
+    let s1 = sale_id(&debt_sale);
+    let s1_item = debt_sale["sale"]["items"][0]["id"].as_i64().unwrap();
+    assert_eq!(debt_sale["sale"]["status"], "debt");
+
+    let ret1 = shop
+        .call(
+            "sale_return",
+            json!({
+                "id": s1,
+                "lines": [{"item_id": s1_item, "quantity": 2}],
+                "reason": "Too big",
+                "client_reference": Uuid::new_v4().to_string(),
+            }),
+        )
+        .expect("return 40.00");
+    assert_eq!(ret1["return_entry"]["debt_reduced"], "40.00");
+    assert_eq!(ret1["sale"]["status"], "debt");
+    assert_eq!(ret1["sale"]["remaining"], "60.00");
+
+    let debts = shop.rows("debts_list", json!({})).expect("debts_list");
+    let d1 = debts[0]["id"].as_i64().unwrap();
+
+    let part = shop.receive(d1, "20.00", "card");
+    assert_eq!(part["debt"]["status"], "open");
+    assert_eq!(part["debt"]["remaining_balance"], "40.00");
+    assert_eq!(part["sale"]["status"], "partial");
+    assert_eq!(part["sale"]["remaining"], "40.00");
+
+    let paid = shop.receive(d1, "40.00", "card");
+    assert_eq!(paid["debt"]["status"], "paid");
+    assert_eq!(paid["debt"]["remaining_balance"], "0.00");
+    assert_eq!(paid["sale"]["status"], "paid");
+    assert_eq!(paid["sale"]["remaining"], "0.00");
+
+    let paid_list = shop
+        .rows("sales_list", json!({"status": "paid"}))
+        .expect("paid filter");
+    assert!(
+        paid_list.as_array().unwrap().iter().any(|row| row["id"] == s1),
+        "History's paid filter must find the settled sale: {paid_list}"
+    );
+    let partial_list = shop
+        .rows("sales_list", json!({"status": "partial"}))
+        .expect("partial filter");
+    assert!(
+        partial_list.as_array().unwrap().iter().all(|row| row["id"] != s1),
+        "Settled sale must not appear under partial filter: {partial_list}"
+    );
+
+    // 2. Partial sale 100.00 (60.00 paid at checkout), then return 40.00 off the remaining debt -> paid.
+    let partial_sale = shop.sell(&[(item, 5, "20.00")], "60.00", "card", Some("Sara"));
+    let s2 = sale_id(&partial_sale);
+    let s2_item = partial_sale["sale"]["items"][0]["id"].as_i64().unwrap();
+    assert_eq!(partial_sale["sale"]["status"], "partial");
+
+    let ret2 = shop
+        .call(
+            "sale_return",
+            json!({
+                "id": s2,
+                "lines": [{"item_id": s2_item, "quantity": 2}],
+                "reason": "Returned rest",
+                "client_reference": Uuid::new_v4().to_string(),
+            }),
+        )
+        .expect("return 40.00 off partial sale");
+    assert_eq!(ret2["return_entry"]["debt_reduced"], "40.00");
+    assert_eq!(ret2["sale"]["status"], "paid");
+    assert_eq!(ret2["sale"]["remaining"], "0.00");
+
+    let paid_list = shop
+        .rows("sales_list", json!({"status": "paid"}))
+        .expect("paid filter");
+    assert!(
+        paid_list.as_array().unwrap().iter().any(|row| row["id"] == s2),
+        "History's paid filter must find the sale settled by a return: {paid_list}"
+    );
+}
+
+#[test]
+fn payment_corrections_keep_sale_status_in_sync_when_returns_reduced_debt() {
+    let mut shop = Shop::new();
+    let item = shop.product("Coat", &[("One", "20.00")])[0];
+
+    // Sale A: 100.00, 0 paid, return 40.00, collect 60.00 -> paid.
+    let sale_a = shop.sell(&[(item, 5, "20.00")], "0.00", "card", Some("Ali"));
+    let id_a = sale_id(&sale_a);
+    let item_a = sale_a["sale"]["items"][0]["id"].as_i64().unwrap();
+    shop.call(
+        "sale_return",
+        json!({
+            "id": id_a,
+            "lines": [{"item_id": item_a, "quantity": 2}],
+            "reason": "Damaged",
+            "client_reference": Uuid::new_v4().to_string(),
+        }),
+    )
+    .expect("return on A");
+
+    // Sale B: 100.00, 0 paid, return 40.00 -> still owes 60.00 (debt).
+    let sale_b = shop.sell(&[(item, 5, "20.00")], "0.00", "card", Some("Sara"));
+    let id_b = sale_id(&sale_b);
+    let item_b = sale_b["sale"]["items"][0]["id"].as_i64().unwrap();
+    shop.call(
+        "sale_return",
+        json!({
+            "id": id_b,
+            "lines": [{"item_id": item_b, "quantity": 2}],
+            "reason": "Damaged",
+            "client_reference": Uuid::new_v4().to_string(),
+        }),
+    )
+    .expect("return on B");
+
+    let debts = shop.rows("debts_list", json!({})).expect("debts_list");
+    let debt_of = |sid: i64| {
+        debts
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["sale"] == sid)
+            .unwrap()["id"]
+            .as_i64()
+            .unwrap()
+    };
+    let debt_a = debt_of(id_a);
+    let debt_b = debt_of(id_b);
+
+    let pay = shop.receive(debt_a, "60.00", "card");
+    let pay_id = pay["payment"]["id"].as_i64().unwrap();
+    assert_eq!(sale_in_history(&mut shop, id_a)["status"], "paid");
+
+    // Move the 60.00 payment from A to B: A drops back to debt, B becomes paid.
+    shop.call(
+        "debt_payment_move",
+        json!({
+            "id": pay_id,
+            "debt": debt_b,
+            "reason": "Wrong sale",
+            "client_reference": Uuid::new_v4().to_string(),
+        }),
+    )
+    .expect("move payment");
+    let after_move_a = sale_in_history(&mut shop, id_a);
+    let after_move_b = sale_in_history(&mut shop, id_b);
+    assert_eq!(after_move_a["status"], "debt");
+    assert_eq!(after_move_a["remaining"], "60.00");
+    assert_eq!(after_move_b["status"], "paid");
+    assert_eq!(after_move_b["remaining"], "0.00");
+    let paid_list = shop
+        .rows("sales_list", json!({"status": "paid"}))
+        .expect("paid filter");
+    assert!(paid_list.as_array().unwrap().iter().any(|row| row["id"] == id_b));
+
+    // Undo the 60.00 payment on B: B drops back to debt.
+    shop.call(
+        "debt_payment_reverse",
+        json!({
+            "id": pay_id,
+            "reason": "Entered twice",
+            "client_reference": Uuid::new_v4().to_string(),
+        }),
+    )
+    .expect("reverse payment");
+    let after_rev_b = sale_in_history(&mut shop, id_b);
+    assert_eq!(after_rev_b["status"], "debt");
+    assert_eq!(after_rev_b["remaining"], "60.00");
+
+    // Sale C: 100.00, 20.00 paid at checkout, return 40.00 -> owed 40.00 (partial),
+    // collect 40.00 -> paid, undo 40.00 -> back to partial.
+    let sale_c = shop.sell(&[(item, 5, "20.00")], "20.00", "card", Some("Omar"));
+    let id_c = sale_id(&sale_c);
+    let item_c = sale_c["sale"]["items"][0]["id"].as_i64().unwrap();
+    shop.call(
+        "sale_return",
+        json!({
+            "id": id_c,
+            "lines": [{"item_id": item_c, "quantity": 2}],
+            "reason": "Returned 2",
+            "client_reference": Uuid::new_v4().to_string(),
+        }),
+    )
+    .expect("return on C");
+    let debts = shop.rows("debts_list", json!({})).expect("debts_list");
+    let debt_c = debts
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["sale"] == id_c)
+        .unwrap()["id"]
+        .as_i64()
+        .unwrap();
+    let pay_c = shop.receive(debt_c, "40.00", "card");
+    let pay_c_id = pay_c["payment"]["id"].as_i64().unwrap();
+    assert_eq!(sale_in_history(&mut shop, id_c)["status"], "paid");
+    shop.call(
+        "debt_payment_reverse",
+        json!({
+            "id": pay_c_id,
+            "reason": "Reversed",
+            "client_reference": Uuid::new_v4().to_string(),
+        }),
+    )
+    .expect("reverse payment on C");
+    let after_rev_c = sale_in_history(&mut shop, id_c);
+    assert_eq!(after_rev_c["status"], "partial");
+    assert_eq!(after_rev_c["remaining"], "40.00");
+}

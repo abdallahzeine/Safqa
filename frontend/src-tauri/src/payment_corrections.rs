@@ -110,7 +110,7 @@ pub(crate) fn apply(
             }
         }
     } else {
-        if payment.method == Method::Cash {
+        if payment.cash_attached == Some(true) {
             let drawer = require_open_drawer(tx)?;
             ensure_drawer_cash(tx, drawer, payment.amount)?;
             tx.execute(
@@ -151,13 +151,11 @@ fn change_debt(tx: &Transaction<'_>, debt: &Debt, delta: i64, now: UtcMicros) ->
 
 fn change_sale(tx: &Transaction<'_>, id: Id, paid_delta: i64) -> Result<()> {
     let changed = tx.execute(
-        "UPDATE sales SET amount_paid_cents=amount_paid_cents+?1, remaining_cents=remaining_cents-?1,
-            status=CASE WHEN remaining_cents-?1=0 THEN 'paid'
-                        WHEN amount_paid_cents+?1=0 THEN 'debt' ELSE 'partial' END
+        "UPDATE sales SET amount_paid_cents=amount_paid_cents+?1, remaining_cents=remaining_cents-?1
          WHERE id=?2 AND amount_paid_cents+?1>=0
            AND remaining_cents-?1>=COALESCE((SELECT SUM(debt_reduced_cents) FROM sale_returns WHERE sale_id=?2),0)
            AND amount_paid_cents+remaining_cents=total_cents",
-        params![paid_delta,id.value()],
+        params![paid_delta, id.value()],
     )?;
     if changed != 1 {
         return Err(ApiError::new(
@@ -165,6 +163,7 @@ fn change_sale(tx: &Transaction<'_>, id: Id, paid_delta: i64) -> Result<()> {
             "The linked sale balance is inconsistent.",
         ));
     }
+    crate::sales::refresh_sale_status(tx, id)?;
     Ok(())
 }
 

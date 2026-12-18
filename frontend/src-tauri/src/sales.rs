@@ -328,6 +328,20 @@ pub(crate) fn read_item(row: &Row<'_>) -> Result<SaleItem> {
     })
 }
 
+pub(crate) fn refresh_sale_status(transaction: &Transaction<'_>, id: Id) -> Result<()> {
+    transaction.execute(
+        "UPDATE sales
+         SET status = CASE
+             WHEN remaining_cents - COALESCE((SELECT SUM(debt_reduced_cents) FROM sale_returns WHERE sale_id = sales.id), 0) = 0 THEN 'paid'
+             WHEN amount_paid_cents = 0 THEN 'debt'
+             ELSE 'partial'
+         END
+         WHERE id = ?1 AND is_cancelled = 0",
+        [id.value()],
+    )?;
+    Ok(())
+}
+
 pub(crate) fn read_sale(transaction: &Transaction<'_>, id: Id) -> Result<Sale> {
     let mut statement = transaction.prepare(&format!("{SALE_HEADERS} WHERE s.id=?1"))?;
     let mut rows = statement.query([id.value()])?;

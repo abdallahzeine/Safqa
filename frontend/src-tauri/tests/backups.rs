@@ -1343,7 +1343,7 @@ fn stopped_v7_shop() -> Shop {
     connection
         .execute_batch(
             "DROP INDEX debts_created;
-             DELETE FROM schema_migrations WHERE version = 8;
+             DELETE FROM schema_migrations WHERE version > 7;
              PRAGMA user_version = 7;",
         )
         .expect("recreate the v7 schema");
@@ -1374,7 +1374,7 @@ fn a_version_7_shop_upgrades_in_place_with_the_debts_index_its_debts_and_a_pre_u
 
     let status = shop.call("app_status", json!({})).expect("app_status");
     assert_eq!(status["state"], "ready");
-    assert_eq!(status["schema_version"], 8);
+    assert_eq!(status["schema_version"], SCHEMA_VERSION);
     assert_eq!(
         debts_created_index(&shop).as_deref(),
         Some("CREATE INDEX debts_created ON debts(created_at, id)")
@@ -1404,7 +1404,7 @@ fn restoring_a_version_7_backup_upgrades_it_to_8_and_keeps_its_debts() {
     connection
         .execute_batch(
             "DROP INDEX debts_created;
-             DELETE FROM schema_migrations WHERE version = 8;
+             DELETE FROM schema_migrations WHERE version > 7;
              PRAGMA user_version = 7;",
         )
         .expect("recreate the v7 backup");
@@ -1420,7 +1420,7 @@ fn restoring_a_version_7_backup_upgrades_it_to_8_and_keeps_its_debts() {
         )
         .expect("restore_apply");
     assert_eq!(status["state"], "ready");
-    assert_eq!(status["schema_version"], 8);
+    assert_eq!(status["schema_version"], SCHEMA_VERSION);
     shop.set_session(None);
     shop.login(OWNER, OWNER_PASSWORD);
 
@@ -1429,4 +1429,145 @@ fn restoring_a_version_7_backup_upgrades_it_to_8_and_keeps_its_debts() {
         debts_created_index(&shop).as_deref(),
         Some("CREATE INDEX debts_created ON debts(created_at, id)")
     );
+}
+
+#[test]
+fn a_version_8_shop_upgrades_to_9_and_fixes_sale_status_after_returns() {
+    let mut shop = Shop::new();
+    shop.freeze_clock("2026-11-20T10:00:00.000000Z");
+    let item = shop.product("Shirt", &[("M", "20.00")])[0];
+
+    // 1. Settled via return + collection: v8 left it `partial`, v9 fixes it to `paid`.
+    let s1 = shop.sell(&[(item, 5, "20.00")], "0.00", "card", Some("Ali"));
+    let s1_id = s1["sale"]["id"].as_i64().unwrap();
+    let s1_item = s1["sale"]["items"][0]["id"].as_i64().unwrap();
+    shop.call(
+        "sale_return",
+        json!({
+            "id": s1_id,
+            "lines": [{"item_id": s1_item, "quantity": 2}],
+            "reason": "Returned 2",
+            "client_reference": uuid::Uuid::new_v4().to_string(),
+        }),
+    )
+    .expect("return on s1");
+    let debts = shop.rows("debts_list", json!({})).expect("debts");
+    let d1 = debts
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["sale"] == s1_id)
+        .unwrap()["id"]
+        .as_i64()
+        .unwrap();
+    shop.receive(d1, "60.00", "card");
+
+    // 2. Settled directly by a return on a partial sale: v8 left it `partial`, v9 fixes it to `paid`.
+    let s2 = shop.sell(&[(item, 5, "20.00")], "60.00", "card", Some("Sara"));
+    let s2_id = s2["sale"]["id"].as_i64().unwrap();
+    let s2_item = s2["sale"]["items"][0]["id"].as_i64().unwrap();
+    shop.call(
+        "sale_return",
+        json!({
+            "id": s2_id,
+            "lines": [{"item_id": s2_item, "quantity": 2}],
+            "reason": "Returned 2",
+            "client_reference": uuid::Uuid::new_v4().to_string(),
+        }),
+    )
+    .expect("return on s2");
+
+    // 3. Still partially owed after return + partial collection: stays `partial`.
+    let s3 = shop.sell(&[(item, 5, "20.00")], "0.00", "card", Some("Omar"));
+    let s3_id = s3["sale"]["id"].as_i64().unwrap();
+    let s3_item = s3["sale"]["items"][0]["id"].as_i64().unwrap();
+    shop.call(
+        "sale_return",
+        json!({
+            "id": s3_id,
+            "lines": [{"item_id": s3_item, "quantity": 2}],
+            "reason": "Returned 2",
+            "client_reference": uuid::Uuid::new_v4().to_string(),
+        }),
+    )
+    .expect("return on s3");
+    let debts = shop.rows("debts_list", json!({})).expect("debts");
+    let d3 = debts
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["sale"] == s3_id)
+        .unwrap()["id"]
+        .as_i64()
+        .unwrap();
+    shop.receive(d3, "20.00", "card");
+
+    // 4. Plain debt sale with no return: keeps its status byte for byte.
+    let s4 = shop.sell(&[(item, 2, "20.00")], "0.00", "card", Some("Lina"));
+    let s4_id = s4["sale"]["id"].as_i64().unwrap();
+
+    // 5. Cancelled sale with a cancel return that reduced debt: keeps its status byte for byte.
+    let s5 = shop.sell(&[(item, 5, "20.00")], "40.00", "card", Some("Nour"));
+    let s5_id = s5["sale"]["id"].as_i64().unwrap();
+    shop.cancel(&json!(s5_id)).expect("cancel s5");
+
+    shop.stop();
+    let connection = Connection::open(&shop.paths.database).expect("open test shop");
+    connection
+        .execute_batch(&format!(
+            "UPDATE sales SET status = 'partial' WHERE id IN ({s1_id}, {s2_id});
+             DELETE FROM schema_migrations WHERE version > 8;
+             PRAGMA user_version = 8;"
+        ))
+        .expect("recreate v8 shop with stale partial statuses");
+    drop(connection);
+    fs::remove_dir_all(&shop.paths.recovery).expect("remove setup records");
+
+    assert_eq!(db::inspect(&shop.paths.database).expect("a v8 shop").schema_version, 8);
+
+    shop.start();
+    shop.login(OWNER, OWNER_PASSWORD);
+
+    let status = shop.call("app_status", json!({})).expect("app_status");
+    assert_eq!(status["state"], "ready");
+    assert_eq!(status["schema_version"], 9);
+
+    let sales = shop.rows("sales_list", json!({})).expect("sales_list");
+    let status_of = |id: i64| {
+        sales
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == id)
+            .unwrap()["status"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    assert_eq!(status_of(s1_id), "paid");
+    assert_eq!(status_of(s2_id), "paid");
+    assert_eq!(status_of(s3_id), "partial");
+    assert_eq!(status_of(s4_id), "debt");
+    assert_eq!(status_of(s5_id), "partial");
+
+    let paid = shop
+        .rows("sales_list", json!({"status": "paid"}))
+        .expect("paid filter");
+    let paid_ids: Vec<i64> = paid
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["id"].as_i64().unwrap())
+        .collect();
+    assert!(paid_ids.contains(&s1_id), "{paid_ids:?}");
+    assert!(paid_ids.contains(&s2_id), "{paid_ids:?}");
+    assert!(!paid_ids.contains(&s5_id), "{paid_ids:?}");
+
+    let copies: Vec<_> = fs::read_dir(shop.paths.backups.join("pre-upgrade"))
+        .expect("pre-upgrade folder")
+        .map(|entry| entry.expect("entry").path())
+        .filter(|path| path.extension().is_some_and(|extension| extension == "sqlite3"))
+        .collect();
+    assert_eq!(copies.len(), 1, "{copies:?}");
+    assert_eq!(db::inspect(&copies[0]).expect("valid copy").schema_version, 8);
 }

@@ -55,7 +55,13 @@ pub const MIGRATIONS: &[Migration] = &[
         sha256: "c1b5e7ff0de2ec0bdbd26f10f7d57c437627b0549fa977b16d169b428b6000ae",
         sql: include_str!("../migrations/0008_speed_indexes.sql"),
     },
+    Migration {
+        version: 9,
+        name: "0009_sale_status.sql",
+        sha256: "34dc4aa8c7507efe99bcebdb564dc22761aeb3c48bf8e0cd4bb15ddde37551ab",
+        sql: include_str!("../migrations/0009_sale_status.sql"),
+    },
 ];
 
-pub const SCHEMA_VERSION: u32 = 8;
+pub const SCHEMA_VERSION: u32 = 9;
 pub const APPLICATION_ID: i64 = 0x53465141;

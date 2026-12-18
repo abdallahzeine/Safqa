@@ -301,8 +301,14 @@ impl Store {
         self.discarded_candidate = None;
         self.candidate_binding = Uuid::new_v4();
         let printer = Arc::clone(&self.printer);
+        #[cfg(windows)]
+        let backup_events = self.backup_events.clone();
         *self = Self::startup(self.paths.clone());
         self.printer = printer;
+        #[cfg(windows)]
+        {
+            self.backup_events = backup_events;
+        }
         self.status()
     }
 
@@ -593,5 +599,74 @@ impl AppState {
             operation(store, actor)
         })
         .await
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use crate::{
+        daily_backup::BackupEvents,
+        dto::{Language, SetupCreate},
+        setup::setup_create,
+    };
+    use std::{
+        fs,
+        sync::atomic::{AtomicUsize, Ordering},
+    };
+
+    #[test]
+    fn recovery_retry_keeps_the_daily_backup_warning_handler() {
+        let dir = tempfile::tempdir().expect("temp folder");
+        let paths = Paths::app_local(dir.path().to_path_buf());
+        let mut store = Store::startup(paths.clone());
+        setup_create(
+            &mut store,
+            &SetupCreate {
+                username: "owner".into(),
+                password: "password1".into(),
+                shop_name: "Test".into(),
+                language: Language::En,
+                currency: "SYP".into(),
+            },
+        )
+        .expect("setup_create");
+        drop(store);
+
+        let parked = dir.path().join("parked.sqlite3");
+        fs::rename(&paths.database, &parked).expect("park database");
+        fs::write(&paths.database, vec![0x42; 4096]).expect("write corrupt database");
+
+        let mut store = Store::startup(paths.clone());
+        assert!(matches!(store.mode, Mode::Recovery(_)));
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::clone(&calls);
+        let handler: BackupEvents = Arc::new(move |_| {
+            seen.fetch_add(1, Ordering::SeqCst);
+        });
+        store.backup_events = Some(Arc::clone(&handler));
+
+        fs::remove_file(&paths.database).expect("remove corrupt database");
+        fs::rename(&parked, &paths.database).expect("restore database");
+
+        let status = store.recovery_retry().expect("recovery_retry");
+        assert!(matches!(status, AppStatus::Ready { .. }));
+        assert!(
+            store
+                .backup_events
+                .as_ref()
+                .is_some_and(|kept| Arc::ptr_eq(kept, &handler)),
+            "recovery_retry must keep the backup_events handler"
+        );
+
+        let daily_dir = paths.backups.join("daily");
+        if daily_dir.is_dir() {
+            fs::remove_dir_all(&daily_dir).expect("clear daily dir");
+        }
+        fs::create_dir_all(&paths.backups).expect("backups dir");
+        fs::write(&daily_dir, b"block daily backup folder").expect("block daily dir");
+        assert!(store.before_write().is_err());
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 }

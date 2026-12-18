@@ -176,7 +176,7 @@ fn stopped_v7_shop() -> Shop {
     connection
         .execute_batch(
             "DROP INDEX debts_created;
-             DELETE FROM schema_migrations WHERE version = 8;
+             DELETE FROM schema_migrations WHERE version > 7;
              PRAGMA user_version = 7;",
         )
         .expect("recreate the v7 schema");
@@ -192,7 +192,7 @@ fn opening_an_old_shop_ends_with_a_full_check_of_the_live_file_after_the_migrati
     db::watch_checks();
     let database = db::open_existing(&shop.paths).expect("the old shop opens");
 
-    assert_eq!(database.identity.schema_version, 8);
+    assert_eq!(database.identity.schema_version, safqa::migrations::SCHEMA_VERSION);
     let runs = checks();
     assert_eq!(runs.last(), Some(&(FULL, LIVE)), "{runs:?}");
     drop(database);

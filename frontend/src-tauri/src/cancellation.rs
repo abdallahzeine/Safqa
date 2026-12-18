@@ -375,6 +375,8 @@ fn write(
     }
     if cancel {
         transaction.execute("UPDATE sales SET is_cancelled=1 WHERE id=?1", [sale_id])?;
+    } else if settlement.debt > 0 {
+        crate::sales::refresh_sale_status(transaction, sale.id)?;
     }
     transaction.execute(
         "INSERT INTO audit_log(user_id, action, entity_type, entity_id, occurred_at, details_json)

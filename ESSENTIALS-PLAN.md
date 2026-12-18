@@ -36,6 +36,7 @@ From Phase 5 on, phases run on Opus 5.5 at high effort (owner's choice on 2026-1
 | 6 | Receipts and reports | Names on reprints are frozen at sale time. Unit price on receipts. Printed reports show cancellations, returns and dates. Reports by cashier and shift. One time zone. |
 | 7 | Speed | Paging on long lists. Timing test with generated data. Fix what it shows. |
 | 8 | Docs refresh | `docs/codebase/` matches the new code. |
+| 9 | Fixes from the docs refresh | The real bugs in the Phase 8 "Left open" list are fixed, with tests. |
 
 ## Phase 1: Cash drawer and shift close
 
@@ -652,3 +653,47 @@ Left open. Reading the code closely found these issues. None was fixed here, bec
 7. Legacy import: it checks old settings less strictly than the app does, does not compare `debts.customer_id` and `debt_payments.reversed_at` row by row, makes an empty customer from a blank legacy name, and `db::ID_TABLES` leaves out `customers` and `sale_returns`.
 8. Rust and TypeScript disagree in a few input shapes: `null` against a missing field, 32-bit against 64-bit counts, and `documentGet` skipping the date checks the report screen does. The app's own checks still refuse every bad request.
 9. Stale code comments: the header of `rustContract.test.ts` (names `wire_samples.rs`, the file is `app_checks.rs`), the note above `SaleReturnInput` in `dto.rs`, "five commands" in `recorded.ts`, "(step 5.2)" in `documents.rs`, `variants_list` in `catalog.rs`, the top of `daily_backup.rs`, and `UnifiedPayment::cancelled` in `dto.rs`.
+
+## Phase 9: Fixes from the docs refresh
+
+Goal: fix the bugs the Phase 8 note lists under "Left open", each with a test that fails before the fix. Work runs in parts, one agent at a time, each committed before the next.
+
+### Part 9.1: five real bugs
+
+Required behavior:
+
+1. **Retry keeps the daily-copy warnings.** After **Retry** on the recovery screen opens the shop, a daily copy that fails still sends the `safqa:daily-backup-warning` event, as it did before the retry. `Store::recovery_retry` keeps `backup_events` the same way it keeps the printer.
+2. **A sale's status follows what is still owed.** One rule sets `sales.status` everywhere it is written: the amount still owed is `remaining_cents` minus the sum of `debt_reduced_cents` over the sale's returns. When that is 0 the status is `paid`; else when `amount_paid_cents` is 0 it is `debt`; else it is `partial`. The rule runs after a debt collection on a sale's debt, after a payment correction moves or undoes a payment on a sale, and after a return (not a cancel) that takes money off the sale's debt. A cancelled sale's status is never changed. Migration 9 applies the same rule once to every sale that is not cancelled and has a return with `debt_reduced_cents` above 0, so old rows are put right. Nothing else changes in the migration.
+3. **Undoing a cash payment that never went into the drawer leaves the drawer alone.** `debt_payment_reverse` takes cash out of the open drawer only when the payment's cash is in the drawer (`cash_attached` is `true`). For a cash payment whose `cash_attached` is `false` or missing (an imported payment), the undo needs no open drawer and adds no drawer movement. Card and other payments are unchanged.
+4. **The plain-text close-out prints the closer's name.** "Closed by:" shows `closed_by_username` the way "Opened by:" shows the opener's name, and falls back to the user number only when the name is missing.
+5. **Leaving out the credit limit is refused.** `customer_update` refuses a request with no `credit_limit` key, the way it refuses any other missing field: `validation` with field `input` and "Invalid command input." Sending `null` still clears the limit, and sending an amount still sets it. The screens already always send the field, so they do not change.
+
+### Function contracts (9.1)
+
+| Function / command | Input | Exact output or error |
+|---|---|---|
+| `recovery_retry` | Called in recovery mode on a store whose `backup_events` is set | Returns the new status as today. Afterwards `backup_events` is the same handler it was before, so a failing daily copy calls it. |
+| `debt_payment_create` on a sale's debt | Sale total 100.00 paid 0 at checkout (status `debt`); a return of 40.00 that takes 40.00 off the debt; then a collection of 60.00 | The debt is `paid` with 0 left. The sale's status is `paid`, its `remaining` reads `0.00`, and History's "paid" filter finds it. Today it stays `partial`. |
+| `debt_payment_create` partial | Same sale and return, then a collection of 20.00 | Sale status `partial`, `remaining` reads `40.00`. |
+| Sale return on a sale with a debt | Sale total 100.00, 60.00 paid at checkout (status `partial`), then a return of 40.00 that takes 40.00 off the debt | Sale status `paid`, `remaining` reads `0.00`. Today it stays `partial`. |
+| Payment correction | Undo (`debt_payment_reverse`) or move (`debt_payment_move`) a collection on a sale that has a return with debt taken off | The sale's status follows the rule above after the change, for both the sale the payment leaves and the sale it moves to. |
+| Migration 9 | A shop at version 8 with a non-cancelled sale whose status is `partial` but whose `remaining_cents` equals its returns' `debt_reduced_cents` | After upgrade the sale is `paid`. A sale without such a return and every cancelled sale keep their status byte for byte. The schema version, the migration list with its hash and the expected-schema text move to 9. Restoring an older backup and the legacy import still work. |
+| `debt_payment_reverse` on unattached cash | A cash debt payment with `cash_attached` missing (imported from the old app with no drawer link), no drawer open | Succeeds. The payment is reversed and the debt balance goes back up. No `register_movements` row is added. |
+| `debt_payment_reverse` on attached cash | A cash debt payment with `cash_attached` true | Unchanged: needs an open drawer with enough cash and adds a `cash_out` movement. |
+| Plain-text close-out | A closed session whose closer has username `sara` | The "Closed by:" row reads `sara`, not her user number. A missing name falls back to the number, then to `-`. |
+| `customer_update` | Input with no `credit_limit` key | `validation` with field `input` and "Invalid command input." The customer is not changed. |
+| `customer_update` | `"credit_limit": null` / `"credit_limit": "50.00"` | Clears the limit / sets it to 50.00, as today. |
+
+### Done (9.1)
+
+Fixed all five bugs at their root, each with tests that failed before the fix and pass after:
+
+1. `Store::recovery_retry` in `frontend/src-tauri/src/state.rs` preserves `backup_events` across the rebuild just like `printer`.
+2. Added `sales::refresh_sale_status` in `frontend/src-tauri/src/sales.rs` as the single status rule using net owed (`remaining_cents - SUM(sale_returns.debt_reduced_cents)`), called it from `debt_payments.rs`, `payment_corrections.rs`, and non-cancel returns in `cancellation.rs`, and added migration 9 (`0009_sale_status.sql`) to fix existing non-cancelled sales with debt-reducing returns. Moved `SCHEMA_VERSION` to 9 and regenerated `wire-samples.json` (only `schema_version` changed from 8 to 9).
+3. `payment_corrections::apply` now gates drawer checks and `cash_out` movements on `payment.cash_attached == Some(true)` instead of `payment.method == Method::Cash`, so reversing unattached imported cash payments leaves the drawer alone.
+4. `register::compose_receipt` prints `closed_by_username` for `"Closed by:"` and falls back to the user number, then `-`.
+5. `customers::Update` requires the `credit_limit` key via `#[serde(deserialize_with = "Option::deserialize")]`, returning `validation` (`input`: `"Invalid command input."`) when omitted while still allowing `null` or an amount.
+
+Updated `docs/level-understanding.md` in plain English for sale status after returns/collections, reversing unattached imported cash payments, and the close-out receipt naming opener and closer.
+
+Checks: `cargo test -j 2 --all-targets` 292 passed, 0 failed, 3 ignored (+8 new tests); `cargo clippy -j 2 --all-targets` 17 warnings (0 new); `npx vitest run` 217 passed in 47 files; `npx tsc -b` clean; `npx eslint .` 0 errors, 1 warning (baseline). Nothing left open for 9.1.

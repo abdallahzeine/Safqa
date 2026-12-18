@@ -42,6 +42,7 @@ struct Update {
     name: String,
     phone: Option<String>,
     note: Option<String>,
+    #[serde(deserialize_with = "Option::deserialize")]
     credit_limit: Option<Money>,
 }
 
