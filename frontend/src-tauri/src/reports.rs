@@ -25,8 +25,7 @@ use crate::{
 // are written so SQLite can search the index for the range even when an end is open. A debt
 // payment comes before a sale payment made at the same time.
 fn payments_page_sql() -> String {
-    const LOW: &str = "-9223372036854775807";
-    const HIGH: &str = "9223372036854775807";
+    let range = time::range_sql("p.occurred_at");
     format!(
         "SELECT kind, payment_id, amount_cents, method, occurred_at, parent_id,
                 customer_name, order_number, recorded_by, cancelled
@@ -37,7 +36,7 @@ fn payments_page_sql() -> String {
                         s.order_number, p.recorded_by, s.is_cancelled OR dp.reversed_at IS NOT NULL AS cancelled
                  FROM sale_payments p JOIN sales s ON s.id=p.sale_id
                  LEFT JOIN debt_payments dp ON dp.id=p.debt_payment_id
-                 WHERE p.occurred_at >= COALESCE(?1, {LOW}) AND p.occurred_at < COALESCE(?2, {HIGH})
+                 WHERE {range}
                    AND (?3 IS NULL OR p.method=?3)
                  ORDER BY p.occurred_at DESC, p.id ASC LIMIT ?4)
              UNION ALL
@@ -47,7 +46,7 @@ fn payments_page_sql() -> String {
                  FROM debt_payments p JOIN debts d ON d.id=p.debt_id
                  JOIN customers c ON c.id=d.customer_id
                  WHERE d.sale_id IS NULL
-                   AND p.occurred_at >= COALESCE(?1, {LOW}) AND p.occurred_at < COALESCE(?2, {HIGH})
+                   AND {range}
                    AND (?3 IS NULL OR p.method=?3)
                  ORDER BY p.occurred_at DESC, p.id ASC LIMIT ?4)
          )
@@ -246,35 +245,14 @@ pub(crate) fn project_sales_report(
     cashier: Option<ReportPerson>,
     shift: Option<ReportShift>,
 ) -> Result<SalesReport> {
-    let scope = Scope {
-        from: bounds.from_inclusive,
-        to: bounds.to_exclusive,
-        person: cashier.as_ref().map(|person| person.id.value()),
-    };
+    let scope = Scope::new(&bounds, cashier.as_ref().map(|person| person.id.value()));
     let sales = sale_totals(transaction, &scope)?;
     let returns = return_totals(transaction, &scope)?;
     let (total_items_sold, best_sellers) = sale_items(transaction, &scope)?;
     // Only the money collected on a sale's debt. What the sale took at checkout is a sale
     // (see `checkout_split`), not a collection.
-    let sale_payments = collection_cents(
-        transaction,
-        &scope,
-        "SELECT p.amount_cents
-         FROM sale_payments p JOIN sales s ON s.id=p.sale_id
-         WHERE (s.is_cancelled=0 OR EXISTS(SELECT 1 FROM sale_returns r WHERE r.sale_id=s.id AND r.is_cancel=1))
-           AND EXISTS(SELECT 1 FROM debt_payments dp WHERE dp.id=p.debt_payment_id AND dp.reversed_at IS NULL)
-           AND (?1 IS NULL OR p.occurred_at >= ?1) AND (?2 IS NULL OR p.occurred_at < ?2)
-           AND (?3 IS NULL OR p.recorded_by=?3)",
-    )?;
-    let debt_payments = collection_cents(
-        transaction,
-        &scope,
-        "SELECT p.amount_cents
-         FROM debt_payments p JOIN debts d ON d.id=p.debt_id
-         WHERE d.sale_id IS NULL AND p.reversed_at IS NULL
-           AND (?1 IS NULL OR p.occurred_at >= ?1) AND (?2 IS NULL OR p.occurred_at < ?2)
-           AND (?3 IS NULL OR p.recorded_by=?3)",
-    )?;
+    let sale_payments = collection_cents(transaction, &scope, &scope.sql.sale_collections)?;
+    let debt_payments = collection_cents(transaction, &scope, &scope.sql.debt_collections)?;
     let collections_total = sale_payments
         .checked_add(debt_payments)
         .ok_or_else(storage_error)?;
@@ -329,19 +307,174 @@ pub(crate) fn project_sales_report(
     })
 }
 
-// The bounds and the person every report query is limited to.
+// The bounds and the person every report query is limited to, and the text of those queries.
 struct Scope {
     from: Option<i64>,
     to: Option<i64>,
     person: Option<i64>,
+    sql: ReportSql,
 }
 
 impl Scope {
+    fn new(bounds: &DateBounds, person: Option<i64>) -> Self {
+        let (from, to) = (bounds.from_inclusive, bounds.to_exclusive);
+        Self {
+            from,
+            to,
+            person,
+            // A report with no bound at all is All time.
+            sql: ReportSql::new(from.is_some() || to.is_some()),
+        }
+    }
+
     fn query<'s>(
         &self,
         statement: &'s mut rusqlite::Statement<'_>,
     ) -> rusqlite::Result<rusqlite::Rows<'s>> {
         statement.query(params![self.from, self.to, self.person])
+    }
+}
+
+// `column` inside the report's period. With a bound it is the text every list uses
+// (`time::range_sql`), so SQLite searches the date index and reads only that range. With none
+// (All time) the bound terms are written the long way, because every row is read anyway and the
+// scan of the table is faster than a walk through the index (90 ms against 147 ms for the sold
+// items of the speed shop).
+fn within(column: &str, bounded: bool) -> String {
+    if bounded {
+        time::range_sql(column)
+    } else {
+        format!("(?1 IS NULL OR {column} >= ?1) AND (?2 IS NULL OR {column} < ?2)")
+    }
+}
+
+// Every query of the report, with `?1` the first instant, `?2` the end and `?3` the person.
+struct ReportSql {
+    sale_totals: String,
+    return_totals: String,
+    sale_items: String,
+    sale_collections: String,
+    debt_collections: String,
+    manual_debts: String,
+    cashier_sales: String,
+    cashier_collections: String,
+    cashier_returns: String,
+}
+
+impl ReportSql {
+    fn new(bounded: bool) -> Self {
+        let period = |column: &str| within(column, bounded);
+        // The money collected on a sale's debt and on a hand-added debt, whatever columns are read.
+        let sale_collections = |columns: &str| {
+            format!(
+                "SELECT {columns}
+                 FROM sale_payments p JOIN sales s ON s.id=p.sale_id
+                 WHERE (s.is_cancelled=0 OR EXISTS(SELECT 1 FROM sale_returns r WHERE r.sale_id=s.id AND r.is_cancel=1))
+                   AND EXISTS(SELECT 1 FROM debt_payments dp WHERE dp.id=p.debt_payment_id AND dp.reversed_at IS NULL)
+                   AND {} AND (?3 IS NULL OR p.recorded_by=?3)",
+                period("p.occurred_at")
+            )
+        };
+        let debt_collections = |columns: &str| {
+            format!(
+                "SELECT {columns}
+                 FROM debt_payments p JOIN debts d ON d.id=p.debt_id
+                 WHERE d.sale_id IS NULL AND p.reversed_at IS NULL
+                   AND {} AND (?3 IS NULL OR p.recorded_by=?3)",
+                period("p.occurred_at")
+            )
+        };
+        let cashier_columns = "p.recorded_by, p.method, p.amount_cents";
+        Self {
+            // `amount_paid_cents` grows when a debt is collected, so the checkout part is what is
+            // left after taking every collection on that sale away.
+            sale_totals: format!(
+                "SELECT is_cancelled AND NOT EXISTS(SELECT 1 FROM sale_returns r WHERE r.sale_id=sales.id AND r.is_cancel=1),
+                        total_cents, amount_paid_cents, remaining_cents, method, status,
+                        (SELECT COALESCE(SUM(p.amount_cents), 0) FROM sale_payments p
+                         JOIN debt_payments dp ON dp.id=p.debt_payment_id
+                         WHERE p.sale_id=sales.id AND dp.reversed_at IS NULL)
+                 FROM sales
+                 WHERE {} AND (?3 IS NULL OR created_by=?3)",
+                period("occurred_at")
+            ),
+            return_totals: format!(
+                "SELECT is_cancel, value_cents, debt_reduced_cents, cash_cents, card_cents, other_cents
+                 FROM sale_returns
+                 WHERE {} AND (?3 IS NULL OR actor_id=?3)",
+                period("occurred_at")
+            ),
+            sale_items: format!(
+                "SELECT i.product_id, i.variant_id, i.product_name, i.variant_name,
+                        i.quantity, i.line_total_cents
+                 FROM sale_items i JOIN sales s ON s.id=i.sale_id
+                 WHERE (s.is_cancelled=0 OR EXISTS(SELECT 1 FROM sale_returns r WHERE r.sale_id=s.id AND r.is_cancel=1))
+                   AND {} AND (?3 IS NULL OR s.created_by=?3)
+                 UNION ALL
+                 SELECT i.product_id, i.variant_id, i.product_name, i.variant_name,
+                        -l.quantity, l.value_cents
+                 FROM sale_return_lines l JOIN sale_returns r ON r.id=l.return_id
+                      JOIN sale_items i ON i.id=l.item_id
+                 WHERE {} AND (?3 IS NULL OR r.actor_id=?3)",
+                period("s.occurred_at"),
+                period("r.occurred_at")
+            ),
+            sale_collections: sale_collections("p.amount_cents"),
+            debt_collections: debt_collections("p.amount_cents"),
+            manual_debts: format!(
+                "SELECT original_amount_cents FROM debts
+                 WHERE sale_id IS NULL AND {} AND (?3 IS NULL OR created_by=?3)",
+                period("created_at")
+            ),
+            cashier_sales: format!(
+                "SELECT created_by, total_cents, method, amount_paid_cents -
+                        (SELECT COALESCE(SUM(p.amount_cents), 0) FROM sale_payments p
+                         JOIN debt_payments dp ON dp.id=p.debt_payment_id
+                         WHERE p.sale_id=sales.id AND dp.reversed_at IS NULL)
+                 FROM sales
+                 WHERE (is_cancelled=0 OR EXISTS(SELECT 1 FROM sale_returns r WHERE r.sale_id=sales.id AND r.is_cancel=1))
+                   AND {} AND (?3 IS NULL OR created_by=?3)",
+                period("occurred_at")
+            ),
+            cashier_collections: format!(
+                "{} UNION ALL {}",
+                sale_collections(cashier_columns),
+                debt_collections(cashier_columns)
+            ),
+            cashier_returns: format!(
+                "SELECT actor_id, value_cents, cash_cents, card_cents FROM sale_returns
+                 WHERE {} AND (?3 IS NULL OR actor_id=?3)",
+                period("occurred_at")
+            ),
+        }
+    }
+
+    // Every query by name, for the plan test. The pattern names every field, so a query that is
+    // added cannot be left out of the test.
+    #[cfg(test)]
+    fn named(&self) -> Vec<(&'static str, &str)> {
+        let Self {
+            sale_totals,
+            return_totals,
+            sale_items,
+            sale_collections,
+            debt_collections,
+            manual_debts,
+            cashier_sales,
+            cashier_collections,
+            cashier_returns,
+        } = self;
+        vec![
+            ("sale totals", sale_totals),
+            ("return totals", return_totals),
+            ("sale items and returned lines", sale_items),
+            ("collections on sales", sale_collections),
+            ("collections on hand-added debts", debt_collections),
+            ("hand-added debts", manual_debts),
+            ("cashier sales", cashier_sales),
+            ("cashier collections", cashier_collections),
+            ("cashier returns", cashier_returns),
+        ]
     }
 }
 
@@ -360,16 +493,7 @@ struct PersonCents {
 fn cashier_totals(transaction: &Transaction<'_>, scope: &Scope) -> Result<Vec<CashierTotals>> {
     let mut people = BTreeMap::<Option<i64>, PersonCents>::new();
     {
-        let mut statement = transaction.prepare(
-            "SELECT created_by, total_cents, method, amount_paid_cents -
-                    (SELECT COALESCE(SUM(p.amount_cents), 0) FROM sale_payments p
-                     JOIN debt_payments dp ON dp.id=p.debt_payment_id
-                     WHERE p.sale_id=sales.id AND dp.reversed_at IS NULL)
-             FROM sales
-             WHERE (is_cancelled=0 OR EXISTS(SELECT 1 FROM sale_returns r WHERE r.sale_id=sales.id AND r.is_cancel=1))
-               AND (?1 IS NULL OR occurred_at >= ?1) AND (?2 IS NULL OR occurred_at < ?2)
-               AND (?3 IS NULL OR created_by=?3)",
-        )?;
+        let mut statement = transaction.prepare(&scope.sql.cashier_sales)?;
         let mut rows = scope.query(&mut statement)?;
         while let Some(row) = rows.next()? {
             let person = people.entry(row.get(0)?).or_default();
@@ -380,20 +504,7 @@ fn cashier_totals(transaction: &Transaction<'_>, scope: &Scope) -> Result<Vec<Ca
         }
     }
     {
-        let mut statement = transaction.prepare(
-            "SELECT p.recorded_by, p.method, p.amount_cents
-             FROM sale_payments p JOIN sales s ON s.id=p.sale_id
-             WHERE (s.is_cancelled=0 OR EXISTS(SELECT 1 FROM sale_returns r WHERE r.sale_id=s.id AND r.is_cancel=1))
-               AND EXISTS(SELECT 1 FROM debt_payments dp WHERE dp.id=p.debt_payment_id AND dp.reversed_at IS NULL)
-               AND (?1 IS NULL OR p.occurred_at >= ?1) AND (?2 IS NULL OR p.occurred_at < ?2)
-               AND (?3 IS NULL OR p.recorded_by=?3)
-             UNION ALL
-             SELECT p.recorded_by, p.method, p.amount_cents
-             FROM debt_payments p JOIN debts d ON d.id=p.debt_id
-             WHERE d.sale_id IS NULL AND p.reversed_at IS NULL
-               AND (?1 IS NULL OR p.occurred_at >= ?1) AND (?2 IS NULL OR p.occurred_at < ?2)
-               AND (?3 IS NULL OR p.recorded_by=?3)",
-        )?;
+        let mut statement = transaction.prepare(&scope.sql.cashier_collections)?;
         let mut rows = scope.query(&mut statement)?;
         while let Some(row) = rows.next()? {
             let person = people.entry(row.get(0)?).or_default();
@@ -401,11 +512,7 @@ fn cashier_totals(transaction: &Transaction<'_>, scope: &Scope) -> Result<Vec<Ca
         }
     }
     {
-        let mut statement = transaction.prepare(
-            "SELECT actor_id, value_cents, cash_cents, card_cents FROM sale_returns
-             WHERE (?1 IS NULL OR occurred_at >= ?1) AND (?2 IS NULL OR occurred_at < ?2)
-               AND (?3 IS NULL OR actor_id=?3)",
-        )?;
+        let mut statement = transaction.prepare(&scope.sql.cashier_returns)?;
         let mut rows = scope.query(&mut statement)?;
         while let Some(row) = rows.next()? {
             let person = people.entry(row.get(0)?).or_default();
@@ -481,12 +588,7 @@ struct ReturnCents {
 }
 
 fn return_totals(transaction: &Transaction<'_>, scope: &Scope) -> Result<ReturnCents> {
-    let mut statement = transaction.prepare(
-        "SELECT is_cancel, value_cents, debt_reduced_cents, cash_cents, card_cents, other_cents
-         FROM sale_returns
-         WHERE (?1 IS NULL OR occurred_at >= ?1) AND (?2 IS NULL OR occurred_at < ?2)
-           AND (?3 IS NULL OR actor_id=?3)",
-    )?;
+    let mut statement = transaction.prepare(&scope.sql.return_totals)?;
     let mut rows = scope.query(&mut statement)?;
     let mut totals = ReturnCents::default();
     while let Some(row) = rows.next()? {
@@ -553,18 +655,7 @@ pub fn checkout_split(rows: &[CheckoutRow]) -> SplitCents {
 }
 
 fn sale_totals(transaction: &Transaction<'_>, scope: &Scope) -> Result<SaleTotals> {
-    // `amount_paid_cents` grows when a debt is collected, so the checkout part is what is
-    // left after taking every collection on that sale away.
-    let mut statement = transaction.prepare(
-        "SELECT is_cancelled AND NOT EXISTS(SELECT 1 FROM sale_returns r WHERE r.sale_id=sales.id AND r.is_cancel=1),
-                total_cents, amount_paid_cents, remaining_cents, method, status,
-                (SELECT COALESCE(SUM(p.amount_cents), 0) FROM sale_payments p
-                 JOIN debt_payments dp ON dp.id=p.debt_payment_id
-                 WHERE p.sale_id=sales.id AND dp.reversed_at IS NULL)
-         FROM sales
-         WHERE (?1 IS NULL OR occurred_at >= ?1) AND (?2 IS NULL OR occurred_at < ?2)
-           AND (?3 IS NULL OR created_by=?3)",
-    )?;
+    let mut statement = transaction.prepare(&scope.sql.sale_totals)?;
     let mut rows = scope.query(&mut statement)?;
     let mut totals = SaleTotals::default();
     while let Some(row) = rows.next()? {
@@ -617,21 +708,7 @@ struct ItemSnapshot {
 }
 
 fn sale_items(transaction: &Transaction<'_>, scope: &Scope) -> Result<(u64, Vec<BestSeller>)> {
-    let mut statement = transaction.prepare(
-        "SELECT i.product_id, i.variant_id, i.product_name, i.variant_name,
-                i.quantity, i.line_total_cents
-         FROM sale_items i JOIN sales s ON s.id=i.sale_id
-         WHERE (s.is_cancelled=0 OR EXISTS(SELECT 1 FROM sale_returns r WHERE r.sale_id=s.id AND r.is_cancel=1))
-           AND (?1 IS NULL OR s.occurred_at >= ?1) AND (?2 IS NULL OR s.occurred_at < ?2)
-           AND (?3 IS NULL OR s.created_by=?3)
-         UNION ALL
-         SELECT i.product_id, i.variant_id, i.product_name, i.variant_name,
-                -l.quantity, l.value_cents
-         FROM sale_return_lines l JOIN sale_returns r ON r.id=l.return_id
-              JOIN sale_items i ON i.id=l.item_id
-         WHERE (?1 IS NULL OR r.occurred_at >= ?1) AND (?2 IS NULL OR r.occurred_at < ?2)
-           AND (?3 IS NULL OR r.actor_id=?3)",
-    )?;
+    let mut statement = transaction.prepare(&scope.sql.sale_items)?;
     let mut rows = scope.query(&mut statement)?;
     let mut total_quantity = 0;
     let mut groups = BTreeMap::<ItemSnapshot, (i64, i128)>::new();
@@ -694,12 +771,7 @@ fn collection_cents(transaction: &Transaction<'_>, scope: &Scope, sql: &str) -> 
 }
 
 fn manual_debt_totals(transaction: &Transaction<'_>, scope: &Scope) -> Result<ManualDebts> {
-    let mut statement = transaction.prepare(
-        "SELECT original_amount_cents FROM debts
-         WHERE sale_id IS NULL
-           AND (?1 IS NULL OR created_at >= ?1) AND (?2 IS NULL OR created_at < ?2)
-           AND (?3 IS NULL OR created_by=?3)",
-    )?;
+    let mut statement = transaction.prepare(&scope.sql.manual_debts)?;
     let mut rows = scope.query(&mut statement)?;
     let mut count = 0;
     let mut total = 0;
@@ -738,6 +810,92 @@ fn add_count(total: &mut u64, count: u64) -> Result<()> {
 mod tests {
     use super::*;
     use crate::migrations::MIGRATIONS;
+
+    fn migrated() -> rusqlite::Connection {
+        let connection = rusqlite::Connection::open_in_memory().expect("memory database");
+        for migration in MIGRATIONS {
+            connection
+                .execute_batch(migration.sql)
+                .expect("the schema applies");
+        }
+        connection
+    }
+
+    // The plan of a report query asked for the period 1 to 2, for nobody in particular.
+    fn report_plan(connection: &rusqlite::Connection, sql: &str) -> Vec<String> {
+        use rusqlite::types::Value;
+        let mut statement = connection
+            .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+            .expect("the query is valid SQL");
+        let values = [Value::Integer(1), Value::Integer(2), Value::Null];
+        statement
+            .query_map(rusqlite::params_from_iter(values), |row| row.get::<_, String>(3))
+            .expect("the plan")
+            .map(|detail| detail.expect("a plan line"))
+            .collect()
+    }
+
+    // The point of the shared date bounds: a report for a day, a week, a month or a shift reads
+    // the sales, returns and payments of that period from a date index, and no table is read
+    // from its first row.
+    #[test]
+    fn every_query_of_a_report_with_a_period_searches_a_date_index() {
+        let connection = migrated();
+        for (name, sql) in ReportSql::new(true).named() {
+            let lines = report_plan(&connection, sql);
+            let wanted: &[&str] = match name {
+                "sale totals" | "cashier sales" => {
+                    &["SEARCH sales USING INDEX sales_occurred (occurred_at>? AND occurred_at<?)"]
+                }
+                "return totals" | "cashier returns" => &[
+                    "SEARCH sale_returns USING INDEX sale_returns_occurred (occurred_at>? AND occurred_at<?)",
+                ],
+                "sale items and returned lines" => &[
+                    "SEARCH s USING INDEX sales_occurred (occurred_at>? AND occurred_at<?)",
+                    "SEARCH r USING INDEX sale_returns_occurred (occurred_at>? AND occurred_at<?)",
+                ],
+                "collections on sales" => &[
+                    "SEARCH p USING INDEX sale_payments_occurred (occurred_at>? AND occurred_at<?)",
+                ],
+                // Only the hand-added debts are read, and the range then picks among their payments.
+                "collections on hand-added debts" => &[
+                    "SEARCH d USING COVERING INDEX debts_sale (sale_id=?)",
+                    "SEARCH p USING INDEX debt_payments_debt (debt_id=? AND occurred_at>? AND occurred_at<?)",
+                ],
+                "hand-added debts" => &["SEARCH debts USING INDEX debts_sale (sale_id=?)"],
+                "cashier collections" => &[
+                    "SEARCH p USING INDEX sale_payments_occurred (occurred_at>? AND occurred_at<?)",
+                    "SEARCH p USING INDEX debt_payments_debt (debt_id=? AND occurred_at>? AND occurred_at<?)",
+                ],
+                other => panic!("no plan is expected for the query {other}"),
+            };
+            for line in wanted {
+                assert!(lines.iter().any(|found| found == line), "{name}: {line}: {lines:?}");
+            }
+            assert!(
+                !lines.iter().any(|line| line.starts_with("SCAN ")),
+                "{name} reads a whole table: {lines:?}"
+            );
+        }
+    }
+
+    // A report with no period at all keeps the text of the old bounds: with every row to read,
+    // the bounded text is slower.
+    #[test]
+    fn a_report_with_no_period_keeps_the_text_without_the_range_form() {
+        use crate::time::bounds;
+        let open = |period: &DateBounds| Scope::new(period, None).sql.sale_totals;
+        let all_time = bounds(None, None, "allTime").expect("bounds");
+        let from_only = bounds(Some(5), None, "custom").expect("bounds");
+        let to_only = bounds(None, Some(5), "custom").expect("bounds");
+
+        assert!(!open(&all_time).contains("COALESCE(?1"));
+        assert!(open(&from_only).contains("COALESCE(?1"));
+        assert!(open(&to_only).contains("COALESCE(?1"));
+        for (name, sql) in ReportSql::new(false).named() {
+            assert!(!sql.contains("COALESCE(?1"), "{name}: {sql}");
+        }
+    }
 
     // The point of writing the date bounds with COALESCE: each kind of payment is searched in an
     // index for the range asked for only, and not read from the first payment ever made.

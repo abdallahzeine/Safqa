@@ -314,6 +314,19 @@ pub fn resolve(period: &Period, now: UtcMicros, clock: ShopClock) -> Result<Date
     bounds(from, to, label)
 }
 
+/// The SQL that keeps `column` inside a period: `?1` is its first instant (inclusive) and `?2` the
+/// end (exclusive), and a NULL leaves that side open. Every list and report that reads a period
+/// asks it this way. It is written with `COALESCE`, not as `(?1 IS NULL OR column >= ?1)`, because
+/// only this form lets SQLite search an index on `column` for just the range. The other form reads
+/// the whole table.
+pub fn range_sql(column: &str) -> String {
+    format!(
+        "{column} >= COALESCE(?1, {}) AND {column} < COALESCE(?2, {})",
+        i64::MIN + 1,
+        i64::MAX
+    )
+}
+
 /// Bounds from raw microseconds: `from` inclusive, `to` exclusive.
 pub fn bounds(from: Option<i64>, to: Option<i64>, label: &str) -> Result<DateBounds> {
     if matches!((from,to), (Some(a),Some(b)) if a >= b) {

@@ -1831,3 +1831,167 @@ fn a_new_shop_has_the_debts_created_index() {
         .expect("the debts_created index");
     assert_eq!(index, "CREATE INDEX debts_created ON debts(created_at, id)");
 }
+
+// ESSENTIALS-PLAN.md Phase 7 — "customers_list: same rows and balances, from one query". Every kind of
+// entry that moves a balance, and each customer's balance read the other way (the account that
+// `customer_update` replies with, and the ledger) must equal the one on the list.
+#[test]
+fn the_customer_list_balances_match_each_customers_own_balance_for_every_kind_of_entry() {
+    let mut shop = Shop::new();
+    let tea = shop.product("Tea", &[("Cup", "10.00")])[0];
+    let customer_of = |reply: &Value| reply["debt"]["customer_id"].as_i64().expect("customer id");
+    let by_id = |shop: &mut Shop, customer: i64, amount: &str| {
+        shop.call(
+            "debt_create",
+            json!({
+                "client_reference": Uuid::new_v4().to_string(),
+                "customer_id": customer,
+                "original_amount": amount,
+            }),
+        )
+        .expect("debt_create")
+    };
+    let pay = |shop: &mut Shop, debt: &Value, amount: &str| {
+        shop.receive(debt["debt"]["id"].as_i64().unwrap(), amount, "card")
+    };
+
+    // Ali owes on a credit sale and a hand-added debt, part paid. A second Ali has another phone.
+    shop.sell(&[(tea, 2, "10.00")], "0.00", "card", Some("Ali"));
+    let ali = shop.rows("debts_list", json!({"search": "Ali"})).unwrap()[0]["id"]
+        .as_i64()
+        .unwrap();
+    shop.receive(ali, "6.00", "card");
+    let second_ali = shop
+        .call("customer_create", json!({"name": "Ali", "phone": "079222"}))
+        .unwrap()["id"]
+        .as_i64()
+        .unwrap();
+    by_id(&mut shop, second_ali, "2.50");
+    shop.call(
+        "customer_update",
+        json!({"id": second_ali, "name": "Ali", "phone": "079222", "note": "", "credit_limit": "100.00"}),
+    )
+    .unwrap();
+
+    // Hala paid a debt in full. Sami has no debt at all.
+    let hala = shop.debt("Hala", "9.00");
+    pay(&mut shop, &hala, "9.00");
+    shop.call("customer_create", json!({"name": "Sami"})).unwrap();
+
+    // Omar: one credit sale cancelled, one an old shop left open on a cancelled sale, one debt by hand.
+    let cancelled = shop.sell(&[(tea, 1, "10.00")], "0.00", "card", Some("Omar"));
+    shop.cancel(&cancelled["sale"]["id"]).expect("cancel");
+    let left_open = shop.sell(&[(tea, 3, "10.00")], "0.00", "card", Some("Omar"));
+    shop.debt("Omar", "3.00");
+
+    // Dana has a credit sale of 40.00 with one cup returned (10.00 off her debt).
+    let dana_sale = shop.sell(&[(tea, 4, "10.00")], "0.00", "card", Some("Dana"));
+    shop.call(
+        "sale_return",
+        json!({
+            "id": dana_sale["sale"]["id"],
+            "lines": [{"item_id": dana_sale["sale"]["items"][0]["id"], "quantity": 1}],
+            "reason": "One cup back",
+            "client_reference": Uuid::new_v4().to_string(),
+        }),
+    )
+    .expect("return");
+
+    // Kareem's payment moves to Lina's debt; Maha's payment is reversed.
+    let kareem = shop.debt("Kareem", "10.00");
+    let lina = shop.debt("Lina", "8.00");
+    let moved = pay(&mut shop, &kareem, "4.00")["payment"]["id"].clone();
+    shop.call(
+        "debt_payment_move",
+        json!({"id": moved, "debt": lina["debt"]["id"], "reason": "Wrong account", "client_reference": Uuid::new_v4().to_string()}),
+    )
+    .expect("move");
+    let maha = shop.debt("Maha", "9.00");
+    let reversed = pay(&mut shop, &maha, "3.00")["payment"]["id"].clone();
+    shop.call(
+        "debt_payment_reverse",
+        json!({"id": reversed, "reason": "Wrong amount", "client_reference": Uuid::new_v4().to_string()}),
+    )
+    .expect("reverse");
+
+    // Nour is merged into Rami.
+    let nour = shop.debt("Nour", "6.00");
+    let rami = shop.debt("Rami", "5.00");
+    shop.call(
+        "customer_merge",
+        json!({"source": customer_of(&nour), "target": customer_of(&rami), "reason": "Same person", "client_reference": Uuid::new_v4().to_string()}),
+    )
+    .expect("merge");
+
+    // Rows an old shop can hold that the till never writes: a debt still open on a cancelled sale,
+    // and debts marked cancelled or paid with money left on them.
+    let pia = shop.debt("Pia", "5.00")["debt"]["id"].as_i64().unwrap();
+    let qais = shop.debt("Qais", "4.00")["debt"]["id"].as_i64().unwrap();
+    shop.debt("Qais", "1.00");
+    shop.stop();
+    let database = Connection::open(&shop.paths.database).expect("open the test shop");
+    database
+        .execute(
+            "UPDATE sales SET is_cancelled=1 WHERE id=?1",
+            [left_open["sale"]["id"].as_i64().unwrap()],
+        )
+        .expect("cancel the sale but leave its debt open");
+    for (debt, status) in [(pia, "cancelled"), (qais, "paid")] {
+        database
+            .execute("UPDATE debts SET status=?2 WHERE id=?1", params![debt, status])
+            .expect("mark the debt");
+    }
+    database.close().expect("close the test shop");
+    shop.start();
+    shop.login(OWNER, OWNER_PASSWORD);
+
+    let list = shop.call("customers_list", json!({})).expect("customers_list");
+    let rows = list.as_array().expect("a list");
+    let balance_of = |name: &str, phone: Option<&str>| {
+        let row = rows
+            .iter()
+            .find(|row| row["name"] == name && phone.is_none_or(|phone| row["phone"] == phone))
+            .unwrap_or_else(|| panic!("{name} is not on the list"));
+        row["balance"].as_str().unwrap().to_owned()
+    };
+    // What each customer truly owes.
+    for (name, owes) in [
+        ("Ali", "14.00"),
+        ("Hala", "0.00"),
+        ("Sami", "0.00"),
+        ("Omar", "3.00"),
+        ("Dana", "30.00"),
+        ("Kareem", "10.00"),
+        ("Lina", "4.00"),
+        ("Maha", "9.00"),
+        ("Rami", "11.00"),
+        ("Pia", "0.00"),
+        ("Qais", "1.00"),
+    ] {
+        assert_eq!(balance_of(name, None), owes, "{name}");
+    }
+    assert_eq!(balance_of("Ali", Some("079222")), "2.50");
+    assert_eq!(rows.len(), 12, "Nour is gone; both Alis are there");
+    assert!(rows.iter().all(|row| row["name"] != "Nour"));
+
+    // The same balance from the account `customer_update` replies with and from the ledger.
+    for row in rows {
+        let own = shop
+            .call(
+                "customer_update",
+                json!({"id": row["id"], "name": row["name"], "phone": row["phone"],
+                       "note": row["note"], "credit_limit": row["credit_limit"]}),
+            )
+            .expect("customer_update");
+        assert_eq!(own["balance"], row["balance"], "{row}");
+        let ledger = shop
+            .call("customer_ledger", json!({"customer_id": row["id"]}))
+            .expect("customer_ledger");
+        assert_eq!(ledger["total_remaining"], row["balance"], "{row}");
+    }
+
+    // A search keeps the rows and balances of the customers it finds, in the same order.
+    let found = shop.call("customers_list", json!({"search": "ali"})).unwrap();
+    let wanted: Vec<&Value> = rows.iter().filter(|row| row["name"] == "Ali").collect();
+    assert_eq!(found.as_array().unwrap().iter().collect::<Vec<_>>(), wanted);
+}

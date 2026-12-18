@@ -24,16 +24,20 @@ pub(crate) const SALE_HEADERS: &str = "SELECT s.id, s.order_number, s.occurred_a
     LEFT JOIN operation_receipts receipt ON receipt.client_reference=s.client_reference
         AND receipt.command='sale_create'";
 
-// The filters shared by the page and the summary. The date bounds are written with `COALESCE`
-// so that SQLite can search the `sales_occurred` index for the range, even when an end is open.
-const SALE_FILTERS: &str = "s.occurred_at >= COALESCE(?1, -9223372036854775807)
-      AND s.occurred_at < COALESCE(?2, 9223372036854775807)
+// The filters shared by the page and the summary. The date bounds use `time::range_sql`, so that
+// SQLite can search the `sales_occurred` index for the range, even when an end is open.
+fn sale_filters() -> String {
+    format!(
+        "{}
       AND (?3 IS NULL OR s.status=?3) AND (?4 IS NULL OR s.method=?4)
       AND (?5 IS NULL OR s.is_cancelled=?5)
       AND (?6 IS NULL OR instr(CAST(s.order_number AS TEXT), lower(?6)) > 0
                       OR instr(lower(u.username), lower(?6)) > 0
                       OR EXISTS(SELECT 1 FROM debts d JOIN customers c ON c.id=d.customer_id WHERE d.sale_id=s.id
-                                AND (instr(lower(c.name), lower(?6)) > 0 OR instr(c.phone, ?6)>0)))";
+                                AND (instr(lower(c.name), lower(?6)) > 0 OR instr(c.phone, ?6)>0)))",
+        time::range_sql("s.occurred_at")
+    )
+}
 
 // A sale counts unless it is cancelled and has no cancel record (an old cancelled sale): the
 // rule of the sales report, and the one History used on the rows it had loaded.
@@ -42,20 +46,22 @@ const SALE_COUNTS: &str =
 
 // The count of every sale the filters find, how many of them count, and what those add up to.
 fn summary_sql() -> String {
+    let filters = sale_filters();
     format!(
         "SELECT COUNT(*),
                 COALESCE(SUM(CASE WHEN {SALE_COUNTS} THEN 1 END), 0),
                 COALESCE(SUM(CASE WHEN {SALE_COUNTS} THEN s.total_cents END), 0)
          FROM sales s LEFT JOIN users u ON u.id=s.created_by
-         WHERE {SALE_FILTERS}"
+         WHERE {filters}"
     )
 }
 
 // Only ids: no receipt text and no child rows are read for the rows that are sorted or skipped.
 fn page_ids_sql(order: &str) -> String {
+    let filters = sale_filters();
     format!(
         "SELECT s.id FROM sales s LEFT JOIN users u ON u.id=s.created_by
-         WHERE {SALE_FILTERS}
+         WHERE {filters}
          ORDER BY {order}, s.id ASC LIMIT ?7 OFFSET ?8"
     )
 }

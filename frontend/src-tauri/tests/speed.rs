@@ -1351,6 +1351,10 @@ fn speed_of_every_screen_read_on_a_big_shop() {
     assert!(plan.sales < 100_000 || today_report["summary"]["order_count"].as_i64().unwrap() > 0);
     timed(&mut shop, &mut results, g, "sales_report this_week", "sales_report", json!({"preset": "this_week"}), 1);
     timed(&mut shop, &mut results, g, "sales_report this_month", "sales_report", json!({"preset": "this_month"}), 1);
+    // The app has no "this year" button: the owner types the two dates. The short range is the
+    // last seven days; the year is the one the shop is in.
+    timed(&mut shop, &mut results, g, "sales_report custom range 2026-12-11..2026-12-18", "sales_report", json!({"from_date": "2026-12-11", "to_date": "2026-12-18"}), 1);
+    timed(&mut shop, &mut results, g, "sales_report custom year 2026-01-01..2026-12-31", "sales_report", json!({"from_date": "2026-01-01", "to_date": "2026-12-31"}), 1);
     timed(&mut shop, &mut results, g, "sales_report this_month + cashier", "sales_report", json!({"preset": "this_month", "cashier_id": cashier_id}), 1);
     timed(&mut shop, &mut results, g, "sales_report one shift (yesterday)", "sales_report", json!({"shift_id": yesterday_session}), 1);
     let all_report = timed(&mut shop, &mut results, g, "sales_report all time (also Settings 'count sales')", "sales_report", json!({}), 1);

@@ -912,6 +912,94 @@ fn cashier_filtered_report_isolates_sales_returns_collections_and_manual_debts_p
     assert_eq!(all_report["manual_debts"]["total"], "8.00");
 }
 
+// ESSENTIALS-PLAN.md Phase 7 — "Reports read only the period asked for. The figures do not change."
+// A report with no period (All time) and one with a period are written differently in SQL. They
+// must still agree: a period that holds every sale, or only one open end, gives the same figures.
+#[test]
+fn a_report_gives_the_same_figures_with_no_period_a_wide_period_or_one_open_end() {
+    // Everything but the period's own label and dates, which differ by design.
+    fn figures(report: &Value) -> Value {
+        let mut report = report.clone();
+        for field in ["period_label", "from_date", "to_date"] {
+            report.as_object_mut().unwrap().remove(field);
+        }
+        report
+    }
+    let mut shop = Shop::new();
+    shop.add_cashier("sara");
+    let tea = shop.product("Tea", &[("Cup", "10.00")])[0];
+    let users = shop.call("users_list", json!({})).expect("users");
+    let id_of = |name: &str| users.as_array().unwrap().iter().find(|u| u["username"] == name).unwrap()["id"].clone();
+    let (owner_id, sara_id) = (id_of(OWNER), id_of("sara"));
+
+    // Day one: the owner sells for cash, by card and on credit, and adds a debt by hand.
+    shop.freeze_clock("2026-06-15T09:00:00.000000Z");
+    shop.open_drawer("50.00");
+    let cash_sale = shop.sell(&[(tea, 3, "10.00")], "30.00", "cash", None);
+    shop.sell(&[(tea, 2, "10.00")], "20.00", "card", None);
+    shop.sell(&[(tea, 4, "10.00")], "10.00", "cash", Some("Zaid"));
+    let hala_debt = shop.debt("Hala", "12.00")["debt"]["id"].as_i64().unwrap();
+    // Sara sells one more and collects on the credit sale.
+    shop.login("sara", "password2");
+    shop.sell(&[(tea, 1, "10.00")], "10.00", "card", None);
+    let zaid_debt = shop.rows("debts_list", json!({"search": "Zaid"})).unwrap()[0]["id"].as_i64().unwrap();
+    shop.receive(zaid_debt, "7.00", "cash");
+
+    // Day two: Sara collects on both debts, the owner returns one cup, cancels a sale and
+    // reverses one of the collections.
+    shop.freeze_clock("2026-06-16T09:00:00.000000Z");
+    shop.receive(zaid_debt, "5.00", "cash");
+    let on_hala = shop.receive(hala_debt, "4.00", "card")["payment"]["id"].clone();
+    shop.login(OWNER, OWNER_PASSWORD);
+    let item = cash_sale["sale"]["items"][0]["id"].as_i64().unwrap();
+    shop.call(
+        "sale_return",
+        json!({
+            "id": cash_sale["sale"]["id"], "lines": [{"item_id": item, "quantity": 1}],
+            "reason": "One cup back", "client_reference": Uuid::new_v4().to_string(),
+        }),
+    )
+    .expect("return");
+    let late = shop.sell(&[(tea, 5, "10.00")], "50.00", "card", None);
+    shop.cancel(&late["sale"]["id"]).expect("cancel");
+    shop.call(
+        "debt_payment_reverse",
+        json!({"id": on_hala, "reason": "Wrong amount", "client_reference": Uuid::new_v4().to_string()}),
+    )
+    .expect("reverse");
+
+    for cashier in [None, Some(owner_id), Some(sara_id)] {
+        let ask = |mut period: Value| {
+            if let Some(id) = &cashier {
+                period["cashier_id"] = id.clone();
+            }
+            period
+        };
+        let mut shop_report = |period: Value| shop.call("sales_report", ask(period)).expect("sales_report");
+        let all_time = shop_report(json!({}));
+        for period in [
+            json!({"from_date": "2026-01-01", "to_date": "2026-12-31"}),
+            json!({"from_date": "2026-01-01"}),
+            json!({"to_date": "2026-12-31"}),
+            json!({"preset": "allTime"}),
+        ] {
+            assert_eq!(
+                figures(&shop_report(period.clone())),
+                figures(&all_time),
+                "cashier {cashier:?}, period {period}"
+            );
+        }
+        if cashier.is_none() {
+            // The figures are real, not an empty report that is equal to itself.
+            assert_eq!(all_time["summary"]["order_count"], 5);
+            assert_eq!(all_time["returns"]["count"], 2);
+            assert_eq!(all_time["manual_debts"]["total"], "12.00");
+            assert_eq!(all_time["collections"]["total"], "12.00");
+            assert_eq!(all_time["by_cashier"].as_array().unwrap().len(), 2);
+        }
+    }
+}
+
 // ESSENTIALS-PLAN.md Phase 6 — "One shop time" & "Day end for late shops"
 // Bad day-end values, the 02:00 window with its printed From/To rows, calendar-day dates, a bad time
 // zone and the refused `utc_offset_minutes` are checked in `the_day_end_keeps_a_late_night_in_the_same_report_day`

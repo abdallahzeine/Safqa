@@ -267,14 +267,34 @@ pub fn customers_list(store: &Store, body: Value) -> Result<Vec<Account>> {
         Gate::Staff,
     )?;
     let accounts = {
-        let mut statement = tx.prepare(
-            "SELECT id FROM customers WHERE ?1 IS NULL OR instr(lower(name), lower(?1))>0
-               OR instr(COALESCE(phone,''), ?1)>0 ORDER BY lower(name), id",
-        )?;
+        // Every balance comes from one grouped query, not one query for each customer. Only the
+        // customers that are shown are added up.
+        let mut statement = tx.prepare(&format!(
+            "WITH shown AS (
+                 SELECT id, name, phone, note, credit_limit_cents FROM customers
+                 WHERE ?1 IS NULL OR instr(lower(name), lower(?1))>0
+                    OR instr(COALESCE(phone,''), ?1)>0)
+             SELECT c.id, c.name, c.phone, c.note, c.credit_limit_cents, COALESCE(owed.total, 0)
+             FROM shown c LEFT JOIN (
+                 SELECT d.customer_id, SUM(d.remaining_balance_cents) AS total FROM debts d
+                 WHERE d.customer_id IN (SELECT id FROM shown) AND {OWED_DEBT}
+                 GROUP BY d.customer_id) owed ON owed.customer_id=c.id
+             ORDER BY lower(c.name), c.id"
+        ))?;
         let mut rows = statement.query([request.input.search.as_deref().map(str::trim)])?;
         let mut accounts = Vec::new();
         while let Some(row) = rows.next()? {
-            accounts.push(account(&tx, Id::new(row.get(0)?)?)?);
+            accounts.push(Account {
+                id: Id::new(row.get(0)?)?,
+                name: row.get(1)?,
+                phone: row.get(2)?,
+                note: row.get(3)?,
+                credit_limit: row
+                    .get::<_, Option<i64>>(4)?
+                    .map(Money::from_cents)
+                    .transpose()?,
+                balance: format_cents(i128::from(row.get::<_, i64>(5)?)),
+            });
         }
         accounts
     };
@@ -418,11 +438,15 @@ pub(crate) fn resolve(tx: &Transaction<'_>, id: Option<Id>, name: &str) -> Resul
     Id::new(id)
 }
 
+// A debt counts toward what a customer owes while it is open and its sale, if it has one, is not
+// cancelled (`d` is the debt). The one customer's balance and the list's grouped one share it.
+const OWED_DEBT: &str = "d.status='open'
+    AND NOT EXISTS(SELECT 1 FROM sales s WHERE s.id=d.sale_id AND s.is_cancelled=1)";
+
 fn balance(tx: &Transaction<'_>, id: Id) -> Result<i128> {
-    let mut statement = tx.prepare(
-        "SELECT remaining_balance_cents FROM debts d WHERE customer_id=?1 AND status='open'
-           AND NOT EXISTS(SELECT 1 FROM sales s WHERE s.id=d.sale_id AND s.is_cancelled=1)",
-    )?;
+    let mut statement = tx.prepare(&format!(
+        "SELECT d.remaining_balance_cents FROM debts d WHERE d.customer_id=?1 AND {OWED_DEBT}"
+    ))?;
     let mut rows = statement.query([id.value()])?;
     let mut balance = 0;
     while let Some(row) = rows.next()? {
