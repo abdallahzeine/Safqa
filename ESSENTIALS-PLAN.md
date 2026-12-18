@@ -425,3 +425,166 @@ Before the last step, Rust passed 240 tests (8 in the library, 232 in the 16 tes
 Known follow-ups. The time zone list comes from the browser, so it could include a name the back end does not know, and Save would refuse it. Error messages outside the sale screen show a credit-limit amount without the currency, and only checkout can raise that error today.
 
 Last step of Phase 6. Sales reports, the report and statement documents (`document_get` and `print_document`) and the plain-text `debt_statement` are now owner-only, as the spec says, and a cashier gets `forbidden`. Receipts, return receipts and the drawer close-out stay open to cashiers, and the test print stays owner-only. The Reports page is hidden from cashiers and the Statement button on Debts is shown to the owner only. The report year list now follows the shop clock, through `yearInZone`. The two ignored tests now run and pass, and no other test had to change. Rust passed 242 tests with 0 failures and 2 ignored, and both ignored tests are the manual printer tests. Vitest passed 171 in 41 files. TypeScript passed. ESLint reported the same 1 warning and Clippy the same 17.
+
+## Phase 7: Speed
+
+Step 7a came first: measure, then write the contracts from the numbers. The timing test is `frontend/src-tauri/tests/speed.rs`. It is ignored in normal runs. Run it with `cargo test -j 2 --release --test speed -- --ignored --nocapture`, and without `--release` for debug numbers. It builds a busy three-year shop in a temporary folder with SQL in one transaction, starts the real app on it, and times every read command the screens use: the median of 5 runs after 1 warm-up (fewer for the slow ones), with the row count and the JSON size. It also times the same SQL alone, times the whole-database checks, tries the rewrites this phase proposes, and prints the query plans. `SAFQA_SPEED_SALES` shrinks the shop for a quick try.
+
+The shop has 149,899 sales over 1,096 days (about 137 a day), 281,940 sale lines, 15,578 debts, 3,988 collections, 4,434 returns and cancels, 1,096 drawer sessions, 96,544 cash movements, 600 products and 400 customers. The file is 307.8 MB. The audit log holds 184,178 entries, not the 30,000 first assumed, because the app writes one audit entry for every sale, debt, collection, return, cancel and drawer action, and the test copies that. The app accepts the generated file: it starts on it, and it reads back the saved receipt of every generated sale. Building the shop takes 9 s in release and 15 s in debug.
+
+What the numbers show (release medians; the full table is under Measurements):
+
+1. **Four commands return every row ever.** `sales_list` with no filter takes 4.2 s and ships 124 MB. A custom year takes 1.3 s. `debts_list` takes 112 ms. `audit_list` with no limit takes 370 ms and 42 MB. `payments_history` for all time takes 272 ms. A sale costs 22 to 28 µs to read with its items, payments and returns, so a page of 50 costs about 1 ms.
+2. **Two screens ask for everything they do not need.** The customer panel on Debts loads every sale in the shop only to show item names under each debt: 4.2 s and 124 MB each time a customer is opened. The Move payment dialog loads all 13,610 open debts to fill one choice list.
+3. **Reports are slow for the wrong reason.** A report for Today takes 58 ms, as long as one for This month, because the date bounds are written so SQLite cannot use the date index and every report query reads the whole table. With bounds the index can use, the same queries take 0.1 to 0.2 ms each. A report for All time takes 371 ms and stays near that, because it must read every sale.
+4. **The customer list takes 59 ms** because it runs one balance query for each of the 400 customers.
+5. **The two biggest numbers are not lists.** The app takes 14.1 s to start on this shop. The first write of each shop day takes 23.1 s, because it makes the daily copy before it saves anything. Debug and release give the same figures, so the time is inside SQLite's own code. One full check of the file takes about 2.9 s (`integrity_check` 2.6 s and `foreign_key_check` 0.3 s), which is 9.4 ms for each MB. Start runs three full checks and the daily copy runs six. A shop of 30 MB pays a tenth of these times.
+6. **Every other command a screen uses is under 10 ms in release**, except those named in Measurements.
+
+Required behavior:
+
+1. **One paging shape.** Every paged command takes two more optional inputs and returns one object.
+   - Input `limit` is a whole number from 1 to 200 and defaults to 50. Input `offset` is a whole number from 0 up and defaults to 0.
+   - The output is `{"rows": [...], "next_offset": number or null}`. `rows` holds at most `limit` rows in the command's own order. `next_offset` is `offset` plus the number of rows returned when at least one more row exists, and `null` on the last page. The command reads `limit + 1` rows to know this. It never counts the whole list.
+   - It is an offset and not a keyset cursor, because the same offset works under every `ordering` (six for sales, eight for debts) while a cursor would need a different key for each, and a row added while a list is open moves later pages by one at most, which the screens absorb by not showing a row twice and by going back to the first page on every reload.
+   - Pages are 50 rows because one page then costs about 1 ms to read and fits a screen of results. The most is 200, about 5 ms and 160 KB.
+   - `sales_list`, `debts_list`, `audit_list` and `payments_history` are paged. Nothing else changes shape.
+2. **History shows 50 sales and a Load more button.**
+   - History opens on Today as now and shows the first 50 sales of the chosen period, search and filters. While `next_offset` is not null a **Load more** button adds the next 50 below. A sale already on screen is not added twice.
+   - Choosing a period or a filter, typing a search, and finishing a return or a cancel all go back to the first page.
+   - "Total orders" and "Total revenue" still cover the whole chosen period and filters, not only the rows loaded, so they come from the server (`summary`) and stay put while more rows load.
+   - **All time** no longer sends the whole shop.
+3. **The customer panel on Debts stops loading every sale.** Each debt in a customer's ledger carries its sale's items, and the panel shows those. `DebtsPage` no longer calls `allSales`.
+4. **The Move payment dialog finds a debt by search.** It has a search box for a customer's name or phone and shows at most 20 matching open debts, newest first, without the debt the payment is leaving. Typing reloads the list after a short pause. With nothing typed it shows the 20 newest open debts, and a line under the list says to type a name or phone to narrow it.
+5. **The activity log on Users shows 50 entries and a Load more button.** Load more goes back through the whole log, so the log is no longer cut at the newest 200 (`docs/current-problems-in-app.md`, section B, row 6).
+6. **Payment history is paged in Rust, `contracts.ts` and `client.ts`.** No screen shows it yet, so it has no screen work.
+7. **Reports read only the period asked for.** The figures do not change. Reports for Today, This week, This month, a custom range, one cashier and one shift read only that range. A report for All time keeps reading everything and stays near 370 ms. Reports opens on Today, so All time is an occasional choice.
+8. **The customer list gets every balance in one query.** The list and the balances do not change.
+9. **Start and the first write of a day stop repeating the full check.** The safety does not change: a file that fails a full check is still refused at start, and a daily copy that fails a full check still stops the write with the same warning. What changes is how many times the full check runs on the same data.
+10. **Left as they are, with the number that would change that.** Each is under 10 ms today.
+    - `products_list` (1.7 ms, 600 products), `variants_list`, `users_list` and `settings_get`: revisit if one passes 25 ms.
+    - `customer_ledger` entries (3.1 ms and 116 KB for the customer with 543 debts and 679 entries): revisit if the biggest customer passes 15 ms or 300 KB.
+    - `register_sessions` (2.7 ms, 1,096 rows, 404 KB; 365 rows are added a year): revisit at 10 ms.
+    - `register_movements` without a `session` reads every movement ever (146 ms, 19 MB). No screen asks for it, because Drawer always passes a session. Nothing may start calling it without one.
+    - `debts_outstanding` (15 ms for 400 customers) has no screen.
+    - A report for All time (371 ms): revisit if it passes 1 s.
+11. **Tests, spec and checks.**
+    - Tests first (rule 2): paging tests for each command, listed in the contracts below.
+    - Update the owner sections of `docs/level-understanding.md` in plain English: "2. See who owes money and record their payments" (the customer panel and the Move payment search), "5. Look back at old sales and cancel one" (History shows 50 and Load more, totals cover the whole period), and "6. Manage cashiers" (the log pages and is no longer cut at 200). Section "7. Back up the shop data" stays true as written.
+    - Rule 5 does not apply: no command is added or renamed. Three client methods are renamed (see below). Regenerate the wire samples with `SAFQA_UPDATE_WIRE=1`.
+    - Run the speed test again in release at the end and put the new numbers in `### Done` next to the targets. Compare numbers only from one run: on this PC two runs of the same build were 1.7 times slower than the first two, for a reason not found (CPU load was 8% when checked).
+
+### Function contracts
+
+| Function / command | Input | Exact output or error |
+|---|---|---|
+| Paging fields | Optional `limit` and `offset` on `sales_list`, `debts_list`, `audit_list` and `payments_history` | `limit` is a whole number 1 to 200, default 50. `offset` is a whole number 0 or more, default 0. A `limit` of 0, above 200, a fraction or text returns `validation` with field `limit` and the message "Use a limit from 1 to 200." A negative, fractional or text `offset` returns `validation` with field `offset` and the message "Use a whole number from 0 up." An `offset` past the end returns `{"rows": [], "next_offset": null}`. |
+| Page output | Any paged command | `{"rows": [...], "next_offset": number or null}`. `rows` has at most `limit` rows in the command's order. `next_offset` is `offset + rows.length` when another row exists after the page, else `null`. The command selects `limit + 1` rows and drops the extra one. No count of the whole list is made. |
+| `sales_list` | Existing period, `search`, `ordering`, `status`, `method`, `is_cancelled`, plus `limit` and `offset` | `{"rows": [Sale...], "next_offset", "summary"}`. Each `Sale` is exactly what a row is today. `summary` is `{"order_count": number, "total_sales": "1234.50"}` when `offset` is 0, and `null` on later pages. It covers every sale that matches the filters, not just the page, and counts every sale except an old cancelled sale that has no cancel record (the rule the report uses, and the one History used on its loaded rows). `order_count` is that count and `total_sales` is the sum of those sales' `total`. With no sale it is `{"order_count": 0, "total_sales": "0.00"}`. Default order is unchanged: newest first, ties by id. **Target, release median on the speed shop:** first page for Today, This week, This month, or All time with no search, 15 ms or less for the first three and 60 ms or less for All time (the summary over 150,000 sales is most of that; the page itself is under 2 ms); a later page 10 ms or less; All time with a search, 200 ms or less (a search that finds fewer than a page reads every sale once for the summary and once more for the page, about 130 ms and 115 ms in the slower run; 94 and 128 ms for the two searches measured today include their rows); any other `ordering`, 100 ms or less. |
+| `sales_list` queries | Same | Step 1 selects only `s.id` with the same filters and order, `LIMIT limit+1 OFFSET offset`, with no receipt text and no child rows. Step 2 reads the full header (`SALE_HEADERS`, with the receipt text), items, payments and returns for the ids of the page only. The date bounds are written `s.occurred_at >= COALESCE(?1, -9223372036854775807) AND s.occurred_at < COALESCE(?2, 9223372036854775807)` so the plan is `SEARCH s USING INDEX sales_occurred (occurred_at>? AND occurred_at<?)`. The summary is one aggregate query with the same filters, run only when `offset` is 0; on that first page it runs first, and when it finds no sale the page query is skipped. Measured in the test: page 1 over All time 0.2 ms (the header query for the whole list took 1,476 ms in that run); page 5 0.5 ms; ordering `-total` with ids first 41 ms against 1,159 ms with the full header in the sort. |
+| `debts_list` | Existing `search`, `status`, `ordering`, plus `limit` and `offset` | `{"rows": [Debt...], "next_offset"}`. Each `Debt` is what a row is today, including the "reads as cancelled" status. Default order is unchanged (`-created_at`). **Target:** first page of 50, 10 ms or less (0.1 to 0.4 ms in the test with the new index); a search that finds fewer than a page, 150 ms or less (every debt is read once); the orderings `original_amount`, `remaining_balance` and `customer_name` still read and sort the matching debts, about 120 ms, and no screen uses them. |
+| Migration 8 `0008_speed_indexes.sql` | Existing databases | Adds `CREATE INDEX debts_created ON debts(created_at, id);` and nothing else. Index build took 13 ms on 15,578 debts. The schema version, the migration list with its hash, and the expected-schema text move to version 8. Old shops upgrade in place with the existing pre-upgrade copy. Restoring an older backup upgrades it the same way. Legacy import still works. |
+| `audit_list` | Existing `action`, `entity_type`, `user`, `search`, plus `limit` and `offset`. `limit` now means 1 to 200, default 50. | `{"rows": [AuditEntry...], "next_offset"}`, newest first as today. A call with no `limit` returns 50 rows, no longer the whole log. **Target:** first page 5 ms or less (0.1 ms in the test); the page at offset 50,000 100 ms or less (58 ms); a search that matches nothing over the whole log 200 ms or less (149 ms; every entry is read once). |
+| `payments_history` | Existing `preset`, `from_date`, `to_date`, `method`, plus `limit` and `offset` | `{"rows": [UnifiedPayment...], "next_offset"}`, newest first as today. The date bounds use the `COALESCE` form above. Each half of the union (sale payments, debt payments on manual debts) is first cut to `offset + limit + 1` rows in its own order, then the two are merged, ordered and cut to the page. **Target:** first page 20 ms or less (0.6 ms in the test against 113 ms for the whole-list query). |
+| `customer_ledger` | Existing `customer` or `customer_id` | Not paged. Each entry with `kind: "debt"` gains `items`: the items of its sale, each exactly a `sales_list` item (`id`, `sale_id`, `product_id`, `product_name`, `variant_id`, `variant_name`, `unit_price`, `quantity`, `line_total`), in item order. `items` is `[]` when the debt has no sale. Payment entries do not change. `debt_count`, `payment_count` and `total_remaining` still cover the whole customer. The statement document does not read the items. **Target:** 15 ms or less for the customer with 543 debts (3.1 ms now). |
+| `customers_list` | Existing `search` | Same rows and balances, from one query that groups open debts by customer (a debt on a cancelled sale still does not count). **Target:** 30 ms or less (59 ms now; the grouped query took 23 ms where the per-customer version took 100 ms in the same run). |
+| `sales_report`, `document_get` report | Existing | Same figures. Every query with a date bound (sales, sale items through their sale, returns and their lines, sale payments, debt payments, hand-added debts, the per-cashier queries) uses the `COALESCE` form above, so each reads only its range. When neither bound is given (All time) the old text without bound terms runs, because the bounded text is slower for that case (147 ms against 90 ms for the item query). **Target:** Today, This week, This month, a custom range, one cashier and one shift 15 ms or less (58 to 65 ms now; the report queries for Today took 0.1 to 0.2 ms each in the test); All time 450 ms or less (371 ms now). |
+| `Store::startup`, `db::open_existing` | A database file | Same results and the same recovery reasons. The full check (`integrity_check`, `foreign_key_check`, schema, identity) runs once, on the inspection copy as now. The check after opening the live file and the check after configure or migrate run only the light checks: application id, schema version and text, applied migrations, identity compared with the one inspected. First time every step of `Store::startup` with a timer and put the table in `### Done`, because only about 9 of the 14 s are explained by the three full checks. **Target:** app start 10 s or less on the speed shop (14.1 s now; dropping two of three full checks saves about 5.8 s). |
+| Daily copy (`write_copy`, `create_snapshot`, `copy_snapshot`, `verify_closed`) | Source database, shop day | Same copy, same file name, same marker. The full check runs once, on the finished copy under its final name, together with the SHA-256 and identity match and the table-by-table content compare. The source before copying, the copy right after the page copy (two checks) and the copy before its rename run only the light checks. A copy that fails still returns the same error and still blocks the write. **Target:** the first write of a shop day 12 s or less on the speed shop (23.1 s now; six full checks are about 17.4 s of it, two SHA-256 reads 0.4 s, and the page copy with the content compare about 5.3 s by subtraction; keeping one full check leaves about 8.6 s). |
+| `contracts.ts` | Wire shapes | A shared `page(row)` schema `{rows, next_offset: uint32 or null}`, and a shared `paging` field set (`limit` 1 to 200, `offset` uint32), both strict. `sales_list` outputs `page(sale)` plus `summary` (`{order_count: uint32, total_sales: wire money}` or null). `debts_list` outputs `page(debt)`, `audit_list` `page(auditEntry)`, `payments_history` `page(unifiedPayment)`. The ledger debt entry gains `items: saleItem.array()`. |
+| `client.ts` | Calls | `allSales`, `allDebts` and `allAudit` are renamed `salesPage`, `debtsPage` and `auditPage`, because they no longer return everything. `paymentsHistory` keeps its name and returns the page. Each takes the filters plus `limit` and `offset`. |
+| `usePagedLoad` in `hooks.ts` | A function that fetches one page for an `offset` | Returns `rows`, `nextOffset`, `loading`, `error`, `loadMore()` and `reload()`. `loadMore` appends the next page and skips a row whose `id` is already shown. `reload()` and any change of the fetch function go back to offset 0 and replace the rows. A late reply for an old filter is dropped. |
+| History screen | Filters, search, period | Uses `usePagedLoad` with `limit` 50, the Load more button, the summary for the two figures, `common.loadMore` in `en.ts` and `ar.ts`. After a return or cancel it reloads from the first page; the details window keeps the sale from the reply. |
+| Debts screen | Customer | The ledger load is `getCustomerHistory` only. The Move payment dialog has the search box and the hint line (`debts.moveSearchHint` in `en.ts` and `ar.ts`) and calls `debtsPage({status: 'open', search, limit: 21})`, drops the debt being moved and shows at most 20. |
+| Users screen | None | Uses `usePagedLoad` over `auditPage({limit: 50})` with the Load more button. A search box for the log is not part of this phase. |
+| Settings screen | Currency change | The check "is there any sale" calls `salesPage({limit: 1})` and reads `rows.length`, in place of a full All time report (371 ms). It still asks the owner to confirm when there is at least one sale. |
+| Tests | Rust and Vitest | Rust: for each paged command, the first page, a middle page, the last page (`next_offset` null), an `offset` past the end, `limit` 0 and 201, `offset` -1, a row count that is an exact multiple of the limit (the last page then has `next_offset` null, never an empty extra page), and the same order across pages for every `ordering`. `sales_list`: `summary` on page 1 equals the old client-side sums for the same filters (including an old cancelled sale with no cancel record, which is left out) and is null on page 2. `customer_ledger`: items on a debt with a sale, `[]` on a manual debt. A test that `customers_list` balances equal the old per-customer balances, with a cancelled-sale debt and a paid debt. Report figures for Today, a range, a cashier and a shift equal the figures before the change on the same data. Vitest: the `page` schema, `usePagedLoad` (append, skip repeats, reset on reload, drop a late reply), and the History, Users and Move dialog screens. About 53 Rust call sites of `sales_list` (13 test files), 23 of `audit_list` (5 files) and the `debts_list` and `payments_history` ones read `rows` after the change; give `tests/common` one helper that returns `rows` so the old assertions stay. |
+| `speed.rs` | None | Stays in the repository, ignored. Add the paged calls to it when this phase is built, with the same row-count checks, so the "after" numbers come from the same test. |
+
+### Order of work
+
+Do them in this order, one commit-sized step at a time, running the speed test after each of the first three. (1) The shared paging shape with `sales_list` and the History screen, plus the ledger `items` and the end of `allSales` in Debts. (2) `debts_list` with migration 8 and the Move dialog, then `audit_list` with Users, then `payments_history`. (3) The date bounds in reports, then `customers_list`. (4) Start and the daily copy last, because they touch the safety checks: show the step timings before changing anything.
+
+### Measurements
+
+Run on the release and debug builds of one PC (i9-12900H, 32 GB, local SSD), on the shop described above. Times are medians in milliseconds, JSON is the size of the reply as text. The release column is the first of two matching runs: the second run was within 11% of it on every row of 5 ms or more (median ratio 1.02; start 13.6 s, first write 23.4 s). Three later runs on the same build were 1.4 to 2.1 times slower (median 1.8) in everything, including the building of the shop (13 s instead of 9 s) and the start (25.4 to 25.9 s). Their numbers are used below only for comparisons inside one run, and they are labelled "slower run". The time to parse the reply in the screen and to draw 150,000 rows was not measured, so the real wait on History All time is longer than shown.
+
+| Command and input | Debug ms | Release ms | Rows | JSON KB |
+|---|---|---|---|---|
+| `sales_list` Today (History start) | 9.0 | 6.9 | 36 | 30 |
+| `sales_list` This week | 52.4 | 22.0 | 584 | 484 |
+| `sales_list` This month | 190.3 | 71.0 | 2,363 | 1,965 |
+| `sales_list` This month, ordering `-total` | 197.4 | 78.7 | 2,363 | 1,965 |
+| `sales_list` This month, search "Ahmad" | 8.9 | 7.8 | 13 | 11 |
+| `sales_list` This month, status debt | 13.3 | 8.9 | 96 | 69 |
+| `sales_list` All time, search "12345" | 111.3 | 93.9 | 260 | 205 |
+| `sales_list` All time, search "Ahmad" | 185.9 | 128.1 | 1,173 | 933 |
+| `sales_list` custom year 2026 | 3,728 | 1,318 | 48,075 | 39,711 |
+| `sales_list` All time, no filter (History All time, Debts panel) | 11,978 | 4,197 | 149,899 | 123,660 |
+| `customers_list` | 56.4 | 58.6 | 400 | 42 |
+| `customers_list` with search | 4.5 | 4.5 | 20 | 2 |
+| `customer_ledger`, customer with 543 debts | 5.1 | 3.1 | 679 | 116 |
+| `customer_ledger`, a typical customer | 0.3 | 0.2 | 44 | 8 |
+| `debts_list`, no filter | 177.0 | 111.9 | 15,578 | 5,162 |
+| `debts_list`, open (Move dialog) | 150.6 | 97.4 | 13,610 | 4,104 |
+| `debts_list`, open, search "Ahmad" | 66.6 | 63.2 | 1,092 | 328 |
+| `debts_outstanding` | 21.1 | 15.0 | 400 | 48 |
+| `debt_get` | 0.1 | 0.1 | 1 | 0.3 |
+| `products_list` (no filter, active only, search) | 4.3, 4.1, 0.8 | 1.7, 1.6, 0.7 | 600, 574, 30 | 198, 189, 10 |
+| `variants_list` active | 2.0 | 0.9 | 957 | 85 |
+| `users_list`, `settings_get` | 0.2, 0.1 | 0.2, 0.1 | 4, 7 | 0.4, 0.5 |
+| `audit_list` limit 200 (Users page) | 1.0 | 0.5 | 200 | 46 |
+| `audit_list` limit 200 with search, entity type, user | 7.2, 2.7, 1.1 | 6.9, 2.2, 0.5 | 200 | 46 |
+| `audit_list` no limit | 812.8 | 370.0 | 184,178 | 41,643 |
+| `payments_history` Today | 9.0 | 8.2 | 39 | 8 |
+| `payments_history` This month | 18.7 | 12.2 | 2,332 | 504 |
+| `payments_history` All time | 657.8 | 271.7 | 147,911 | 31,663 |
+| `sales_report` Today | 59.4 | 58.4 | 1 | 3 |
+| `sales_report` This week, This month | 61.1, 67.8 | 59.3, 64.7 | 1 | 3 |
+| `sales_report` This month for one cashier, one shift | 62.4, 59.6 | 60.9, 58.4 | 1 | 2 to 3 |
+| `sales_report` All time | 587.1 | 370.9 | 1 | 3 |
+| `document_get` report This month, All time | 68.3, 593.5 | 63.8, 368.1 | 60, 58 lines | 5 |
+| `register_current` | 0.3 | 0.2 | 1 | 0.5 |
+| `register_sessions` | 7.3 | 2.7 | 1,096 | 404 |
+| `register_movements` one shift (27 and 93 rows) | 0.2, 0.4 | 0.1, 0.2 | 27, 93 | 6, 18 |
+| `register_movements` with no shift (no screen asks) | 380.1 | 145.9 | 96,544 | 19,260 |
+| `document_get` receipt, return receipt, close-out | 0.4, 0.3, 0.2 | 0.2, 0.2, 0.1 | 15 to 20 lines | 1 |
+| `document_get` statement, customer with 543 debts | 4.7 | 3.3 | 688 lines | 61 |
+| `sale_create` later in the day (card, cash) | 7.0, 6.1 | 5.2, 5.3 | 1 | 0 |
+| `sale_create`, first write of a shop day | 23,685 | 23,127 | 1 | 0 |
+| App start on the shop | 13,400 | 14,100 | | |
+
+Why each release number over 100 ms is slow:
+
+1. `sales_list` All time (4,197 ms) and custom year (1,318 ms). Row count. It returns 149,899 sales (48,075 for the year), each read with its items, payments and returns and its receipt text parsed back, about 28 µs a sale. The header query alone takes 776 ms, mostly because it reads every sale's saved receipt text (with ids only the same scan took 41 ms against 1,159 ms with the receipt text, in one slower run). The child queries, the receipt parsing and building the reply are the other 3.2 s by subtraction, and writing 124 MB of JSON 169 ms. Paging fixes it.
+2. `sales_list` All time with a search (94 ms for "12345", 128 ms for "Ahmad"). About 90 to 100 ms of both is reading all 149,912 sales to test the search, which is a full scan; the rows (260 and 1,173, about 22 µs each) are the rest. Paging stops the scan after 50 matches: 23.6 ms for "12345" and 4.8 ms for "Ahmad" in the test (slower run). A search that matches nothing still reads every sale: 129 ms in that run.
+3. `debts_list` (112 ms all, 97 ms open). Row count. The SQL alone takes 66 ms (it joins every debt to its customer, checks each sale for a cancel, and sorts) and the other 46 ms is one payments query for each of the 15,578 debts, building the replies and 8 ms of JSON. Paging and the `debts_created` index: 0.1 ms for page 1.
+4. `audit_list` no limit (370 ms). Row count. The SQL alone takes 154 ms (seven joins per entry), reading and checking the details of 184,178 entries the rest, and the JSON 49 ms. The Users page asks for 200 (0.5 ms), so it is fast but sees only the newest 200.
+5. `payments_history` All time (272 ms). Row count, and the whole union is built and sorted before any row is returned (101 ms of SQL alone, 148k rows and 31.7 MB of JSON). Cutting each half first: 0.6 ms for page 1 (slow run; the whole-list query in that run: 113 ms).
+6. `sales_report` and the report document, All time (371 and 368 ms). Reading everything is the job: the sale-totals scan takes 88 ms and runs twice (once for the totals and once for the per-cashier table; the second was not timed alone), the item scan takes 53 ms, and about 288,000 item rows are grouped by name in Rust. The rest of the 371 ms is by subtraction, not measured alone.
+7. `register_movements` with no shift (146 ms). It returns every cash movement ever (96,544 rows, 19 MB). No screen calls it.
+8. The first write of a shop day (23.1 s). The daily copy is made before anything is saved. It runs six full database checks (about 17.4 s at 2.9 s each), two SHA-256 reads of the 308 MB copy (0.4 s), and the page copy with the table-by-table content compare and the syncs (about 5.3 s by subtraction, not timed alone). The same 23 s in debug and release means the time is SQLite's. With the shop at 3 years, the first write of the day is usually opening the drawer, not a customer's sale.
+9. App start (14.1 s). Three full checks (the inspection copy, the live file after opening, and after configure) are about 8.8 s. In the slower run, `db::open_existing` alone took 20.1 of 25.9 s and the three checks 16.3 s, so the rest of start was another 5.8 s and a further 3.8 s inside the open; neither was taken apart.
+
+Over 50 ms and under 100 ms: `sales_list` This month (71 ms) and the same with `-total` (79 ms) are 2,363 rows at about 22 µs each plus 19 ms of SQL. `customers_list` (59 ms) is one balance query and one account query for each of 400 customers, 146 µs each. Every `sales_report` period (58 to 65 ms) is a set of about ten queries that each read a whole table although only a period was asked for. Two were timed alone on the old text: sale totals 11 ms and sold items 24 ms. The per-cashier, collection, return and hand-added debt queries were not timed alone and make up the rest. `debts_list` open with a search is 63 ms, almost all of it the same debt query.
+
+Proposed SQL, timed in the test and not in the app (the three slower runs; the same-run number for today's way is in brackets):
+
+| Question | ms |
+|---|---|
+| Sales page 1 (51 rows), Today, This month, All time | 0.2, 0.2, 0.2 (header query for the whole list: 11.3, 34.6, 1,476) |
+| Sales page 5 (offset 200), All time | 0.5 |
+| Sales page 1, All time, search "Ahmad", "12345", no match | 4.8, 23.6, 128.6 |
+| Sales page 1, All time, `-total`: ids first, full header in the sort | 40.7, 1,158.7 |
+| Sales summary (count and total): Today, This month, All time, All time with a search | 0.1, 0.5, 43.8, 113.2 |
+| Report queries for Today with bounds the index can use: sale totals, sold items and returned lines, collections, returns, hand-added debts | 0.1, 0.1, 0.2, 0.1, 0.2 (today's text for the first two: 18.8, 40.6) |
+| Report queries for All time with the bounded text: sale totals, items | 147, 147 (the old text: 138, 90) |
+| Customers with balances: one query per customer as now, grouped once | 99.5, 23.0 |
+| Audit page 1, page at offset 50,000, search with no match, a rare entity type | 0.1, 57.7, 150.3, 49.4 (no limit: 259.6) |
+| Debts page 1 without and with `debts_created`, all and open with search "Ahmad" | 8.9 and 0.1, 124.8 and 0.4 |
+| Payments page 1 for All time, whole union and each half cut first, then page 5 | 113.7, 0.6, 0.9 |
+| `CREATE INDEX debts_created` | 13 |
+
+The plans confirm the rewrites: `SEARCH s USING INDEX sales_occurred (occurred_at>? AND occurred_at<?)` for sales and for every report query, the sales page ends in `USE TEMP B-TREE FOR LAST TERM OF ORDER BY` (it sorts only rows with the same time) and stops after the page, and `SCAN d USING INDEX debts_created` replaces the full sort for debts.
+
+Whole-database work (quiet run): `integrity_check` 2,619 ms, `foreign_key_check` 299 ms, copying the file 74 ms, SHA-256 of the file 180 ms. In the slower runs `db::validate`, the app's own full check, took 5,407 ms (its two pragmas took 5,414 ms there) and `db::inspect` (copy and check) 7,172 ms.
