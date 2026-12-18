@@ -1505,3 +1505,372 @@ fn register_sessions_and_open_drawer_documents_do_not_reveal_running_cash_to_a_c
     shop.call("document_get", json!({"kind": "closeout", "id": open_drawer}))
         .expect("owner open closeout");
 }
+
+// ---------------------------------------------------------------- owner fixes a mistyped count (10.5)
+
+fn session_row(shop: &mut Shop, id: i64) -> Value {
+    shop.call("register_sessions", json!({}))
+        .expect("register_sessions")
+        .as_array()
+        .expect("sessions array")
+        .iter()
+        .find(|row| row["id"] == id)
+        .cloned()
+        .unwrap_or_else(|| panic!("missing register session {id}"))
+}
+
+fn count_fix_audits(shop: &mut Shop, session_id: i64) -> Vec<Value> {
+    shop.rows("audit_list", json!({"entity_type": "register_session"}))
+        .expect("audit_list")
+        .as_array()
+        .expect("audit rows")
+        .iter()
+        .filter(|entry| {
+            entry["entity_id"] == session_id && entry["action"] == "update"
+        })
+        .filter_map(|entry| {
+            let details: Value = serde_json::from_str(entry["details"].as_str()?).ok()?;
+            (details["count_fix"] == true).then_some(details)
+        })
+        .collect()
+}
+
+#[test]
+fn owner_fixes_closed_drawer_count_and_audits_the_change() {
+    let mut shop = Shop::new();
+    let d1 = shop.open_drawer("150.00");
+    let closed = shop
+        .call(
+            "register_close",
+            json!({"id": d1, "counted_total": "1500.00", "note": "Evening close"}),
+        )
+        .expect("close with typo")["session"]
+        .clone();
+    assert_eq!(closed["closing_count"], "1500.00");
+    assert_eq!(closed["expected_total"], "150.00");
+    assert_eq!(closed["difference"], "1350.00");
+
+    let fixed = shop
+        .call(
+            "register_count_fix",
+            json!({"id": d1, "counted_total": "150.00", "reason": "  typed one zero too many  "}),
+        )
+        .expect("register_count_fix");
+    assert_eq!(fixed["duplicate"], false);
+    assert_eq!(fixed["session"]["closing_count"], "150.00");
+    assert_eq!(fixed["session"]["expected_total"], "150.00");
+    assert_eq!(fixed["session"]["difference"], "0.00");
+    assert_eq!(fixed["session"]["closed_at"], closed["closed_at"]);
+    assert_eq!(fixed["session"]["closed_by"], closed["closed_by"]);
+    assert_eq!(fixed["session"]["closing_note"], "Evening close");
+    assert_eq!(session_row(&mut shop, d1), fixed["session"]);
+
+    let audits = count_fix_audits(&mut shop, d1);
+    assert_eq!(audits.len(), 1);
+    assert_eq!(
+        audits[0],
+        json!({
+            "count_fix": true,
+            "counted_before": "1500.00",
+            "counted": "150.00",
+            "difference_before": "1350.00",
+            "difference": "0.00",
+            "reason": "typed one zero too many",
+        })
+    );
+}
+
+#[test]
+fn fixing_a_closed_drawer_updates_only_the_next_drawers_opening_difference() {
+    let mut shop = Shop::new();
+    let d1 = shop.open_drawer("150.00");
+    shop.call(
+        "register_close",
+        json!({"id": d1, "counted_total": "1500.00"}),
+    )
+    .expect("close d1");
+
+    let d2 = shop.open_drawer("150.00");
+    shop.call("register_close", json!({"id": d2, "counted_total": "150.00"}))
+        .expect("close d2");
+    let d2_before = session_row(&mut shop, d2);
+    assert_eq!(d2_before["opening_difference"], "-1350.00");
+
+    let d3 = shop.open_drawer("150.00");
+    shop.call("register_close", json!({"id": d3, "counted_total": "160.00"}))
+        .expect("close d3");
+    let d3_before = session_row(&mut shop, d3);
+    assert_eq!(d3_before["opening_difference"], "0.00");
+
+    let fixed = shop
+        .call(
+            "register_count_fix",
+            json!({"id": d1, "counted_total": "150.00", "reason": "typed one zero too many"}),
+        )
+        .expect("fix d1");
+    assert_eq!(fixed["duplicate"], false);
+    assert_eq!(fixed["session"]["closing_count"], "150.00");
+    assert_eq!(fixed["session"]["difference"], "0.00");
+
+    let d2_after = session_row(&mut shop, d2);
+    assert_eq!(d2_after["opening_difference"], "0.00");
+    assert_eq!(d2_after["closing_count"], d2_before["closing_count"]);
+    assert_eq!(d2_after["expected_total"], d2_before["expected_total"]);
+    assert_eq!(d2_after["difference"], d2_before["difference"]);
+    assert_eq!(session_row(&mut shop, d3), d3_before);
+
+    let audits = count_fix_audits(&mut shop, d1);
+    assert_eq!(audits.len(), 1);
+    assert_eq!(
+        audits[0],
+        json!({
+            "count_fix": true,
+            "counted_before": "1500.00",
+            "counted": "150.00",
+            "difference_before": "1350.00",
+            "difference": "0.00",
+            "reason": "typed one zero too many",
+            "next_session": d2,
+            "next_opening_difference_before": "-1350.00",
+            "next_opening_difference": "0.00",
+        })
+    );
+}
+
+#[test]
+fn register_current_and_register_open_use_the_fixed_count() {
+    let mut shop = Shop::new();
+    let d1 = shop.open_drawer("150.00");
+    shop.call(
+        "register_close",
+        json!({"id": d1, "counted_total": "1500.00"}),
+    )
+    .expect("close d1");
+    shop.call(
+        "register_count_fix",
+        json!({"id": d1, "counted_total": "150.00", "reason": "extra zero"}),
+    )
+    .expect("fix d1");
+
+    let current = shop
+        .call("register_current", json!({}))
+        .expect("register_current");
+    assert_eq!(current["last_counted_total"], "150.00");
+
+    let opened = shop
+        .call(
+            "register_open",
+            json!({"client_reference": Uuid::new_v4().to_string(), "opening_float": "150.00"}),
+        )
+        .expect("register_open");
+    assert_eq!(opened["session"]["opening_difference"], "0.00");
+}
+
+#[test]
+fn fixing_to_the_same_count_is_a_no_op_duplicate() {
+    let mut shop = Shop::new();
+    let d1 = shop.open_drawer("150.00");
+    shop.call(
+        "register_close",
+        json!({"id": d1, "counted_total": "1500.00"}),
+    )
+    .expect("close d1");
+    let first = shop
+        .call(
+            "register_count_fix",
+            json!({"id": d1, "counted_total": "150.00", "reason": "extra zero"}),
+        )
+        .expect("first fix");
+    assert_eq!(first["duplicate"], false);
+
+    let replay = shop
+        .call(
+            "register_count_fix",
+            json!({"id": d1, "counted_total": "150.00", "reason": "extra zero"}),
+        )
+        .expect("second fix");
+    assert_eq!(replay["duplicate"], true);
+    assert_eq!(replay["session"], first["session"]);
+    assert_eq!(count_fix_audits(&mut shop, d1).len(), 1);
+}
+
+#[test]
+fn register_count_fix_enforces_owner_closed_exists_and_reason_rules() {
+    let mut shop = Shop::new();
+    shop.add_cashier("sara");
+    let d1 = shop.open_drawer("150.00");
+    shop.call(
+        "register_close",
+        json!({"id": d1, "counted_total": "1500.00"}),
+    )
+    .expect("close d1");
+    let d2 = shop.open_drawer("150.00");
+
+    // Cashier is refused.
+    shop.login("sara", "password2");
+    assert_eq!(
+        shop.call_err(
+            "register_count_fix",
+            json!({"id": d1, "counted_total": "150.00", "reason": "typo"}),
+        )
+        .0,
+        "forbidden"
+    );
+
+    // Owner checks validation and not_found errors.
+    shop.login(OWNER, OWNER_PASSWORD);
+    let open_err = shop
+        .run(
+            "register_count_fix",
+            json!({"id": d2, "counted_total": "150.00", "reason": "typo"}),
+        )
+        .unwrap_err();
+    assert_eq!(open_err.code, "validation");
+    assert_eq!(
+        open_err.fields.unwrap()["id"],
+        vec!["Only a closed drawer's count can be fixed."]
+    );
+
+    assert_eq!(
+        shop.call_err(
+            "register_count_fix",
+            json!({"id": 9999, "counted_total": "150.00", "reason": "typo"}),
+        )
+        .0,
+        "not_found"
+    );
+
+    let blank_reason = shop
+        .run(
+            "register_count_fix",
+            json!({"id": d1, "counted_total": "150.00", "reason": "   "}),
+        )
+        .unwrap_err();
+    assert_eq!(blank_reason.code, "validation");
+    assert_eq!(
+        blank_reason.fields.unwrap()["reason"],
+        vec!["Enter a reason."]
+    );
+
+    let long_reason = shop
+        .run(
+            "register_count_fix",
+            json!({"id": d1, "counted_total": "150.00", "reason": "a".repeat(4001)}),
+        )
+        .unwrap_err();
+    assert_eq!(long_reason.code, "validation");
+    assert_eq!(
+        long_reason.fields.unwrap()["reason"],
+        vec!["Use at most 4000 characters."]
+    );
+
+    // Nothing changed on any refusal.
+    assert_eq!(session_row(&mut shop, d1)["closing_count"], "1500.00");
+    assert_eq!(session_row(&mut shop, d2)["opening_difference"], "-1350.00");
+    assert_eq!(count_fix_audits(&mut shop, d1).len(), 0);
+}
+
+#[test]
+fn fixing_a_closed_drawer_leaves_a_null_next_opening_difference_null() {
+    let mut shop = Shop::new();
+    let d1 = shop.open_drawer("150.00");
+    shop.call(
+        "register_close",
+        json!({"id": d1, "counted_total": "1500.00"}),
+    )
+    .expect("close d1");
+    let d2 = shop.open_drawer("150.00");
+    shop.call("register_close", json!({"id": d2, "counted_total": "150.00"}))
+        .expect("close d2");
+
+    shop.stop();
+    let database = Connection::open(&shop.paths.database).expect("open test db");
+    database
+        .execute(
+            "UPDATE register_sessions SET opening_difference_cents = NULL WHERE id = ?1",
+            [d2],
+        )
+        .expect("clear opening_difference_cents");
+    database.close().expect("close test db");
+    shop.start();
+    shop.login(OWNER, OWNER_PASSWORD);
+
+    shop.call(
+        "register_count_fix",
+        json!({"id": d1, "counted_total": "150.00", "reason": "extra zero"}),
+    )
+    .expect("fix d1");
+
+    assert_eq!(session_row(&mut shop, d1)["closing_count"], "150.00");
+    assert_eq!(session_row(&mut shop, d1)["difference"], "0.00");
+    assert_eq!(session_row(&mut shop, d2)["opening_difference"], Value::Null);
+    let audits = count_fix_audits(&mut shop, d1);
+    assert_eq!(audits.len(), 1);
+    assert!(audits[0].get("next_session").is_none());
+}
+
+#[test]
+fn register_close_after_count_fix_refuses_the_old_count_with_register_closed() {
+    let mut shop = Shop::new();
+    let d1 = shop.open_drawer("150.00");
+    shop.call(
+        "register_close",
+        json!({"id": d1, "counted_total": "1500.00"}),
+    )
+    .expect("close d1");
+    shop.call(
+        "register_count_fix",
+        json!({"id": d1, "counted_total": "150.00", "reason": "extra zero"}),
+    )
+    .expect("fix d1");
+
+    assert_eq!(
+        shop.call_err(
+            "register_close",
+            json!({"id": d1, "counted_total": "1500.00"}),
+        )
+        .0,
+        "register_closed"
+    );
+    assert_eq!(session_row(&mut shop, d1)["closing_count"], "150.00");
+    assert_eq!(session_row(&mut shop, d1)["difference"], "0.00");
+}
+
+#[test]
+fn register_receipt_and_closeout_document_show_the_fixed_count() {
+    let mut shop = Shop::new();
+    let d1 = shop.open_drawer("150.00");
+    shop.call(
+        "register_close",
+        json!({"id": d1, "counted_total": "1500.00"}),
+    )
+    .expect("close d1");
+    shop.call(
+        "register_count_fix",
+        json!({"id": d1, "counted_total": "150.00", "reason": "extra zero"}),
+    )
+    .expect("fix d1");
+
+    let receipt = shop
+        .call("register_receipt", json!({"id": d1}))
+        .expect("register_receipt")["receipt"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let value_of = |text: &str, label: &str| {
+        text.lines()
+            .find_map(|line| line.strip_prefix(label))
+            .unwrap_or_else(|| panic!("register_receipt has no {label} line:\n{text}"))
+            .trim()
+            .to_owned()
+    };
+    assert_eq!(value_of(&receipt, "Counted:"), "150.00", "{receipt}");
+    assert_eq!(value_of(&receipt, "Difference:"), "0.00", "{receipt}");
+
+    let closeout = shop
+        .call("document_get", json!({"kind": "closeout", "id": d1}))
+        .expect("closeout");
+    let text = doc_text(&closeout);
+    assert_eq!(find_row(&closeout, "المعدود"), Some("150.00"), "{text}");
+    assert_eq!(find_row(&closeout, "الفرق"), Some("0.00"), "{text}");
+}

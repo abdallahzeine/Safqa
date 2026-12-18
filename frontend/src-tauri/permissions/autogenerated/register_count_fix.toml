@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-register-count-fix"
+description = "Enables the register_count_fix command without any pre-configured scope."
+commands.allow = ["register_count_fix"]
+
+[[permission]]
+identifier = "deny-register-count-fix"
+description = "Denies the register_count_fix command without any pre-configured scope."
+commands.deny = ["register_count_fix"]

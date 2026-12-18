@@ -642,6 +642,17 @@ pub async fn register_close(
 }
 
 #[tauri::command]
+pub async fn register_count_fix(
+    state: tauri::State<'_, AppState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<crate::dto::RegisterCountFixed> {
+    let body = json_body(&request)?;
+    state
+        .blocking(move |store| register_commands::register_count_fix(store, body))
+        .await
+}
+
+#[tauri::command]
 pub async fn cash_movement_create(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,

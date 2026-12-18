@@ -6,8 +6,9 @@ use serde_json::Value;
 use crate::{
     dto::{
         self, AuthEnvelope, ById, CashMovementCreate, CashMovementCreated, Empty, MovementFilter,
-        Receipt, RegisterClose, RegisterClosed, RegisterCurrent, RegisterCurrentInput,
-        RegisterMovement, RegisterOpen, RegisterOpened, RegisterSession,
+        Receipt, RegisterClose, RegisterClosed, RegisterCountFix, RegisterCountFixed,
+        RegisterCurrent, RegisterCurrentInput, RegisterMovement, RegisterOpen, RegisterOpened,
+        RegisterSession,
     },
     error::Result,
     register::{self, RegisterBackupWarning},
@@ -47,6 +48,11 @@ pub fn register_close(
     *backup_warning = None;
     let request = dto::decode::<AuthEnvelope<RegisterClose>>(body)?.request;
     register::close(store, &request.session_id, &request.input, backup_warning)
+}
+
+pub fn register_count_fix(store: &Store, body: Value) -> Result<RegisterCountFixed> {
+    let request = dto::decode::<AuthEnvelope<RegisterCountFix>>(body)?.request;
+    register::count_fix(store, &request.session_id, &request.input)
 }
 
 pub fn cash_movement_create(

@@ -321,6 +321,8 @@ export const api = {
     authed('register_movements', sessionId === undefined ? {} : { session: sessionId }),
   closeRegister: (id: number, countedTotal: string, note?: string) =>
     authed('register_close', note ? { id, counted_total: countedTotal, note } : { id, counted_total: countedTotal }),
+  fixRegisterCount: (id: number, countedTotal: string, reason: string) =>
+    authed('register_count_fix', { id, counted_total: countedTotal, reason }),
 
   // Reports
   getSalesReport: (input: CommandInput<'sales_report'> = {}) => authed('sales_report', input),

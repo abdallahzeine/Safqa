@@ -49,6 +49,7 @@ commands.allow = [
   "register_movements",
   "register_open",
   "register_close",
+  "register_count_fix",
   "cash_movement_create",
   "register_receipt",
   "payments_history",

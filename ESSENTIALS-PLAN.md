@@ -1005,3 +1005,89 @@ Checks:
 - `npx eslint .`: 0 errors, 1 warning (`AuthContext.tsx:185`, baseline).
 
 Left open: `LoginPage.tsx`, `LockScreen.tsx`, `RegisterPage.tsx`, and `SettingsPage.tsx` were not exercised interactively in the desktop app because the frontend setup has no React DOM test library and this run did not launch Tauri. Nothing else left open for 10.4.
+
+### Part 10.5: the owner fixes a mistyped drawer count
+
+A problem from the shop. The cashier closes the drawer and types 1500 when they counted 150. Once the drawer is closed, nobody can correct it. The wrong count stays on the drawer as a big difference, and the next drawer's opening difference is worked out from it, so the next morning also looks wrong.
+
+Required behavior:
+
+1. **A new owner command fixes the count of a closed drawer.** `register_count_fix` takes `{ "id": <drawer id>, "counted_total": "<money>", "reason": "<text>" }`.
+   - Only the owner can use it. Anyone else gets `forbidden` and nothing changes.
+   - It works on any closed drawer, including one that is not the latest.
+   - It saves the new count and works the difference out again from the saved expected total: difference = new count − expected total. The expected total, the movements, the close time, who closed it, and the closing note don't change.
+   - The reason is required. It is trimmed. Empty gives a validation error on `reason` ("Enter a reason."), and more than 4000 characters gives a validation error on `reason` ("Use at most 4000 characters."), the same as cash movements.
+   - It writes one activity-log row: action `update`, entity `register_session`, the drawer id, with details that hold the old and new count, the old and new difference, and the reason. If the next drawer's opening difference changed (point 2), the same row also holds that drawer's id and its old and new opening difference.
+   - It uses the same write path as the owner's other edits (for example renaming a customer), so it follows the same daily-copy rule they follow today. Part 10.7 changes that rule for all writes together.
+   - Asked again with the count the drawer already has, it changes nothing, writes no activity-log row, and replies with `duplicate: true`. This makes a repeated press harmless.
+   - The reply is `{ "session": <the drawer, as register_sessions shows it>, "duplicate": <bool> }`.
+2. **The next drawer's opening difference follows the fix.** Only one drawer can be open at a time, so the drawer opened right after this one (the next higher id) worked out its opening difference from this count. If that drawer exists and has an opening difference, it is worked out again: its opening float − the new count. If it has no opening difference (an old imported drawer), it stays empty. Drawers after that one don't change.
+3. **What else follows from the saved count, with no extra work.** The open-drawer form's "last counted" amount, the drawer list, and a reprinted drawer summary all read the saved count, so they show the fixed count. A late retry of the original close (`register_close` with the old count) gets `register_closed`, as any close of a closed drawer with a different count does today.
+4. **The drawer page has a Fix count button.** In the session history table, the owner sees "Fix count" next to Print on each closed drawer. Cashiers don't see it. Pressing it opens a small form for that drawer:
+   - The form shows the count now. It has a money field for the correct count and a text field for the reason. It also shows the hint "The next drawer's opening difference is worked out again from the new count."
+   - Save stays disabled until the amount is valid money and the reason isn't blank. While saving, the buttons are busy, and a second press does nothing.
+   - On success, the form closes, the page reloads the drawer data, and "Count fixed." shows briefly. On an error, the form stays open and shows the error text, using the app's usual error messages.
+   - The texts, in English and Arabic (keep "count" in the same words as the page's existing "Counted" column, «المعدود»):
+
+| Key | English | Arabic |
+|---|---|---|
+| `register.fixCount` | Fix count | تصحيح المعدود |
+| `register.fixCountTitle` | Fix the count of drawer #{id} | تصحيح المبلغ المعدود للصندوق #{id} |
+| `register.fixCountNow` | Count now | المعدود الآن |
+| `register.fixCountNew` | Correct count | المبلغ الصحيح |
+| `register.fixCountReason` | Reason | السبب |
+| `register.fixCountHint` | The next drawer's opening difference is worked out again from the new count. | يُحسب الفرق الافتتاحي للصندوق التالي من جديد بناءً على المبلغ الجديد. |
+| `register.fixCountDone` | Count fixed. | تم تصحيح المبلغ المعدود. |
+
+5. **Left as it is.** The printed drawer summary doesn't say that the count was fixed. The activity log keeps the old count, the new count and the reason. Part 10.6 makes typed reasons show in the activity log.
+
+### Function contracts (10.5)
+
+| Function / command | Input | Exact output or error |
+|---|---|---|
+| `register_count_fix` | The owner. Drawer #1 is closed with expected 150.00 and count 1500.00 (difference 1350.00). New count 150.00, reason "typed one zero too many" | `duplicate: false`. Drawer #1 now has count 150.00 and difference 0.00. Expected 150.00, closed time and closer unchanged. One new activity-log row (`update`, `register_session`, 1) whose details hold 1500.00 → 150.00, 1350.00 → 0.00 and the reason. |
+| `register_count_fix` | As above, but drawer #2 was opened after #1 with float 150.00, so its opening difference was −1350.00 | Drawer #2's opening difference is now 0.00. The activity-log row also holds drawer #2's id and −1350.00 → 0.00. |
+| `register_current` | After the fix, no drawer open | `last_counted_total` is "150.00". |
+| `register_open` | After the fix, opening with float 150.00 | Opening difference 0.00. |
+| `register_count_fix` | The same fix sent again (count already 150.00) | `duplicate: true`. Nothing changes. No new activity-log row. |
+| `register_count_fix` | A cashier | `forbidden`. Nothing changes. |
+| `register_count_fix` | The open drawer | Validation error on `id`. Nothing changes. |
+| `register_count_fix` | A drawer id that doesn't exist | `not_found`. |
+| `register_count_fix` | Reason "   " | Validation error on `reason`: "Enter a reason." |
+| `register_count_fix` | Reason of 4001 characters | Validation error on `reason`: "Use at most 4000 characters." |
+| `register_count_fix` | Fixing drawer #1 of three closed drawers #1, #2, #3 | Only #1's count and difference and #2's opening difference change. #3 is unchanged. |
+| `register_count_fix` | The next drawer has no opening difference | It stays empty. Only the fixed drawer changes. |
+| `register_close` | After the fix, the first close of #1 sent again with 1500.00 | `register_closed`. Nothing changes. |
+| `register_receipt` / drawer summary document | After the fix, drawer #1 | Shows count 150.00 and difference 0.00. |
+| Drawer page | The owner | "Fix count" on each closed drawer row, not on the open one. |
+| Drawer page | A cashier | No "Fix count" button. |
+| Fix count form | Amount "abc", or a blank reason | Save disabled. |
+| Fix count form | A valid fix | The form closes, the table shows the new count and difference, and "Count fixed." shows. |
+
+### Done (10.5)
+
+Added the owner-only `register_count_fix` command and the Fix count modal on the drawer page, with failing Rust and Vitest tests written and run before the code changes. No schema change and no migration were added.
+
+- `frontend/src-tauri/src/dto.rs`: added `RegisterCountFix` (`id`, `counted_total`, `reason`, `deny_unknown_fields`) and `RegisterCountFixed` (`session`, `duplicate`).
+- `frontend/src-tauri/src/register.rs`: extracted `validate_reason` (trim, empty → `"Enter a reason."`, >4000 chars → `"Use at most 4000 characters."`) and reused it in `CashMovementRequest::normalize` and `count_fix`. `count_fix` runs through `store.authorized_write_with_actor(session_id, Gate::Admin)` (same owner gate and daily-copy path as customer edits), checks not found → open drawer (`validation` on `id`) → reason → same count (`duplicate: true`, no write or audit row), updates `closing_count_cents` and recomputed `difference_cents` on the closed drawer, updates the next higher `id` drawer's `opening_difference_cents` only when it is not null and changes, and writes one `update` / `register_session` audit row carrying `count_fix`, old/new count, old/new difference, trimmed `reason`, and (when changed) `next_session`, `next_opening_difference_before`, and `next_opening_difference`.
+- `frontend/src-tauri/src/register_commands.rs`, `frontend/src-tauri/src/commands.rs`, `frontend/src-tauri/src/command_names.rs`, `frontend/src-tauri/build.rs`, `frontend/src-tauri/permissions/pos.toml`, `frontend/src-tauri/permissions/autogenerated/register_count_fix.toml`, `frontend/src-tauri/tests/common/mod.rs`: wired `register_count_fix` right after `register_close` and bumped the command inventory count from 70 to 71.
+- `frontend/src/api/contracts.ts`, `frontend/src/api/client.ts`: registered `register_count_fix` in `commandSchemas` right after `register_close` and added `api.fixRegisterCount`.
+- `frontend/src/utils/countFix.ts`: added `canSaveCountFix(amount, reason)` requiring `parseMoney(amount) !== null` and `reason.trim() !== ''`.
+- `frontend/src/i18n/types.ts`, `frontend/src/i18n/en.ts`, `frontend/src/i18n/ar.ts`: added the seven `register.fixCount*` keys in English and UTF-8 Arabic copied verbatim from the table above.
+- `frontend/src/pages/RegisterPage.tsx`: added the `Fix count` button (`btn-ghost btn-xs`) next to Print on closed rows for owners only (`isAdmin && s.status === 'closed'`), opening a `Modal` showing the current count, new count input, reason input, hint, Cancel, and Save. Save ignores repeated presses while busy; success closes the modal, reloads register data and movements, and calls the existing `useToast().notify(t.register.fixCountDone)`; errors keep the modal open and display `errorMessage(err, t)`.
+- `frontend/src-tauri/tests/fixtures/wire-samples.json`: unchanged (`register_count_fix` returns `{ session, duplicate }`, whose `RegisterSession` shape is already sampled in `register_current`).
+
+New tests:
+- `frontend/src-tauri/tests/drawer.rs` (+8 tests): `owner_fixes_closed_drawer_count_and_audits_the_change`, `fixing_a_closed_drawer_updates_only_the_next_drawers_opening_difference`, `register_current_and_register_open_use_the_fixed_count`, `fixing_to_the_same_count_is_a_no_op_duplicate`, `register_count_fix_enforces_owner_closed_exists_and_reason_rules`, `fixing_a_closed_drawer_leaves_a_null_next_opening_difference_null`, `register_close_after_count_fix_refuses_the_old_count_with_register_closed`, `register_receipt_and_closeout_document_show_the_fixed_count`.
+- `frontend/src/api/clientContracts.test.ts` (+1 test): `client contract: register_count_fix sends id, counted_total and reason and parses the reply`.
+- `frontend/src/api/rustContract.test.ts`: updated expected command count from 70 to 71.
+- `frontend/src/utils/countFix.test.ts` (+1 file, +1 test): `enables saving only when the count is valid money and the reason is not blank`.
+
+Checks:
+- `cargo test -j 2 --all-targets`: 333 passed, 0 failed, 3 ignored (+8 new tests).
+- `cargo clippy -j 2 --all-targets`: 17 warnings (16 lib + 1 in `tests/receipts_and_printing.rs`, 0 new).
+- `npx vitest run`: 48 files, 226 passed (+1 file, +2 tests), including `noRawKeys.test.ts` and `rustContract.test.ts`.
+- `npx tsc -b`: clean.
+- `npx eslint .`: 0 errors, 1 warning (`AuthContext.tsx:185`, baseline).
+
+Left open: `RegisterPage.tsx` was not exercised interactively in the desktop app because the frontend setup has no React DOM test library and this run did not launch Tauri. `docs/level-understanding.md` was not edited because the kickoff scoped changes to the command, screen, and this plan note. Part 10.6 covers showing typed reasons in the activity log.

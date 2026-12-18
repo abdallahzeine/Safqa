@@ -303,6 +303,22 @@ test('client contract: drawer close, blind current check, and history reads', as
   ])
 })
 
+test('client contract: register_count_fix sends id, counted_total and reason and parses the reply', async () => {
+  setSession(sessionId)
+  const opened = '2026-11-29T08:30:00.000000Z'
+  const closed = '2026-11-29T16:30:00.000000Z'
+  const session = {
+    id: 1, status: 'closed', opened_at: opened, closed_at: closed,
+    opening_float: '150.00', opening_difference: null, closing_count: '150.00', expected_total: '150.00', difference: '0.00',
+    opened_by: 1, opened_by_username: 'owner', closed_by: 1, closed_by_username: 'owner',
+    opening_note: '', closing_note: '',
+  }
+  fake.reply('register_count_fix', { session, duplicate: false })
+
+  await expect(api.fixRegisterCount(1, '150.00', 'typed one zero too many')).resolves.toEqual({ session, duplicate: false })
+  expectOwnerRequest('register_count_fix', { id: 1, counted_total: '150.00', reason: 'typed one zero too many' })
+})
+
 // The shop's own behaviour is checked in src-tauri/tests (cancellations_and_returns.rs, reports.rs).
 test('client contract: history cancellation and the day report send the order and the date', async () => {
   const reference = '0b1f6a3e-8c2d-4e5f-9a7b-1c3d5e7f9a2b'

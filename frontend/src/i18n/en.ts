@@ -628,6 +628,13 @@ export const en: Strings = {
     shouldHaveFormula: 'Start {start} + cash sales {sales} + cash debt payments {debts} + cash in {cashIn} − cash out {cashOut}',
     openedBy: 'Opened by',
     closedBy: 'Closed by',
+    fixCount: 'Fix count',
+    fixCountTitle: 'Fix the count of drawer #{id}',
+    fixCountNow: 'Count now',
+    fixCountNew: 'Correct count',
+    fixCountReason: 'Reason',
+    fixCountHint: "The next drawer's opening difference is worked out again from the new count.",
+    fixCountDone: 'Count fixed.',
   },
   receipt: {
     title: 'Receipt',

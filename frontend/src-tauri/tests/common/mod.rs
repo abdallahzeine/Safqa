@@ -337,6 +337,7 @@ impl Shop {
             "register_movements" => reply(register_commands::register_movements(store, body)),
             "register_open" => reply(register_commands::register_open(store, body, &mut warning)),
             "register_close" => reply(register_commands::register_close(store, body, &mut warning)),
+            "register_count_fix" => reply(register_commands::register_count_fix(store, body)),
             "cash_movement_create" => reply(register_commands::cash_movement_create(
                 store,
                 body,

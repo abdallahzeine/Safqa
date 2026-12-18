@@ -13,9 +13,9 @@ use crate::{
     db::Paths,
     dto::{
         CashKind, CashMovementCreate, CashMovementCreated, Id, MovementFilter, MovementKind,
-        OperationResult, PosUser, Receipt, RegisterClose, RegisterClosed, RegisterCurrent,
-        RegisterMovement, RegisterOpen, RegisterOpened, RegisterSession, RegisterStatus,
-        RegisterSummary,
+        OperationResult, PosUser, Receipt, RegisterClose, RegisterClosed, RegisterCountFix,
+        RegisterCountFixed, RegisterCurrent, RegisterMovement, RegisterOpen, RegisterOpened,
+        RegisterSession, RegisterStatus, RegisterSummary,
     },
     error::{ApiError, Result},
     failure_log,
@@ -419,6 +419,129 @@ fn close_cents(field: &str, cents: i128) -> Result<i64> {
         .ok_or_else(|| ApiError::validation(field, "Amount is out of range."))
 }
 
+fn validate_reason(reason: &str) -> Result<&str> {
+    let reason = reason.trim();
+    if reason.is_empty() {
+        return Err(ApiError::validation("reason", "Enter a reason."));
+    }
+    if reason.chars().take(4001).count() > 4000 {
+        return Err(ApiError::validation(
+            "reason",
+            "Use at most 4000 characters.",
+        ));
+    }
+    Ok(reason)
+}
+
+pub fn count_fix(
+    store: &Store,
+    session_id: &str,
+    input: &RegisterCountFix,
+) -> Result<RegisterCountFixed> {
+    let (transaction, actor) = store.authorized_write_with_actor(session_id, Gate::Admin)?;
+    let id = input.id.value();
+    let session = session_by_id(&transaction, id)?
+        .ok_or_else(|| ApiError::new("not_found", "Cash session was not found."))?;
+    if matches!(session.status, RegisterStatus::Open) {
+        return Err(ApiError::validation(
+            "id",
+            "Only a closed drawer's count can be fixed.",
+        ));
+    }
+    let reason = validate_reason(&input.reason)?;
+    let counted = input.counted_total;
+    if session.closing_count == Some(counted) {
+        return Ok(RegisterCountFixed {
+            session,
+            duplicate: true,
+        });
+    }
+
+    let expected: i64 = transaction
+        .query_row(
+            "SELECT expected_total_cents FROM register_sessions WHERE id = ?1",
+            [id],
+            |row| row.get::<_, Option<i64>>(0),
+        )?
+        .ok_or_else(storage_error)?;
+    let difference = close_cents(
+        "difference",
+        i128::from(counted.cents()) - i128::from(expected),
+    )?;
+    if transaction.execute(
+        "UPDATE register_sessions
+         SET closing_count_cents=?1, difference_cents=?2
+         WHERE id=?3 AND status='closed'",
+        params![counted.cents(), difference, id],
+    )? != 1
+    {
+        return Err(storage_error());
+    }
+
+    let mut details = serde_json::Map::new();
+    details.insert("count_fix".into(), json!(true));
+    details.insert("counted_before".into(), json!(session.closing_count));
+    details.insert("counted".into(), json!(counted));
+    details.insert("difference_before".into(), json!(session.difference));
+    details.insert("difference".into(), json!(format_cents(i128::from(difference))));
+    details.insert("reason".into(), json!(reason));
+
+    let next: Option<(i64, i64, Option<i64>)> = transaction
+        .query_row(
+            "SELECT id, opening_float_cents, opening_difference_cents
+             FROM register_sessions WHERE id > ?1 ORDER BY id LIMIT 1",
+            [id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?;
+    if let Some((next_id, next_float, Some(old_opening_diff))) = next {
+        let new_opening_diff = close_cents(
+            "opening_difference",
+            i128::from(next_float) - i128::from(counted.cents()),
+        )?;
+        if new_opening_diff != old_opening_diff {
+            if transaction.execute(
+                "UPDATE register_sessions SET opening_difference_cents=?1 WHERE id=?2",
+                params![new_opening_diff, next_id],
+            )? != 1
+            {
+                return Err(storage_error());
+            }
+            details.insert("next_session".into(), json!(next_id));
+            details.insert(
+                "next_opening_difference_before".into(),
+                json!(format_cents(i128::from(old_opening_diff))),
+            );
+            details.insert(
+                "next_opening_difference".into(),
+                json!(format_cents(i128::from(new_opening_diff))),
+            );
+        }
+    }
+
+    let now = UtcMicros::now();
+    if transaction.execute(
+        "INSERT INTO audit_log(user_id, action, entity_type, entity_id, occurred_at, details_json)
+         VALUES(?1, 'update', 'register_session', ?2, ?3, ?4)",
+        params![
+            actor.id.value(),
+            id,
+            now.value(),
+            serde_json::Value::Object(details).to_string()
+        ],
+    )? != 1
+    {
+        return Err(storage_error());
+    }
+
+    let updated = session_by_id(&transaction, id)?.ok_or_else(storage_error)?;
+    transaction.commit()?;
+    Ok(RegisterCountFixed {
+        session: updated,
+        duplicate: false,
+    })
+}
+
 #[derive(Serialize)]
 struct CashMovementRequest<'a> {
     actor_id: Id,
@@ -430,18 +553,9 @@ struct CashMovementRequest<'a> {
 
 impl<'a> CashMovementRequest<'a> {
     fn normalize(input: &'a CashMovementCreate, actor_id: Id) -> Result<Self> {
-        let reason = input.reason.trim();
         validate_reference(&input.client_reference)?;
         let amount = input.amount.positive()?;
-        if reason.is_empty() {
-            return Err(ApiError::validation("reason", "Enter a reason."));
-        }
-        if reason.chars().take(4001).count() > 4000 {
-            return Err(ApiError::validation(
-                "reason",
-                "Use at most 4000 characters.",
-            ));
-        }
+        let reason = validate_reason(&input.reason)?;
         Ok(Self {
             actor_id,
             session: input.session,

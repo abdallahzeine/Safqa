@@ -619,6 +619,14 @@ export interface Strings {
     shouldHaveFormula: string;
     openedBy: string;
     closedBy: string;
+    fixCount: string;
+    /** Placeholder: {id}. */
+    fixCountTitle: string;
+    fixCountNow: string;
+    fixCountNew: string;
+    fixCountReason: string;
+    fixCountHint: string;
+    fixCountDone: string;
   };
   receipt: {
     title: string;

@@ -628,6 +628,13 @@ export const ar: Strings = {
     shouldHaveFormula: 'الافتتاحي {start} + المبيعات النقدية {sales} + تحصيل الديون نقداً {debts} + الإدخال النقدي {cashIn} − الإخراج النقدي {cashOut}',
     openedBy: 'فُتحت بواسطة',
     closedBy: 'أُغلقت بواسطة',
+    fixCount: 'تصحيح المعدود',
+    fixCountTitle: 'تصحيح المبلغ المعدود للصندوق #{id}',
+    fixCountNow: 'المعدود الآن',
+    fixCountNew: 'المبلغ الصحيح',
+    fixCountReason: 'السبب',
+    fixCountHint: 'يُحسب الفرق الافتتاحي للصندوق التالي من جديد بناءً على المبلغ الجديد.',
+    fixCountDone: 'تم تصحيح المبلغ المعدود.',
   },
   receipt: {
     title: 'الفاتورة',

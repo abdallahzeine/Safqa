@@ -329,6 +329,7 @@ const registerCurrent = z.union([
 ])
 const registerOpened = z.strictObject({ session: registerSession, duplicate: flag })
 const registerClosed = registerOpened.extend({ summary: registerSummary })
+const registerCountFixed = registerOpened
 const registerMovement = z.strictObject({
   id: idSchema,
   session: idSchema,
@@ -733,6 +734,7 @@ const registerOpen = z.strictObject({
   note: text.optional(),
 })
 const registerClose = byId.extend({ counted_total: moneyInputSchema, note: text.optional() })
+const registerCountFix = byId.extend({ counted_total: moneyInputSchema, reason: text })
 const cashMovementCreate = z.strictObject({
   client_reference: newReference,
   session: idSchema,
@@ -845,6 +847,7 @@ export const commandSchemas = {
   register_movements: authenticatedCommand(movementFilter, registerMovement.array()),
   register_open: authenticatedCommand(registerOpen, registerOpened),
   register_close: authenticatedCommand(registerClose, registerClosed),
+  register_count_fix: authenticatedCommand(registerCountFix, registerCountFixed),
   cash_movement_create: authenticatedCommand(cashMovementCreate, cashMovementCreated),
   register_receipt: authenticatedCommand(byId, receipt),
   payments_history: authenticatedCommand(paymentFilter, page(unifiedPayment)),

@@ -573,6 +573,11 @@ pub struct RegisterClosed {
     pub summary: RegisterSummary,
     pub duplicate: bool,
 }
+#[derive(Debug, Serialize)]
+pub struct RegisterCountFixed {
+    pub session: RegisterSession,
+    pub duplicate: bool,
+}
 #[derive(Debug, Serialize, Deserialize)]
 pub struct CashMovementCreated {
     pub movement: RegisterMovement,
@@ -1079,6 +1084,13 @@ pub struct RegisterClose {
     pub counted_total: Money,
     #[serde(default)]
     pub note: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RegisterCountFix {
+    pub id: Id,
+    pub counted_total: Money,
+    pub reason: String,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

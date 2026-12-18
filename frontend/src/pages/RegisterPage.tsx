@@ -10,10 +10,12 @@ import PrintWarning from '../components/PrintWarning';
 import { useBanner } from '../components/useBanner';
 import { useDocumentPrint, type PrinterSettingsLink } from '../components/useDocumentPrint';
 import { useEmptyText } from '../components/useEmptyText';
+import { useToast } from '../components/useToast';
 import { Async, Badge, Button, EmptyBox, Field, Modal, PageHeader, Panel, Stat, Stats, TableBox } from '../components/ui';
 import { useLoad } from '../hooks';
 import { useLanguage } from '../i18n/useLanguage';
 import { useShopSettings } from '../settings/ShopSettingsProvider';
+import { canSaveCountFix } from '../utils/countFix';
 import { formatDateTime } from '../utils/dates';
 import { formatMoney } from '../utils/format';
 import { formatWire, parseMoney, wireToCents } from '../utils/money';
@@ -51,6 +53,7 @@ export default function RegisterPage({ openPrinterSettings }: PrinterSettingsLin
   const { settings } = useShopSettings();
   const { recorder, isAdmin } = useAuth();
   const { showError, clearError } = useBanner();
+  const { notify } = useToast();
   const printing = useDocumentPrint();
   const printWarning = <PrintWarning printing={printing} openPrinterSettings={openPrinterSettings} />;
   const emptyMessage = useEmptyText();
@@ -88,6 +91,9 @@ export default function RegisterPage({ openPrinterSettings }: PrinterSettingsLin
   const [counted, setCounted] = useState('');
   const [closeNote, setCloseNote] = useState('');
   const [closed, setClosed] = useState<ReturnType<typeof closeoutRequest> | null>(null);
+  const [fixSession, setFixSession] = useState<RegisterSession | null>(null);
+  const [fixAmount, setFixAmount] = useState('');
+  const [fixReason, setFixReason] = useState('');
   const [busy, setBusy] = useState(false);
   // True while we ask Rust whether a request with a lost reply was saved.
   const [checking, setChecking] = useState(false);
@@ -106,6 +112,8 @@ export default function RegisterPage({ openPrinterSettings }: PrinterSettingsLin
   const movReasonOk = movReason.trim() !== '';
   // `null` until a valid count is typed; Close stays disabled until then.
   const countedCents = parseMoney(counted);
+  const fixCents = parseMoney(fixAmount);
+  const fixCanSave = canSaveCountFix(fixAmount, fixReason);
 
   /**
    * Sends a recorded cash in/out once (the reference is made now, when the button is pressed)
@@ -194,6 +202,30 @@ export default function RegisterPage({ openPrinterSettings }: PrinterSettingsLin
       } else {
         setDialogError(errorMessage(err, t));
       }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function openFixDialog(target: RegisterSession) {
+    setFixSession(target);
+    setFixAmount('');
+    setFixReason('');
+    setDialogError(null);
+  }
+
+  async function handleFixCount() {
+    if (!fixSession || !fixCanSave || fixCents === null || busy) return;
+    setBusy(true);
+    setDialogError(null);
+    clearError();
+    try {
+      await api.fixRegisterCount(fixSession.id, formatWire(fixCents), fixReason.trim());
+      setFixSession(null);
+      await reload();
+      notify(t.register.fixCountDone);
+    } catch (err) {
+      setDialogError(errorMessage(err, t));
     } finally {
       setBusy(false);
     }
@@ -412,12 +444,19 @@ export default function RegisterPage({ openPrinterSettings }: PrinterSettingsLin
                               {t.common.view}
                             </button>
                             {s.status === 'closed' && (
-                              <Button className="btn-ghost btn-xs" loading={printing.isPrinting(input)} disabled={busy} onClick={() => {
-                                setReceiptSessionId(s.id);
-                                void printing.print(input);
-                              }}>
-                                {t.common.print}
-                              </Button>
+                              <>
+                                <Button className="btn-ghost btn-xs" loading={printing.isPrinting(input)} disabled={busy} onClick={() => {
+                                  setReceiptSessionId(s.id);
+                                  void printing.print(input);
+                                }}>
+                                  {t.common.print}
+                                </Button>
+                                {isAdmin && (
+                                  <button type="button" className="btn btn-ghost btn-xs" disabled={busy} onClick={() => openFixDialog(s)}>
+                                    {t.register.fixCount}
+                                  </button>
+                                )}
+                              </>
                             )}
                           </div>
                         </td>
@@ -516,6 +555,55 @@ export default function RegisterPage({ openPrinterSettings }: PrinterSettingsLin
           <Field label={t.register.closeNote}>
             <input type="text" className="input w-full" value={closeNote} onChange={(e) => setCloseNote(e.target.value)} />
           </Field>
+          {dialogError !== null && (
+            <Banner kind="error" onClose={() => setDialogError(null)}>
+              {dialogError}
+            </Banner>
+          )}
+        </Modal>
+      )}
+
+      {fixSession && (
+        <Modal
+          title={t.register.fixCountTitle.replace('{id}', () => String(fixSession.id))}
+          onClose={() => { if (!busy) setFixSession(null); }}
+          className="max-w-sm"
+          actions={
+            <>
+              <button type="button" className="btn btn-sm" disabled={busy} onClick={() => setFixSession(null)}>
+                {t.common.cancel}
+              </button>
+              <Button className="btn-primary btn-sm" loading={busy} disabled={!fixCanSave} onClick={() => void handleFixCount()}>
+                {t.common.save}
+              </Button>
+            </>
+          }
+        >
+          <p className="text-sm">
+            {t.register.fixCountNow}: <b>{orDash(fixSession.closing_count)}</b>
+          </p>
+          <Field
+            label={t.register.fixCountNew}
+            hint={fixAmount.trim() !== '' && fixCents === null && <span className="text-error">{t.register.invalidAmount}</span>}
+          >
+            <input
+              type="text"
+              inputMode="decimal"
+              className={`input w-full ${fixAmount.trim() !== '' && fixCents === null ? 'input-error' : ''}`}
+              value={fixAmount}
+              autoFocus
+              onChange={(e) => setFixAmount(e.target.value)}
+            />
+          </Field>
+          <Field label={t.register.fixCountReason}>
+            <input
+              type="text"
+              className="input w-full"
+              value={fixReason}
+              onChange={(e) => setFixReason(e.target.value)}
+            />
+          </Field>
+          <p className="text-xs opacity-70">{t.register.fixCountHint}</p>
           {dialogError !== null && (
             <Banner kind="error" onClose={() => setDialogError(null)}>
               {dialogError}
