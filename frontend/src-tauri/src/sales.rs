@@ -33,8 +33,11 @@ fn sale_filters() -> String {
       AND (?5 IS NULL OR s.is_cancelled=?5)
       AND (?6 IS NULL OR instr(CAST(s.order_number AS TEXT), lower(?6)) > 0
                       OR instr(lower(u.username), lower(?6)) > 0
-                      OR EXISTS(SELECT 1 FROM debts d JOIN customers c ON c.id=d.customer_id WHERE d.sale_id=s.id
-                                AND (instr(fold(c.name), fold(?6)) > 0 OR instr(c.phone, ?6)>0)))",
+                      OR EXISTS(SELECT 1 FROM debts d LEFT JOIN customers c ON c.id=d.customer_id WHERE d.sale_id=s.id
+                                AND (instr(fold(c.name), fold(?6)) > 0 OR instr(c.phone, ?6) > 0
+                                     OR instr(fold(d.customer_name), fold(?6)) > 0))
+                      OR EXISTS(SELECT 1 FROM sale_receipt_texts rt WHERE rt.sale_id=s.id
+                                AND (instr(fold(rt.customer_name), fold(?6)) > 0 OR instr(rt.customer_phone, ?6) > 0)))",
         time::range_sql("s.occurred_at")
     )
 }

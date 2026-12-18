@@ -746,7 +746,7 @@ Goal: fix the realistic problems listed in `docs/current-problems-in-app.md` sec
 |---|---|
 | 10.1 | A hidden size can't be turned back on, and turning a product back on leaves its sizes off (3). Pay fails with no hint which cart line can't be sold (7). |
 | 10.2 | Arabic spelling variants make duplicates and miss in search (2). |
-| 10.3 | History can't find a customer's paid purchases or an old name (9). |
+| 10.3 | History can't find a customer by an old name or old phone, and paid-off purchases need a check (9). |
 | 10.4 | No limit on lock-screen password guesses (10). The blind count can be worked out from the same page (11). Settings look editable to cashiers (13). |
 | 10.5 | A mistyped drawer count can't be corrected after close (8). |
 | 10.6 | The activity log has no search, hides typed reasons, and misses new customers and wrong passwords (6). |
@@ -874,3 +874,54 @@ Checks:
 - `npx eslint .`: 0 errors, 1 warning (`AuthContext.tsx:185`, baseline).
 
 Left open: `CustomerPicker.tsx` was not exercised interactively in the desktop app, because the frontend test setup has no React DOM test library and this run did not launch Tauri. Nothing else left open for 10.2.
+
+### Part 10.3: History finds a customer by old names
+
+Today History search finds a sale through its debt's customer, by the customer's name and phone as they are now. A customer renamed, merged into another, or given a new phone can't be found by what was printed on the old receipts. Each debt already keeps the customer's name from when it was made (`debts.customer_name`), and each sale keeps the customer's name and phone printed on its receipt (`sale_receipt_texts.customer_name`, `customer_phone`). Search doesn't read either one.
+
+Required behavior:
+
+1. **Old names and phones find the sale.** `sales_list` search also matches a sale when the search text is found in:
+   - the name saved on the sale's debt (`debts.customer_name`), with `fold` on both sides;
+   - the customer name saved with the sale's receipt texts, with `fold` on both sides;
+   - the customer phone saved with the sale's receipt texts, matched raw like today's phone search.
+
+   The current name and phone keep working as today. The page and the summary use the same filters (`sale_filters`), so the count and total always match the rows.
+2. **A debt with no account still matches by its saved name.** The debt clause joins `customers` with a `LEFT JOIN`, so a debt row whose `customer_id` is empty is found by `debts.customer_name`.
+3. **Paid-off purchases.** A sale put on the tab and later paid in full (debt status `paid`) is found by the customer's name and phone, the same as an open one. Today's query already does this. A test pins it.
+4. **Left as it is: sales paid in full at the till.** The Pay panel asks for a customer only when money is left owing. Card pays in one press, and cash pays when the amount is entered, so no customer is recorded for those sales and there is nothing to find. Adding a customer box to every sale would slow every sale for a rare look-up. This stays out of the essentials.
+5. **No schema change.** Nothing is added to the database. `fold` is used only in the query, as in 10.2.
+
+### Function contracts (10.3)
+
+| Function / command | Input | Exact output or error |
+|---|---|---|
+| `sales_list` | Customer "Samer" (phone 0991111111) bought on the tab, then was renamed "Fadi" with `customer_update`. Search "Samer" | Finds that sale. The summary counts 1. |
+| `sales_list` | Same shop, search "Fadi" | Finds that sale, as today. |
+| `sales_list` | Same shop after the phone changed to 0992222222. Search "0991111111", then "0992222222" | Each finds that sale. |
+| `sales_list` | "خالد" bought on the tab and was merged into "أبو عمر" with `customer_merge`. Search "خالد" | Finds the sale. A search for "عمر" also finds it, as today. |
+| `sales_list` | "فاطمة" bought on the tab and was renamed "أم علي". Search "فاطمه" | Finds the sale (the saved name folds the same). |
+| `sales_list` | "Rami" bought on the tab, then paid the whole debt with `debt_payment_create`. Search "Rami", then his phone | Each finds the sale. Its status is paid. |
+| `sales_list` | A cash sale paid in full, and a search for any customer name | Doesn't find it, as today. |
+| `sales_list` | Search by order number or cashier name | As today. |
+
+### Done (10.3)
+
+History search now finds a sale by the customer's old name or old phone as well as the current ones. No schema change, no migration, and no frontend or wire change.
+
+- `frontend/src-tauri/src/sales.rs`: changed the `?6` search filter inside `sale_filters()` (still shared by `page_ids_sql()` and `summary_sql()`, with `time::range_sql` untouched). The debt clause now uses `LEFT JOIN customers c ON c.id=d.customer_id` and also matches `fold(d.customer_name)` against `fold(?6)`. A second `EXISTS` clause checks `sale_receipt_texts` for `fold(rt.customer_name)` against `fold(?6)` and raw `rt.customer_phone` against `?6`. The existing `the_page_and_the_summary_search_the_date_index` unit test passed unchanged.
+- `frontend/src-tauri/tests/history_search.rs`: added five integration tests written before the fix. All four old-name and old-phone tests failed before changing `sales.rs`, and the paid-off tab sale test passed to pin existing behavior. Existing tests already cover order number and cashier search.
+- `docs/level-understanding.md`: updated the History section to say customer search matches the current name or phone as well as the name and phone on the receipt or debt, and that sales paid in full at the till have no customer recorded.
+- `frontend/src-tauri/tests/fixtures/wire-samples.json`: unchanged.
+
+New tests:
+- `frontend/src-tauri/tests/history_search.rs` (+5 tests): `history_search_finds_renamed_customer_by_old_and_new_name_and_excludes_cash_sale`, `history_search_finds_customer_by_old_and_new_phone_after_phone_change`, `history_search_finds_merged_customer_by_old_debt_name_and_target_name`, `history_search_folds_old_arabic_name_after_rename`, `history_search_finds_paid_off_tab_sale_by_customer_name_and_phone`.
+
+Checks:
+- `cargo test -j 2 --all-targets`: 315 passed, 0 failed, 3 ignored (+5 new tests).
+- `cargo clippy -j 2 --all-targets`: 17 warnings (16 lib + 1 in `tests/receipts_and_printing.rs`, 0 new).
+- `npx vitest run`: 47 files, 222 passed (unchanged).
+- `npx tsc -b`: clean.
+- `npx eslint .`: 0 errors, 1 warning (`AuthContext.tsx:185`, baseline).
+
+Left open: nothing for 10.3. Sales paid in full at the till stay without a customer record, by design.

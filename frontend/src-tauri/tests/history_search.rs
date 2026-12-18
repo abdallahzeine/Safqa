@@ -587,3 +587,160 @@ fn history_search_folds_arabic_customer_names_for_rows_and_summary() {
     assert_eq!(sorted_order_numbers(&mut shop, json!({"search": "2"})), vec![2]);
     assert_eq!(sorted_order_numbers(&mut shop, json!({"search": OWNER})), vec![1, 2]);
 }
+
+// ---- Phase 10.3: old customer names, old phones, and paid-off tab sales --------------------
+
+fn create_customer(shop: &mut Shop, name: &str, phone: Option<&str>) -> i64 {
+    let mut input = json!({"name": name});
+    if let Some(phone) = phone {
+        input["phone"] = json!(phone);
+    }
+    shop.call("customer_create", input).expect("customer_create")["id"]
+        .as_i64()
+        .expect("customer id")
+}
+
+fn sell_on_tab(shop: &mut Shop, variant: i64, price: &str, customer_id: i64) -> Value {
+    let mut sale = common::sale_input(
+        &Uuid::new_v4().to_string(),
+        &[(variant, 1, price)],
+        "0.00",
+        "card",
+        None,
+    );
+    sale["customer_id"] = json!(customer_id);
+    shop.call("sale_create", sale).expect("tab sale")["sale"].clone()
+}
+
+fn assert_finds_only(shop: &mut Shop, search: &str, order: i64, total: &str) -> Value {
+    let page = shop
+        .call("sales_list", json!({"search": search}))
+        .unwrap_or_else(|code| panic!("sales_list({search:?}) failed: {code}"));
+    assert_eq!(
+        order_numbers_of(&page["rows"]),
+        vec![order],
+        "search {search:?}"
+    );
+    assert_eq!(
+        page["summary"],
+        json!({"order_count": 1, "total_sales": total}),
+        "summary for {search:?}"
+    );
+    page["rows"][0].clone()
+}
+
+#[test]
+fn history_search_finds_renamed_customer_by_old_and_new_name_and_excludes_cash_sale() {
+    let mut shop = Shop::new();
+    let tea = shop.product("Tea", &[("Cup", "10.00")])[0];
+    shop.open_drawer("100.00");
+    let samer = create_customer(&mut shop, "Samer", Some("0991111111"));
+
+    shop.sell(&[(tea, 2, "10.00")], "20.00", "cash", None); // #1 cash paid in full, no customer
+    let tab = sell_on_tab(&mut shop, tea, "10.00", samer); // #2 tab sale
+    let tab_order = tab["order_number"].as_i64().unwrap();
+
+    shop.call(
+        "customer_update",
+        json!({"id": samer, "name": "Fadi", "phone": "0991111111", "note": "", "credit_limit": Value::Null}),
+    )
+    .expect("rename Samer to Fadi");
+
+    assert_finds_only(&mut shop, "Samer", tab_order, "10.00");
+    assert_finds_only(&mut shop, "Fadi", tab_order, "10.00");
+}
+
+#[test]
+fn history_search_finds_customer_by_old_and_new_phone_after_phone_change() {
+    let mut shop = Shop::new();
+    let tea = shop.product("Tea", &[("Cup", "10.00")])[0];
+    shop.open_drawer("100.00");
+    let samer = create_customer(&mut shop, "Samer", Some("0991111111"));
+
+    shop.sell(&[(tea, 2, "10.00")], "20.00", "cash", None); // #1 cash paid in full
+    let tab = sell_on_tab(&mut shop, tea, "10.00", samer); // #2 tab sale
+    let tab_order = tab["order_number"].as_i64().unwrap();
+
+    shop.call(
+        "customer_update",
+        json!({"id": samer, "name": "Samer", "phone": "0992222222", "note": "", "credit_limit": Value::Null}),
+    )
+    .expect("change Samer phone");
+
+    assert_finds_only(&mut shop, "0991111111", tab_order, "10.00");
+    assert_finds_only(&mut shop, "0992222222", tab_order, "10.00");
+}
+
+#[test]
+fn history_search_finds_merged_customer_by_old_debt_name_and_target_name() {
+    let mut shop = Shop::new();
+    let tea = shop.product("شاي", &[("كوب", "10.00")])[0];
+    shop.open_drawer("100.00");
+    let khaled = create_customer(&mut shop, "خالد", None);
+    let abu_omar = create_customer(&mut shop, "أبو عمر", None);
+
+    shop.sell(&[(tea, 2, "10.00")], "20.00", "cash", None); // #1 cash paid in full
+    let tab = sell_on_tab(&mut shop, tea, "10.00", khaled); // #2 tab sale
+    let tab_order = tab["order_number"].as_i64().unwrap();
+
+    shop.call(
+        "customer_merge",
+        json!({
+            "source": khaled,
+            "target": abu_omar,
+            "reason": "Duplicate account",
+            "client_reference": Uuid::new_v4().to_string(),
+        }),
+    )
+    .expect("merge خالد into أبو عمر");
+
+    assert_finds_only(&mut shop, "خالد", tab_order, "10.00");
+    assert_finds_only(&mut shop, "عمر", tab_order, "10.00");
+}
+
+#[test]
+fn history_search_folds_old_arabic_name_after_rename() {
+    let mut shop = Shop::new();
+    let tea = shop.product("شاي", &[("كوب", "10.00")])[0];
+    shop.open_drawer("100.00");
+    let fatima = create_customer(&mut shop, "فاطمة", None);
+
+    shop.sell(&[(tea, 2, "10.00")], "20.00", "cash", None); // #1 cash paid in full
+    let tab = sell_on_tab(&mut shop, tea, "10.00", fatima); // #2 tab sale
+    let tab_order = tab["order_number"].as_i64().unwrap();
+
+    shop.call(
+        "customer_update",
+        json!({"id": fatima, "name": "أم علي", "phone": "", "note": "", "credit_limit": Value::Null}),
+    )
+    .expect("rename فاطمة to أم علي");
+
+    assert_finds_only(&mut shop, "فاطمه", tab_order, "10.00");
+    assert_finds_only(&mut shop, "أم علي", tab_order, "10.00");
+}
+
+#[test]
+fn history_search_finds_paid_off_tab_sale_by_customer_name_and_phone() {
+    let mut shop = Shop::new();
+    let tea = shop.product("Tea", &[("Cup", "10.00")])[0];
+    shop.open_drawer("100.00");
+    let rami = create_customer(&mut shop, "Rami", Some("0993334444"));
+
+    shop.sell(&[(tea, 2, "10.00")], "20.00", "cash", None); // #1 cash paid in full
+    let tab = sell_on_tab(&mut shop, tea, "10.00", rami); // #2 tab sale
+    let tab_order = tab["order_number"].as_i64().unwrap();
+
+    let debt_id = shop.rows("debts_list", json!({})).expect("debts_list")[0]["id"]
+        .as_i64()
+        .expect("debt id");
+    shop.call(
+        "debt_payment_create",
+        common::payment_input(&Uuid::new_v4().to_string(), debt_id, "10.00", "cash"),
+    )
+    .expect("pay off debt");
+
+    let by_name = assert_finds_only(&mut shop, "Rami", tab_order, "10.00");
+    assert_eq!(by_name["status"], "paid");
+    let by_phone = assert_finds_only(&mut shop, "0993334444", tab_order, "10.00");
+    assert_eq!(by_phone["status"], "paid");
+}
