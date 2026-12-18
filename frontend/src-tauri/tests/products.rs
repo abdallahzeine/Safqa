@@ -817,3 +817,74 @@ fn product_save_turns_a_hidden_size_back_on_and_recalculates_price() {
     assert_eq!(saved["variants"][1]["is_active"], true);
     shop.sell(&[(small, 1, "5.00")], "5.00", "card", None);
 }
+
+#[test]
+fn arabic_spelling_variants_block_duplicate_products_allow_own_rename_and_match_search() {
+    let mut shop = Shop::new();
+    let tea = shop
+        .call(
+            "product_save",
+            json!({
+                "id": null,
+                "name": "شاي أخضر",
+                "category": "مشروبات ساخنة",
+                "is_active": true,
+                "variants": [
+                    {"id": null, "name": "كبيرة", "price": "5.00", "is_active": true},
+                ],
+            }),
+        )
+        .expect("save green tea");
+    let tea_id = tea["id"].as_i64().unwrap();
+    let size_id = tea["variants"][0]["id"].as_i64().unwrap();
+
+    // A new product whose name folds the same is refused and nothing is saved.
+    assert_eq!(
+        shop.call_err("product_save", new_product_form("شاى اخضر")),
+        ("duplicate_name".into(), json!({"name": "شاي أخضر"}))
+    );
+    assert_eq!(
+        shop.call_err("product_save", new_product_form("شـــاي  أَخْضَر")),
+        ("duplicate_name".into(), json!({"name": "شاي أخضر"}))
+    );
+    assert_eq!(
+        shop.call("products_list", json!({}))
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+
+    // Search folds product name, category and size name.
+    assert_eq!(
+        product_names(&shop.call("products_list", json!({"search": "اخضر"})).unwrap()),
+        vec!["شاي أخضر"]
+    );
+    assert_eq!(
+        product_names(&shop.call("products_list", json!({"search": "ساخنه"})).unwrap()),
+        vec!["شاي أخضر"]
+    );
+    assert_eq!(
+        product_names(&shop.call("products_list", json!({"search": "كبيره"})).unwrap()),
+        vec!["شاي أخضر"]
+    );
+
+    // Renaming a product to a variant spelling of its own name is allowed.
+    let renamed = shop
+        .call(
+            "product_save",
+            json!({
+                "id": tea_id,
+                "name": "شاى اخضر",
+                "category": "مشروبات ساخنة",
+                "is_active": true,
+                "variants": [
+                    {"id": size_id, "name": "كبيرة", "price": "5.00", "is_active": true},
+                ],
+            }),
+        )
+        .expect("rename to own folded spelling");
+    assert_eq!(renamed["id"], tea_id);
+    assert_eq!(renamed["name"], "شاى اخضر");
+}

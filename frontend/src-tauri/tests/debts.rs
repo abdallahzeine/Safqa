@@ -2324,3 +2324,88 @@ fn manual_debt_retry_replays_after_customer_is_merged_away() {
     expected["duplicate"] = json!(true);
     assert_eq!(replayed, expected);
 }
+
+#[test]
+fn arabic_spelling_variants_match_customers_list_debts_list_and_manual_debt_name_lookup() {
+    let mut shop = Shop::new();
+    let fatima = shop
+        .call(
+            "customer_create",
+            json!({"name": "فاطمة", "phone": "079111"}),
+        )
+        .expect("create fatima")["id"]
+        .as_i64()
+        .unwrap();
+    let ahmad = shop
+        .call(
+            "customer_create",
+            json!({"name": "أحمد", "phone": "079222"}),
+        )
+        .expect("create ahmad")["id"]
+        .as_i64()
+        .unwrap();
+
+    // customers_list folds customer names and keeps phone search raw.
+    let found_fatima = shop
+        .call("customers_list", json!({"search": "فاطمه"}))
+        .expect("customers_list fatima");
+    assert_eq!(found_fatima.as_array().unwrap().len(), 1);
+    assert_eq!(found_fatima[0]["id"], fatima);
+    let found_by_phone = shop
+        .call("customers_list", json!({"search": "079111"}))
+        .expect("customers_list phone");
+    assert_eq!(found_by_phone.as_array().unwrap().len(), 1);
+    assert_eq!(found_by_phone[0]["id"], fatima);
+
+    // debt_create with name only folds to the existing account without creating a new customer.
+    let created = shop.debt("احمد", "25.00");
+    assert_eq!(created["debt"]["customer_id"], ahmad);
+    assert_eq!(created["debt"]["customer_name"], "أحمد");
+    assert_eq!(
+        shop.call("customers_list", json!({}))
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+
+    // debts_list folds customer_name and keeps phone search raw.
+    let found_debts = shop
+        .rows("debts_list", json!({"search": "احمد"}))
+        .expect("debts_list folded");
+    assert_eq!(found_debts.as_array().unwrap().len(), 1);
+    assert_eq!(found_debts[0]["id"], created["debt"]["id"]);
+    let found_debts_phone = shop
+        .rows("debts_list", json!({"search": "079222"}))
+        .expect("debts_list phone");
+    assert_eq!(found_debts_phone.as_array().unwrap().len(), 1);
+    assert_eq!(found_debts_phone[0]["id"], created["debt"]["id"]);
+
+    // Two accounts folding to the same name refuse name-only debt_create.
+    shop.call("customer_create", json!({"name": "فاطمه"}))
+        .expect("create second fatima");
+    let err = shop
+        .run(
+            "debt_create",
+            json!({
+                "client_reference": Uuid::new_v4().to_string(),
+                "customer_name": "فاطمه",
+                "original_amount": "10.00",
+            }),
+        )
+        .expect_err("ambiguous customer name");
+    assert_eq!(err.code, "validation");
+    assert_eq!(
+        err.fields.unwrap().get("customer_id"),
+        Some(&vec!["Select the customer by account.".to_owned()])
+    );
+    assert_eq!(
+        shop.rows("debts_list", json!({}))
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}

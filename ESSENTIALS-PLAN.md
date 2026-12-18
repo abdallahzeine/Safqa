@@ -745,12 +745,13 @@ Goal: fix the realistic problems listed in `docs/current-problems-in-app.md` sec
 | Part | Problems (section B numbers) |
 |---|---|
 | 10.1 | A hidden size can't be turned back on, and turning a product back on leaves its sizes off (3). Pay fails with no hint which cart line can't be sold (7). |
-| 10.2 | Arabic spelling variants make duplicates and miss in search (2). History can't find a customer's paid purchases or an old name (9). |
-| 10.3 | No limit on lock-screen password guesses (10). The blind count can be worked out from the same page (11). Settings look editable to cashiers (13). |
-| 10.4 | A mistyped drawer count can't be corrected after close (8). |
-| 10.5 | The activity log has no search, hides typed reasons, and misses new customers and wrong passwords (6). |
-| 10.6 | A failed daily copy blocks closing the drawer, password changes and settings (4). Backups reach back only about a week (5). |
-| 10.7 | Printing can report success when nothing printed, and the button can freeze (1). An Arabic name line prints reversed, and the preview doesn't match the paper (12). |
+| 10.2 | Arabic spelling variants make duplicates and miss in search (2). |
+| 10.3 | History can't find a customer's paid purchases or an old name (9). |
+| 10.4 | No limit on lock-screen password guesses (10). The blind count can be worked out from the same page (11). Settings look editable to cashiers (13). |
+| 10.5 | A mistyped drawer count can't be corrected after close (8). |
+| 10.6 | The activity log has no search, hides typed reasons, and misses new customers and wrong passwords (6). |
+| 10.7 | A failed daily copy blocks closing the drawer, password changes and settings (4). Backups reach back only about a week (5). |
+| 10.8 | Printing can report success when nothing printed, and the button can freeze (1). An Arabic name line prints reversed, and the preview doesn't match the paper (12). |
 
 Each part writes its contracts here before any code, and a "Done" note after.
 
@@ -808,3 +809,68 @@ Checks:
 - `npx eslint .`: 0 errors, 1 warning (`AuthContext.tsx:185`, baseline).
 
 Left open: `SalesPage.tsx` and `ProductsPage.tsx` were not exercised interactively in the desktop app, because the frontend test setup has no React DOM test library and this run did not launch Tauri. Note that `buildSaleInput` in `frontend/src/utils/checkout.ts` sorts `lines` by variant id before calling `sale_create`, so from the desktop UI the returned `variants` list matches the sorted request order while direct callers receive their original `input.lines` order. Nothing else left open for 10.1.
+
+### Part 10.2: one spelling rule for Arabic names
+
+Today the screens fold Arabic spelling when they filter a list they already hold (`foldName` in `frontend/src/utils/customerNames.ts`), but Rust does not. So a product can be saved twice under two spellings, a typed customer name at Pay makes a second account, and searches that Rust runs miss.
+
+Required behavior:
+
+1. **One rule.** Rust gets `search::fold(text)`, the same rule as `foldName`: lower case; drop the Arabic marks `foldName` drops (the harakat and Quran marks in its `ARABIC_MARKS` list, and the tatweel `ـ`); `أ`, `إ` and `آ` become `ا`; `ة` becomes `ه`; `ى` becomes `ي`; trim; every run of spaces becomes one space. Both sides are tested on the same list of cases, so they can't drift.
+2. **SQL can use it.** Every connection the store opens registers `fold(text)` as a deterministic SQLite function (`NULL` gives `NULL`). It is used only in queries, never in the schema (no index, view, trigger or check), so backups, restore checks, the full check and the legacy import still open the file without it.
+3. **Products.** The duplicate-name check in `product_save` uses `fold`, so "شاى اخضر" is refused when "شاي أخضر" exists. Saving a product under its own name, or a spelling that folds the same, is still allowed. `products_list` search folds the product name, category, size names and the search text.
+4. **Customers.** `customers_list` and `debts_list` search fold the customer name and the search text. Phone search is unchanged.
+5. **History.** `sales_list` search folds the customer name and the search text. Order number and cashier search are unchanged.
+6. **A typed customer name finds the account.** When Pay or a hand-written debt has only a customer name, the account is found by `fold(name)`. One match is used. Two or more give today's "Select the customer by account." error. No match makes a new account, as today.
+7. **The new-customer form warns.** In the customer picker, when the typed name folds to an existing customer's name, the first press of Add shows a warning naming that customer and creates nothing. Pressing Add again creates the account. Changing the name clears the warning. The screen uses the existing `similarCustomers`.
+8. **Left as it is.** The legacy import keeps its own name matching. It runs once per shop, and changing it would change what earlier imports produced.
+
+### Function contracts (10.2)
+
+| Function / command | Input | Exact output or error |
+|---|---|---|
+| `search::fold` and `foldName` | `"  أحمد  "`, `"فاطمة"`, `"مصطفى"`, `"مُحَمَّد"`, `"شـــاي"`, `"Ahmad   ALI"`, `""` | `"احمد"`, `"فاطمه"`, `"مصطفي"`, `"محمد"`, `"شاي"`, `"ahmad ali"`, `""`, the same on both sides |
+| `product_save` (new) | Name "شاى اخضر" while "شاي أخضر" exists | `duplicate_name`, details `{ "name": "شاي أخضر" }`. Nothing saved. |
+| `product_save` (edit) | Product "شاي أخضر" renamed to "شاى اخضر" | Saved. |
+| `products_list` | `search: "اخضر"` | Finds "شاي أخضر". |
+| `customers_list` | `search: "فاطمه"` | Finds "فاطمة". |
+| `debts_list` | `search: "احمد"` | Finds the debts of "أحمد". |
+| `sales_list` | `search: "فاطمه"` | Finds sales with a debt of "فاطمة". |
+| `sale_create` | Money owed, no `customer_id`, `customer_name: "فاطمه"`, one customer "فاطمة" | The debt is saved under "فاطمة". No new customer. |
+| `sale_create` | Same, but "فاطمة" and "فاطمه" are both customers | `validation`, field `customer_id`, "Select the customer by account." Nothing saved. |
+| `debt_create` | No `customer_id`, a name that folds to one customer | The debt is saved under that customer. |
+| Customer picker | Add pressed with "فاطمه" while "فاطمة" exists | A warning names "فاطمة". No account is made. A second press makes "فاطمه". |
+
+### Done (10.2)
+
+Unified Arabic name folding across Rust and TypeScript with no schema migration or stored key column, each contract covered by tests written first and seen to fail before the implementation:
+
+- `frontend/src-tauri/Cargo.toml`: enabled the `functions` feature on `rusqlite` (`["bundled", "backup", "functions"]`).
+- `frontend/src-tauri/src/search.rs`: added `pub(crate) fn fold(text: &str) -> String` matching `foldName` (lower case, drop the same Arabic marks and tatweel `ـ`, map `أ`/`إ`/`آ` → `ا`, `ة` → `ه`, `ى` → `ي`, trim and collapse `char::is_whitespace` runs to one ASCII space), and `register_sql_functions(&Connection)` registering deterministic UTF-8 scalar `fold(1)` (`NULL` → `NULL`).
+- `frontend/src-tauri/src/db.rs`: registered `search::register_sql_functions` inside `open_existing_impl` (the single place every `Store` database connection is opened and configured), leaving backups, `db::validate`, restore staging, and legacy import independent of `fold`.
+- `frontend/src-tauri/src/catalog.rs`: switched `name_key` to `crate::search::fold` (preserving own-key renames) and folded product name, category, and variant name in `products_list`.
+- `frontend/src-tauri/src/customers.rs`: folded customer name in `customers_list` (keeping phone raw) and changed `legacy_customer` to `WHERE fold(name)=fold(?1) LIMIT 2` (used by `sale_create`, `debt_create`, and name-only `customer_ledger`), preserving the ambiguous-match `validation` error on `customer_id`.
+- `frontend/src-tauri/src/debts.rs`: folded `customer_name` in `page_sql` (keeping phone raw) and registered `fold` on the bare in-memory connection in the query-plan unit test.
+- `frontend/src-tauri/src/sales.rs`: folded `c.name` in `sale_filters` (shared by both `page_ids_sql` and `summary_sql`, keeping order number, username, and phone unchanged) and registered `fold` on the bare in-memory connection in the query-plan unit test. `audit.rs` and `import.rs` were left unchanged.
+- `frontend/src/utils/customerNames.ts`: added `duplicateCustomerNames(input, names)` combining exact matches and `similarCustomers(trimmed, names)` without repeating identical names.
+- `frontend/src/components/CustomerPicker.tsx`: on first Add press in the new-customer form, checks `duplicateCustomerNames` and shows a warning (`alert alert-warning alert-soft`) naming the existing customer(s) without creating an account; a second press creates the account; editing the name clears the warning/confirmation state.
+- `frontend/src/i18n/types.ts`, `frontend/src/i18n/en.ts`, `frontend/src/i18n/ar.ts`: added `accounts.duplicateWarning` with `{names}` placeholder in English and UTF-8 Arabic.
+- `docs/level-understanding.md`: documented the Arabic spelling-folding rule for searches, duplicate product checks, and typed customer names, and the new-customer duplicate warning.
+- `frontend/src-tauri/tests/fixtures/wire-samples.json`: unchanged.
+
+New tests:
+- `frontend/src-tauri/src/search.rs` (+2 unit tests): `fold_matches_the_shared_contract_table`, `sql_fold_returns_null_for_null_and_folds_text`.
+- `frontend/src-tauri/tests/products.rs` (+1 test): `arabic_spelling_variants_block_duplicate_products_allow_own_rename_and_match_search`.
+- `frontend/src-tauri/tests/debts.rs` (+1 test): `arabic_spelling_variants_match_customers_list_debts_list_and_manual_debt_name_lookup` (covers `customers_list`, `debts_list`, and name-only `debt_create` including ambiguous variant refusal).
+- `frontend/src-tauri/tests/history_search.rs` (+1 test): `history_search_folds_arabic_customer_names_for_rows_and_summary`.
+- `frontend/src-tauri/tests/selling.rs` (+1 test): `sale_create_matches_customer_by_folded_arabic_name_and_refuses_ambiguous_variants`.
+- `frontend/src/utils/customerNames.test.ts` (+2 tests): pinned `foldName` to the shared 10.2 contract table and tested `duplicateCustomerNames`.
+
+Checks:
+- `cargo test -j 2 --all-targets`: 310 passed, 0 failed, 3 ignored (+6 new tests).
+- `cargo clippy -j 2 --all-targets`: 17 warnings (16 lib + 1 in `tests/receipts_and_printing.rs`, 0 new).
+- `npx vitest run`: 47 files, 222 passed (+2 new tests), including `noRawKeys.test.ts`.
+- `npx tsc -b`: clean.
+- `npx eslint .`: 0 errors, 1 warning (`AuthContext.tsx:185`, baseline).
+
+Left open: `CustomerPicker.tsx` was not exercised interactively in the desktop app, because the frontend test setup has no React DOM test library and this run did not launch Tauri. Nothing else left open for 10.2.

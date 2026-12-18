@@ -1,7 +1,7 @@
 import { useState, type Ref } from 'react';
 import { api, errorMessage } from '../api/client';
 import { useLanguage } from '../i18n/useLanguage';
-import { accountLabel, matchingAccounts, type CustomerAccount } from '../utils/customerNames';
+import { accountLabel, duplicateCustomerNames, matchingAccounts, type CustomerAccount } from '../utils/customerNames';
 import { formatMoney } from '../utils/format';
 import { Button, ErrorAlert, Field } from './ui';
 
@@ -20,16 +20,25 @@ export default function CustomerPicker({ accounts, query, selected, disabled, in
   const [draft, setDraft] = useState<{ name: string; phone: string; note: string } | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [duplicateNames, setDuplicateNames] = useState<string[] | null>(null);
   const matches = selected === undefined ? matchingAccounts(query, accounts) : [];
   const chosen = accounts.find(account => account.id === selected);
 
   async function create() {
     if (!draft || !draft.name.trim() || saving) return;
+    if (duplicateNames === null) {
+      const existing = duplicateCustomerNames(draft.name, accounts.map(account => account.name));
+      if (existing.length > 0) {
+        setDuplicateNames(existing);
+        return;
+      }
+    }
     setError(null);
     setSaving(true);
     try {
       onSelect(await api.createCustomer(draft));
       setDraft(null);
+      setDuplicateNames(null);
     } catch (err) {
       setError(errorMessage(err, t));
     } finally {
@@ -59,6 +68,7 @@ export default function CustomerPicker({ accounts, query, selected, disabled, in
           </ul>
           <Button className="btn-sm" disabled={disabled} onClick={() => {
             setError(null);
+            setDuplicateNames(null);
             setDraft({ name: query.trim(), phone: '', note: '' });
           }}>{t.accounts.new}</Button>
         </>
@@ -67,7 +77,7 @@ export default function CustomerPicker({ accounts, query, selected, disabled, in
         <div className="space-y-2">
           <Field label={t.checkout.customerName}>
             <input className="input w-full" value={draft.name} maxLength={255} disabled={saving || disabled}
-              onChange={event => setDraft({ ...draft, name: event.target.value })} />
+              onChange={event => { setDraft({ ...draft, name: event.target.value }); setDuplicateNames(null); }} />
           </Field>
           <Field label={t.accounts.phone}>
             <input type="tel" className="input w-full" value={draft.phone} maxLength={64} disabled={saving || disabled}
@@ -77,7 +87,12 @@ export default function CustomerPicker({ accounts, query, selected, disabled, in
             <textarea className="textarea w-full" value={draft.note} maxLength={4000} disabled={saving || disabled}
               onChange={event => setDraft({ ...draft, note: event.target.value })} />
           </Field>
-          <Button className="btn-sm" disabled={saving} onClick={() => { setDraft(null); setError(null); }}>{t.common.cancel}</Button>
+          {duplicateNames && (
+            <div role="alert" className="alert alert-warning alert-soft text-sm">
+              <span>{t.accounts.duplicateWarning.replace('{names}', () => duplicateNames.join(lang === 'ar' ? '، ' : ', '))}</span>
+            </div>
+          )}
+          <Button className="btn-sm" disabled={saving} onClick={() => { setDraft(null); setError(null); setDuplicateNames(null); }}>{t.common.cancel}</Button>
           <Button className="btn-primary btn-sm" loading={saving} disabled={disabled || !draft.name.trim()}
             onClick={() => void create()}>{t.accounts.new}</Button>
         </div>

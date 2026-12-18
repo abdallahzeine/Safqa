@@ -537,6 +537,7 @@ export const ar: Strings = {
     reason: 'السبب',
     confirmReverse: 'عكس هذه الدفعة وإعادة المبلغ إلى الدين؟',
     confirmMerge: 'ستُنقل كل الديون والدفعات إلى الزبون الذي ستحتفظ به.',
+    duplicateWarning: 'يوجد زبون بهذا الاسم: {names}. اضغط «زبون جديد» مرة أخرى لإضافته على أي حال.',
   },
   checkout: {
     title: 'الدفع',

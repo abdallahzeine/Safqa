@@ -273,7 +273,7 @@ pub fn customers_list(store: &Store, body: Value) -> Result<Vec<Account>> {
         let mut statement = tx.prepare(&format!(
             "WITH shown AS (
                  SELECT id, name, phone, note, credit_limit_cents FROM customers
-                 WHERE ?1 IS NULL OR instr(lower(name), lower(?1))>0
+                 WHERE ?1 IS NULL OR instr(fold(name), fold(?1))>0
                     OR instr(COALESCE(phone,''), ?1)>0)
              SELECT c.id, c.name, c.phone, c.note, c.credit_limit_cents, COALESCE(owed.total, 0)
              FROM shown c LEFT JOIN (
@@ -410,7 +410,7 @@ pub(crate) fn identity(tx: &Transaction<'_>, id: Id) -> Result<(String, Option<S
 
 pub(crate) fn legacy_customer(tx: &Transaction<'_>, name: &str) -> Result<Option<Id>> {
     let mut statement =
-        tx.prepare("SELECT id FROM customers WHERE lower(trim(name))=lower(trim(?1)) LIMIT 2")?;
+        tx.prepare("SELECT id FROM customers WHERE fold(name)=fold(?1) LIMIT 2")?;
     let mut rows = statement.query([name])?;
     let id = rows.next()?.map(|row| row.get(0)).transpose()?;
     if rows.next()?.is_some() {

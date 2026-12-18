@@ -525,6 +525,8 @@ export interface Strings {
     reason: string;
     confirmReverse: string;
     confirmMerge: string;
+    /** Placeholder: {names}. */
+    duplicateWarning: string;
   };
   checkout: {
     title: string;

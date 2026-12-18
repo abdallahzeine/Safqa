@@ -17,6 +17,14 @@ export function similarCustomers(input: string, names: readonly string[]): strin
   return names.filter(name => name !== input && foldName(name) === folded)
 }
 
+export function duplicateCustomerNames(input: string, names: readonly string[]): string[] {
+  const trimmed = input.trim()
+  if (!trimmed) return []
+  const exact = names.filter(name => name === trimmed)
+  const similar = foldName(trimmed) ? similarCustomers(trimmed, names) : []
+  return [...new Set([...exact, ...similar])]
+}
+
 export function matchingAccounts<T extends { name: string; phone: string | null }>(query: string, accounts: readonly T[]): T[] {
   const name = foldName(query)
   const phone = query.trim().replace(/[+ ()-]/gu, '')

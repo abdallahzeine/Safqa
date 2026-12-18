@@ -59,10 +59,10 @@ pub fn products_list(
             "SELECT p.id,p.name,p.category,p.price_cents,p.is_active,p.created_at,p.updated_at, \
              v.id,v.product_id,v.name,v.price_cents,v.is_active,v.sort_order \
              FROM products p LEFT JOIN product_variants v ON v.product_id=p.id \
-             WHERE (?1 IS NULL OR instr(lower(p.name), lower(?1)) > 0 \
-               OR instr(lower(p.category), lower(?1)) > 0 \
+             WHERE (?1 IS NULL OR instr(fold(p.name), fold(?1)) > 0 \
+               OR instr(fold(p.category), fold(?1)) > 0 \
                OR EXISTS(SELECT 1 FROM product_variants matched \
-                 WHERE matched.product_id=p.id AND instr(lower(matched.name), lower(?1)) > 0)) \
+                 WHERE matched.product_id=p.id AND instr(fold(matched.name), fold(?1)) > 0)) \
              AND (?2 IS NULL OR p.category=?2) AND (?3 IS NULL OR p.is_active=?3) \
              ORDER BY {order},p.id ASC,v.sort_order ASC,v.id ASC"
         );
@@ -131,10 +131,7 @@ fn trimmed_name<'a>(value: &'a str, field: &str, max: usize, blank: bool) -> Res
 }
 
 fn name_key(name: &str) -> String {
-    name.split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .to_lowercase()
+    crate::search::fold(name)
 }
 
 /// Replace the full catalog form atomically, preserving every historical variant link.

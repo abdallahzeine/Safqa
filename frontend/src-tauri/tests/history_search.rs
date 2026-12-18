@@ -539,3 +539,51 @@ fn the_first_page_summary_covers_the_whole_filtered_list_and_later_pages_have_no
     assert_eq!(order_numbers_of(&only_old["rows"]), vec![6]);
     assert_eq!(only_old["summary"], json!({"order_count": 0, "total_sales": "0.00"}));
 }
+
+#[test]
+fn history_search_folds_arabic_customer_names_for_rows_and_summary() {
+    let mut shop = Shop::new();
+    let tea = shop.product("شاي", &[("كوب", "10.00")])[0];
+    let fatima = shop
+        .call(
+            "customer_create",
+            json!({"name": "فاطمة", "phone": "079333"}),
+        )
+        .expect("create fatima")["id"]
+        .as_i64()
+        .unwrap();
+
+    let mut sale = common::sale_input(
+        &Uuid::new_v4().to_string(),
+        &[(tea, 1, "10.00")],
+        "0.00",
+        "card",
+        None,
+    );
+    sale["customer_id"] = json!(fatima);
+    shop.call("sale_create", sale).expect("sale for fatima"); // #1
+    shop.sell(&[(tea, 2, "10.00")], "20.00", "card", None); // #2
+
+    let found = shop
+        .call("sales_list", json!({"search": "فاطمه"}))
+        .expect("sales_list folded");
+    assert_eq!(order_numbers_of(&found["rows"]), vec![1]);
+    assert_eq!(
+        found["summary"],
+        json!({"order_count": 1, "total_sales": "10.00"})
+    );
+
+    let found_tatweel = shop
+        .call("sales_list", json!({"search": "فاطمـــة"}))
+        .expect("sales_list tatweel");
+    assert_eq!(order_numbers_of(&found_tatweel["rows"]), vec![1]);
+    assert_eq!(
+        found_tatweel["summary"],
+        json!({"order_count": 1, "total_sales": "10.00"})
+    );
+
+    // Phone, order number, and cashier search stay unchanged.
+    assert_eq!(sorted_order_numbers(&mut shop, json!({"search": "079333"})), vec![1]);
+    assert_eq!(sorted_order_numbers(&mut shop, json!({"search": "2"})), vec![2]);
+    assert_eq!(sorted_order_numbers(&mut shop, json!({"search": OWNER})), vec![1, 2]);
+}

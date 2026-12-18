@@ -34,7 +34,7 @@ const DEBT_HEADERS: &str = "SELECT id, customer_name, sale_id, original_amount_c
 fn page_sql(order: &str) -> String {
     format!(
         "{DEBT_HEADERS}
-         WHERE (?1 IS NULL OR instr(lower(customer_name), lower(?1)) > 0 OR instr(phone, ?1)>0)
+         WHERE (?1 IS NULL OR instr(fold(customer_name), fold(?1)) > 0 OR instr(phone, ?1)>0)
            AND (?2 IS NULL OR status=?2)
          ORDER BY {order}, id ASC LIMIT ?3 OFFSET ?4"
     )
@@ -430,6 +430,7 @@ mod tests {
     #[test]
     fn the_newest_first_page_reads_the_created_index_and_does_not_sort_every_debt() {
         let connection = rusqlite::Connection::open_in_memory().expect("memory database");
+        crate::search::register_sql_functions(&connection).expect("register fold");
         for migration in MIGRATIONS {
             connection
                 .execute_batch(migration.sql)

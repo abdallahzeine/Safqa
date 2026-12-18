@@ -642,6 +642,11 @@ fn open_existing_impl(paths: &Paths, upgrade: bool) -> std::result::Result<Datab
         reason: RecoveryReason::StorageError,
         schema_version: Some(identity.schema_version),
     })?;
+    #[cfg(windows)]
+    crate::search::register_sql_functions(&connection).map_err(|_| OpenFailure {
+        reason: RecoveryReason::StorageError,
+        schema_version: Some(identity.schema_version),
+    })?;
     if upgrade {
         migrate(&mut connection, &identity)?;
     }

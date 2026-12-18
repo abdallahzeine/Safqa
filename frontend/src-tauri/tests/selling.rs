@@ -789,3 +789,52 @@ fn reusing_a_sale_reference_with_different_payload_or_another_cashier_returns_re
         1
     );
 }
+
+#[test]
+fn sale_create_matches_customer_by_folded_arabic_name_and_refuses_ambiguous_variants() {
+    let mut shop = Shop::new();
+    let tea = shop.product("شاي", &[("كوب", "10.00")])[0];
+    let fatima = shop
+        .call("customer_create", json!({"name": "فاطمة"}))
+        .expect("create fatima")["id"]
+        .as_i64()
+        .unwrap();
+
+    // Name-only pay-later sale with variant spelling reuses the existing account.
+    shop.sell(&[(tea, 1, "10.00")], "0.00", "card", Some("فاطمه"));
+    let customers = shop.call("customers_list", json!({})).expect("customers");
+    assert_eq!(customers.as_array().unwrap().len(), 1);
+    assert_eq!(customers[0]["id"], fatima);
+    let debts = shop.rows("debts_list", json!({})).expect("debts");
+    assert_eq!(debts.as_array().unwrap().len(), 1);
+    assert_eq!(debts[0]["customer_id"], fatima);
+
+    // Two accounts that fold to the same name refuse name-only sale_create and save nothing.
+    shop.call("customer_create", json!({"name": "فاطمه"}))
+        .expect("create variant fatima");
+    let err = shop
+        .run(
+            "sale_create",
+            sale_input(
+                &Uuid::new_v4().to_string(),
+                &[(tea, 1, "10.00")],
+                "0.00",
+                "card",
+                Some("فاطمه"),
+            ),
+        )
+        .expect_err("ambiguous variant customer");
+    assert_eq!(err.code, "validation");
+    assert_eq!(
+        err.fields.unwrap().get("customer_id"),
+        Some(&vec!["Select the customer by account.".to_owned()])
+    );
+    assert_eq!(
+        shop.rows("sales_list", json!({})).unwrap().as_array().unwrap().len(),
+        1
+    );
+    assert_eq!(
+        shop.rows("debts_list", json!({})).unwrap().as_array().unwrap().len(),
+        1
+    );
+}

@@ -34,7 +34,7 @@ fn sale_filters() -> String {
       AND (?6 IS NULL OR instr(CAST(s.order_number AS TEXT), lower(?6)) > 0
                       OR instr(lower(u.username), lower(?6)) > 0
                       OR EXISTS(SELECT 1 FROM debts d JOIN customers c ON c.id=d.customer_id WHERE d.sale_id=s.id
-                                AND (instr(lower(c.name), lower(?6)) > 0 OR instr(c.phone, ?6)>0)))",
+                                AND (instr(fold(c.name), fold(?6)) > 0 OR instr(c.phone, ?6)>0)))",
         time::range_sql("s.occurred_at")
     )
 }
@@ -428,6 +428,7 @@ mod tests {
     #[test]
     fn the_page_and_the_summary_search_the_date_index() {
         let connection = rusqlite::Connection::open_in_memory().expect("memory database");
+        crate::search::register_sql_functions(&connection).expect("register fold");
         for migration in MIGRATIONS {
             connection
                 .execute_batch(migration.sql)

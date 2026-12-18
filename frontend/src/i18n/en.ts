@@ -537,6 +537,7 @@ export const en: Strings = {
     reason: 'Reason',
     confirmReverse: 'Reverse this payment and restore the amount owed?',
     confirmMerge: 'All debts and payments will move to the customer you keep.',
+    duplicateWarning: 'A customer with this name already exists: {names}. Press New customer again to add another one anyway.',
   },
   checkout: {
     title: 'Pay',
