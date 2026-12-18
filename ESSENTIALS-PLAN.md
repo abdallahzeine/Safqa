@@ -628,3 +628,27 @@ Every target is met at baseline speed. In the slower run every read but Report A
 Checks at the end: `cargo test -j 2 --all-targets` 284 passed, 0 failed, 3 ignored (the speed test and the two manual printer tests). `cargo clippy -j 2 --all-targets` gave 17 warnings, the same as before. `tsc -b` is clean. ESLint gave 0 errors and the one old warning. Vitest passed 217 in 47 files. The screens were not tried in the real desktop app, so Load more, the Move payment search and the faster start are checked by tests and the speed run only.
 
 Known follow-ups. A deep offset still walks the skipped rows, for example 79 ms past the end of History All time or 205 ms for the last page of the activity log, but no screen goes that deep. Making the recovery module's start check light would save about 2.8 s at baseline speed.
+
+## Phase 8: Docs refresh
+
+Goal: every doc in `docs/codebase/` describes the code as it is after Phases 1 to 7. Docs only, no code changes. `docs/` is kept off GitHub on purpose, so this phase shows in git only through this note and the README.
+
+### Done
+
+All 18 docs in `docs/codebase/` and its `README.md` were checked against the code and rewritten where they were wrong. They cover the 70 commands (53 when the docs were written), the 22 tables and 8 migrations, paging, returns and cancellation, customer accounts and payment corrections, the second backup location, staff changes on restore, the owner recovery code, the shop clock, saved receipt texts and the order-number mark. Removed test files and moved line numbers are gone from every citation. "Test coverage" sections list the 18 test files that exist today.
+
+A checker was built first: `node docs/codebase/tools/check-citations.mjs [--show-ok] [files...]`. It opens every `file:line` citation in the docs and checks that the named symbol is on or near that line. It exits 1 on any problem. Before the refresh it found 696 problems. After it, it finds 0 in every file. Each part also ran a throwaway script to prove coverage: all 70 command names in `11-api-commands.md` match `command_names.rs` one to one, every wire type is in `12-api-types.md`, every table is in `02-database.md` and `40-legacy-import.md`, and every anchor that another doc links to still resolves.
+
+The work ran in ten parts, one agent at a time: the overview docs, then auth and testing, the API commands, the API types, catalog and drawer, selling and debts, reports and documents, backup and restore, legacy import, and maintenance. Each part was checked with the checker and `git status` before the next one started. No code, test or spec file changed, so the Phase 7 check results still hold (cargo 284 passed, 0 failed, 3 ignored; Vitest 217 in 47 files).
+
+Left open. Reading the code closely found these issues. None was fixed here, because this phase changes docs only.
+
+1. After **Retry** on the recovery screen, daily-copy warnings stop showing until the app restarts. `Store::recovery_retry` rebuilds the store and keeps the printer, but not `backup_events`.
+2. A sale with a partial return whose remaining debt is then paid off is saved as `partial`, not `paid`. The saved `remaining_cents` still includes the amount the return took off the debt. The screens subtract it, so they show 0 owed.
+3. Undoing an old cash debt payment that never went into the drawer still needs an open drawer and takes cash out of it. `debt_payment_reverse` checks the method, not `cash_attached`.
+4. The plain-text close-out prints "Closed by:" as a user number. The close-out document prints the name.
+5. `customer_update` clears the credit limit when the field is left out. The screens always send it, so this matters only to other callers.
+6. Small order and log issues: a checkout's debt log line records no customer id when only a name was given, a manual debt for an unknown customer runs the daily copy before it is refused, and choosing a second backup folder runs the daily copy before checking the folder.
+7. Legacy import: it checks old settings less strictly than the app does, does not compare `debts.customer_id` and `debt_payments.reversed_at` row by row, makes an empty customer from a blank legacy name, and `db::ID_TABLES` leaves out `customers` and `sale_returns`.
+8. Rust and TypeScript disagree in a few input shapes: `null` against a missing field, 32-bit against 64-bit counts, and `documentGet` skipping the date checks the report screen does. The app's own checks still refuse every bad request.
+9. Stale code comments: the header of `rustContract.test.ts` (names `wire_samples.rs`, the file is `app_checks.rs`), the note above `SaleReturnInput` in `dto.rs`, "five commands" in `recorded.ts`, "(step 5.2)" in `documents.rs`, `variants_list` in `catalog.rs`, the top of `daily_backup.rs`, and `UnifiedPayment::cancelled` in `dto.rs`.
