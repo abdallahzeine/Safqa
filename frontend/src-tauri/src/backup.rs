@@ -11,7 +11,7 @@ pub use windows::{create_manual_snapshot, create_pre_restore_snapshot};
 #[cfg(windows)]
 mod windows {
     use crate::{
-        db::{self, Database, Identity, Paths},
+        db::{self, Database, Depth, Identity, Paths},
         dto::BackupResult,
         error::{ApiError, Result},
         migrations::SCHEMA_VERSION,
@@ -292,7 +292,7 @@ mod windows {
             source_configuration(source)?;
             let mut pins = Vec::new();
             let (owned, source_pin) = pin_source(source, paths, &mut pins)?;
-            let identity = db::validate(&source.connection).map_err(|_| invalid())?;
+            let identity = db::validate_light(&source.connection).map_err(|_| invalid())?;
             if identity != source.identity || identity.schema_version != SCHEMA_VERSION {
                 return Err(invalid());
             }
@@ -375,7 +375,7 @@ mod windows {
             let timestamp = timestamp?;
             closed?;
             let created_at = UtcMicros::parse(&timestamp).map_err(|_| invalid())?;
-            verify_closed(&path, &mut frozen, &self.identity, created_at)?;
+            verify_closed(&path, &mut frozen, &self.identity, created_at, Depth::Full)?;
             Ok(DailyFile {
                 path,
                 frozen,
@@ -474,6 +474,7 @@ mod windows {
                     &mut frozen,
                     &self.identity,
                     self.backup.created_at,
+                    Depth::Full,
                 )? != self.backup.sha256
             {
                 return Err(invalid());
@@ -549,14 +550,14 @@ mod windows {
             }
         }
         db::configure(copy)?;
-        if db::validate(copy).map_err(|_| invalid())? != *identity {
+        if db::validate_light(copy).map_err(|_| invalid())? != *identity {
             return Err(invalid());
         }
         db::verify_backup_contents(source, copy).map_err(|_| invalid())?;
         let transaction = copy.transaction_with_behavior(TransactionBehavior::Immediate)?;
         crate::local_storage::carry_order_mark(&transaction, high_water)?;
         transaction.execute("INSERT INTO app_meta(key,value) VALUES('backup_created_at_utc',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [at.wire()?])?;
-        if db::validate(&transaction).map_err(|_| invalid())? != *identity {
+        if db::validate_light(&transaction).map_err(|_| invalid())? != *identity {
             return Err(invalid());
         }
         transaction.commit()?;
@@ -567,6 +568,7 @@ mod windows {
         file: &mut File,
         identity: &Identity,
         at: UtcMicros,
+        depth: Depth,
     ) -> Result<String> {
         no_sidecars(path)?;
         file.seek(SeekFrom::Start(0))?;
@@ -581,7 +583,7 @@ mod windows {
         )?;
         let verified = (|| {
             connection.pragma_update(None, "query_only", true)?;
-            if db::validate(&connection).map_err(|_| invalid())? != *identity {
+            if db::validate_at(&connection, depth).map_err(|_| invalid())? != *identity {
                 return Err(invalid());
             }
             let timestamp: String = connection.query_row(
@@ -682,7 +684,7 @@ mod windows {
             crate::local_storage::database_bytes(&snapshot)?.saturating_add(65536),
         )?;
         let high_water = crate::local_storage::order_mark(paths, &snapshot)?;
-        let identity = db::validate(&snapshot).map_err(|_| invalid())?;
+        let identity = db::validate_light(&snapshot).map_err(|_| invalid())?;
         if identity != source.identity || identity.schema_version != SCHEMA_VERSION {
             return Err(invalid());
         }
@@ -717,13 +719,13 @@ mod windows {
         if file_id(&frozen)? != owned_id {
             return Err(invalid());
         }
-        let hash = verify_closed(&temporary, &mut frozen, &identity, at)?;
+        let hash = verify_closed(&temporary, &mut frozen, &identity, at, Depth::Full)?;
         snapshot.commit()?;
         absent(destination)?;
         crate::maintenance::move_absent(&temporary, destination)?;
         let mut final_file = regular(destination, FILE_SHARE_READ)?;
         if file_id(&final_file)? != owned_id
-            || verify_closed(destination, &mut final_file, &identity, at)? != hash
+            || verify_closed(destination, &mut final_file, &identity, at, Depth::Light)? != hash
         {
             return Err(invalid());
         }

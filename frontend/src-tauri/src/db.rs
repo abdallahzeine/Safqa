@@ -8,11 +8,12 @@ use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
+    cell::RefCell,
     collections::BTreeMap,
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
     path::{Component, Path, PathBuf},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use uuid::Uuid;
 
@@ -220,24 +221,105 @@ const ID_TABLES: &[&str] = &[
     "settings",
 ];
 
+/// How much of the file a check reads. `Full` also runs `integrity_check` and
+/// `foreign_key_check`, which read every page. `Light` runs everything else: application id,
+/// schema version and text, applied migrations, identity.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Depth {
+    Full,
+    Light,
+}
+
+/// The full check of a file: every page, then the light checks.
 pub fn validate(connection: &Connection) -> std::result::Result<Identity, OpenFailure> {
+    validate_at(connection, Depth::Full)
+}
+
+/// The light checks alone, for a file that a full check has already proven in this same run.
+pub(crate) fn validate_light(
+    connection: &Connection,
+) -> std::result::Result<Identity, OpenFailure> {
+    validate_at(connection, Depth::Light)
+}
+
+pub(crate) fn validate_at(
+    connection: &Connection,
+    depth: Depth,
+) -> std::result::Result<Identity, OpenFailure> {
+    let started = Instant::now();
+    let mut pragmas = Duration::ZERO;
+    let result = validate_checked(connection, depth, &mut pragmas);
+    record_check(connection, depth, started.elapsed(), pragmas);
+    result
+}
+
+fn validate_checked(
+    connection: &Connection,
+    depth: Depth,
+    pragmas: &mut Duration,
+) -> std::result::Result<Identity, OpenFailure> {
     validate_inventory()?;
     if connection.is_autocommit() {
         let transaction =
             rusqlite::Transaction::new_unchecked(connection, TransactionBehavior::Deferred)?;
-        let identity = validate_snapshot(&transaction)?;
+        let identity = validate_snapshot(&transaction, depth, pragmas)?;
         transaction.commit()?;
         Ok(identity)
     } else {
-        validate_snapshot(connection)
+        validate_snapshot(connection, depth, pragmas)
     }
 }
 
-fn validate_snapshot(connection: &Connection) -> std::result::Result<Identity, OpenFailure> {
+/// One whole-database check, as the test support below reports it.
+#[doc(hidden)]
+#[derive(Debug, Clone)]
+pub struct CheckRun {
+    pub file: PathBuf,
+    pub full: bool,
+    /// The whole check.
+    pub took: Duration,
+    /// The part of it that was `integrity_check` and `foreign_key_check`. Zero for a light check.
+    pub pragmas: Duration,
+}
+
+thread_local! {
+    static CHECK_LOG: RefCell<Option<Vec<CheckRun>>> = const { RefCell::new(None) };
+}
+
+fn record_check(connection: &Connection, depth: Depth, took: Duration, pragmas: Duration) {
+    CHECK_LOG.with(|log| {
+        if let Some(runs) = log.borrow_mut().as_mut() {
+            runs.push(CheckRun {
+                file: connection.path().map(PathBuf::from).unwrap_or_default(),
+                full: depth == Depth::Full,
+                took,
+                pragmas,
+            });
+        }
+    });
+}
+
+/// Test support: from now on this thread keeps a list of the checks it runs.
+#[doc(hidden)]
+pub fn watch_checks() {
+    CHECK_LOG.with(|log| *log.borrow_mut() = Some(Vec::new()));
+}
+
+/// Test support: the checks this thread ran since `watch_checks` or the last call, in order.
+#[doc(hidden)]
+pub fn take_checks() -> Vec<CheckRun> {
+    CHECK_LOG.with(|log| log.borrow_mut().as_mut().map(std::mem::take).unwrap_or_default())
+}
+
+fn validate_snapshot(
+    connection: &Connection,
+    depth: Depth,
+    pragmas: &mut Duration,
+) -> std::result::Result<Identity, OpenFailure> {
     let raw_version: i64 = connection.pragma_query_value(None, "user_version", |r| r.get(0))?;
     let version = u32::try_from(raw_version)
         .map_err(|_| OpenFailure::new(RecoveryReason::CorruptDatabase))?;
-    validate_version(connection, version).map_err(|mut failure| {
+    validate_version(connection, version, depth, pragmas).map_err(|mut failure| {
         failure.schema_version = Some(version);
         failure
     })
@@ -246,6 +328,8 @@ fn validate_snapshot(connection: &Connection) -> std::result::Result<Identity, O
 fn validate_version(
     connection: &Connection,
     version: u32,
+    depth: Depth,
+    pragmas: &mut Duration,
 ) -> std::result::Result<Identity, OpenFailure> {
     let app_id: i64 = connection.pragma_query_value(None, "application_id", |r| r.get(0))?;
     if app_id != APPLICATION_ID {
@@ -260,23 +344,31 @@ fn validate_version(
     if version == 0 {
         return Err(migration_error(version));
     }
-    let mut integrity = connection.prepare("PRAGMA integrity_check")?;
-    let messages = integrity
-        .query_map([], |r| r.get::<_, String>(0))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    if messages != ["ok"] {
-        return Err(corrupt(version));
+    if depth == Depth::Full {
+        let started = Instant::now();
+        let mut integrity = connection.prepare("PRAGMA integrity_check")?;
+        let messages = integrity
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        *pragmas += started.elapsed();
+        if messages != ["ok"] {
+            return Err(corrupt(version));
+        }
     }
     if schema(connection)? != expected_schema(version)? {
         return Err(migration_error(version));
     }
-    if connection
-        .prepare("PRAGMA foreign_key_check")?
-        .query([])?
-        .next()?
-        .is_some()
-    {
-        return Err(corrupt(version));
+    if depth == Depth::Full {
+        let started = Instant::now();
+        let violation = connection
+            .prepare("PRAGMA foreign_key_check")?
+            .query([])?
+            .next()?
+            .is_some();
+        *pragmas += started.elapsed();
+        if violation {
+            return Err(corrupt(version));
+        }
     }
     let applied = connection
         .prepare("SELECT version,name,sha256,applied_at FROM schema_migrations ORDER BY version")?
@@ -528,7 +620,7 @@ fn open_existing_impl(paths: &Paths, upgrade: bool) -> std::result::Result<Datab
         &paths.database,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
-    let identity = validate(&connection)?;
+    let identity = validate_light(&connection)?;
     if identity != inspected {
         return Err(corrupt(identity.schema_version));
     }
@@ -548,7 +640,12 @@ fn open_existing_impl(paths: &Paths, upgrade: bool) -> std::result::Result<Datab
     if upgrade {
         migrate(&mut connection, &identity)?;
     }
-    let identity = validate(&connection)?;
+    // A migration rewrote the file, so nothing before it proves the file as it is now.
+    let identity = if upgrade {
+        validate(&connection)?
+    } else {
+        validate_light(&connection)?
+    };
     Ok(Database {
         connection,
         identity,

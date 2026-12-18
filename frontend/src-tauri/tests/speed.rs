@@ -1053,6 +1053,48 @@ fn print_table(results: &[Measured]) {
     }
 }
 
+// The whole-database checks one step ran, in order: which file, how deep, how long. The checks
+// are the part of start and of the first write of a day that repeats work, so each is listed.
+fn print_checks(label: &str, total: Duration, checks: &[safqa::db::CheckRun]) {
+    println!("{label}: {:.1} s in total", total.as_secs_f64());
+    let name = |file: &std::path::Path| {
+        let name = file.file_name().and_then(|name| name.to_str()).unwrap_or("?");
+        let folder = file.parent().and_then(|folder| folder.file_name()).and_then(|name| name.to_str()).unwrap_or("");
+        if folder.starts_with("safqa-inspect-") {
+            "the inspection copy (a temporary copy of the live file)".to_owned()
+        } else if name == "safqa.db" {
+            "the live file".to_owned()
+        } else if name.starts_with(".safqa-manual-") {
+            "the daily copy, under its temporary name".to_owned()
+        } else if name.starts_with("auto-") {
+            "the daily copy, under its final name".to_owned()
+        } else {
+            name.to_owned()
+        }
+    };
+    let mut spent = Duration::ZERO;
+    let mut full = 0;
+    for (number, run) in checks.iter().enumerate() {
+        spent += run.took;
+        full += usize::from(run.full);
+        println!(
+            "  check {:>2}: {:<5} {:>8.0} ms ({:>6.0} ms of it integrity_check and foreign_key_check)  on {}",
+            number + 1,
+            if run.full { "full" } else { "light" },
+            ms(run.took),
+            ms(run.pragmas),
+            name(&run.file)
+        );
+    }
+    println!(
+        "  {} full and {} light checks took {:.1} s; everything else took {:.1} s",
+        full,
+        checks.len() - full,
+        spent.as_secs_f64(),
+        total.saturating_sub(spent).as_secs_f64()
+    );
+}
+
 fn folder_bytes(path: &std::path::Path) -> u64 {
     let Ok(entries) = std::fs::read_dir(path) else { return 0 };
     entries
@@ -1135,19 +1177,22 @@ fn speed_of_every_screen_read_on_a_big_shop() {
     // The database's own open (what the app does first at start), on its own: the share of
     // the start that is the checks, and not the rest of the start.
     {
+        safqa::db::watch_checks();
         let started = Instant::now();
         let database = safqa::db::open_existing(&shop.paths).expect("the big shop opens");
         drop(database);
-        println!("safqa::db::open_existing alone: {:.1} s", started.elapsed().as_secs_f64());
+        let took = started.elapsed();
+        print_checks("safqa::db::open_existing alone", took, &safqa::db::take_checks());
     }
 
-    // Opening the app on it: the three checks it runs at start.
+    // Opening the app on it, with every whole-database check it runs at start listed.
+    safqa::db::watch_checks();
     let started = Instant::now();
     shop.start();
     let startup = started.elapsed();
+    print_checks("app start on the big shop", startup, &safqa::db::take_checks());
     shop.freeze_clock(NOW);
     shop.login(OWNER, OWNER_PASSWORD);
-    println!("app start on the big shop: {:.1} s", startup.as_secs_f64());
 
     // Things to ask about.
     let (busiest, session_ids, one_debt_sale, one_return, middle_session, middle_debt) = {
@@ -1382,9 +1427,12 @@ fn speed_of_every_screen_read_on_a_big_shop() {
     let g = "Checkout (sale_create)";
     let price = money(sell_price);
     let received = money((sell_price + 9_999) / 10_000 * 10_000);
+    safqa::db::watch_checks();
     let first = Instant::now();
     shop.sell(&[(sell_variant, 1, price.as_str())], &price, "card", None);
-    let first_write = ms(first.elapsed());
+    let first_took = first.elapsed();
+    let first_write = ms(first_took);
+    print_checks("the first write of the day (makes the daily copy)", first_took, &safqa::db::take_checks());
     results.push(Measured {
         group: g,
         label: "sale_create, FIRST write of the day (makes the daily copy)".into(),
