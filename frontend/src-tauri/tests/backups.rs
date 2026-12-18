@@ -1571,3 +1571,39 @@ fn a_version_8_shop_upgrades_to_9_and_fixes_sale_status_after_returns() {
     assert_eq!(copies.len(), 1, "{copies:?}");
     assert_eq!(db::inspect(&copies[0]).expect("valid copy").schema_version, 8);
 }
+
+#[test]
+fn refused_second_backup_folder_makes_no_daily_copy_and_keeps_saved_location() {
+    let mut shop = Shop::new();
+    shop.freeze_clock("2026-11-22T06:00:00.000000Z");
+    assert_eq!(copy_count(&mut shop), 0);
+
+    let inside_root = shop.root().to_path_buf();
+    assert_eq!(
+        shop.select_second_backup_folder(&inside_root),
+        Err("invalid_backup".to_string())
+    );
+    assert_eq!(copy_count(&mut shop), 0);
+    assert_eq!(
+        shop.call("backup_location_get", json!({})).unwrap(),
+        Value::Null
+    );
+
+    let external = tempfile::tempdir().expect("external backup folder");
+    assert_eq!(
+        shop.select_second_backup_folder(external.path()).unwrap(),
+        json!(external.path())
+    );
+    assert_eq!(copy_count(&mut shop), 1);
+
+    shop.freeze_clock("2026-11-23T06:00:00.000000Z");
+    assert_eq!(
+        shop.select_second_backup_folder(&inside_root),
+        Err("invalid_backup".to_string())
+    );
+    assert_eq!(copy_count(&mut shop), 1);
+    assert_eq!(
+        shop.call("backup_location_get", json!({})).unwrap(),
+        json!(external.path())
+    );
+}

@@ -1,6 +1,6 @@
 //! Documents: what a receipt, a close-out, a statement and a report say, line by line.
 //!
-//! A document is a list of lines. The screen draws the lines as they are, and (step 5.2)
+//! A document is a list of lines. The screen draws the lines as they are, and
 //! the printer draws the very same lines onto paper. Every builder here is pure: it gets
 //! plain data that was already read from the database, the shop's language, and the shop's
 //! time zone, and it returns a `Doc`. Reading the data happens in `document_read.rs`.

@@ -80,10 +80,14 @@ pub fn debt_create(
         ..
     } = request;
     let (_, replay) = check_retry(&preflight, &actor, reference, &request)?;
-    preflight.commit()?;
     if let Some(replay) = replay {
+        preflight.commit()?;
         return Ok(replay);
     }
+    if let Some(id) = customer_id {
+        crate::customers::identity(&preflight, id)?;
+    }
+    preflight.commit()?;
 
     *backup_warning = daily_backup_warning(store)?;
     let (transaction, actor) = store.authorized_transaction_with_actor(

@@ -135,6 +135,7 @@ pub fn complete_backup_location(
     let Some(folder) = selected? else {
         return Ok(None);
     };
+    crate::backup::validate_second_location(&folder, &store.paths)?;
     store.before_write()?;
     crate::daily_backup::set_second_location(&store.paths, Some(&folder))
 }

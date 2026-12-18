@@ -697,3 +697,42 @@ Fixed all five bugs at their root, each with tests that failed before the fix an
 Updated `docs/level-understanding.md` in plain English for sale status after returns/collections, reversing unattached imported cash payments, and the close-out receipt naming opener and closer.
 
 Checks: `cargo test -j 2 --all-targets` 292 passed, 0 failed, 3 ignored (+8 new tests); `cargo clippy -j 2 --all-targets` 17 warnings (0 new); `npx vitest run` 217 passed in 47 files; `npx tsc -b` clean; `npx eslint .` 0 errors, 1 warning (baseline). Nothing left open for 9.1.
+
+### Part 9.2: small order and log fixes, stale comments
+
+Required behavior:
+
+1. **A checkout's debt log line names the customer.** When a checkout leaves money owed, the `create` / `debt` audit entry's `customer_id` is the customer the debt was saved under, also when the cashier typed only a name and the customer was found or made by that name. Today it is `null` in that case.
+2. **A manual debt for an unknown customer is refused before the daily copy.** `debt_create` with a `customer_id` that does not exist returns the same error as today, but the day's first copy is not made for it. A retried request that was already saved still returns its saved result first.
+3. **A bad second backup folder is refused before the daily copy.** `complete_backup_location` checks the chosen folder (`backup::validate_second_location`) before `before_write`, so a refused folder does not make the day's first copy.
+4. **The full check covers every id.** `db::ID_TABLES` also lists `customers` and `sale_returns`, so a stored id outside 1 to `MAX_SAFE_ID` in either table makes the file fail the full check like the other tables.
+5. **Stale code comments are put right or removed:** the header of `frontend/src/api/rustContract.test.ts` (names `src-tauri/tests/wire_samples.rs`; the file that writes the samples is `tests/app_checks.rs`), the note "Typed future command inputs…" above `SaleReturnInput` in `dto.rs`, "the five commands" in `frontend/src/api/recorded.ts`, "(step 5.2)" in `documents.rs`, the doc line of `variants_list` in `catalog.rs`, the module note at the top of `daily_backup.rs`, and the doc line of `UnifiedPayment::cancelled` in `dto.rs` (it is also true for a reversed payment).
+
+Left as they are, with the reason:
+
+- The Phase 8 legacy-import items (looser settings checks, `debts.customer_id` and `debt_payments.reversed_at` not compared row by row, a blank legacy name making an empty customer). Each already raises a warning or is caught by the full check, none loses data, and the import runs once per shop.
+- The Rust and TypeScript shape differences (`null` against a missing field, 32-bit against 64-bit counts, `documentGet` skipping the report screen's date checks). Rust refuses every bad request, so no screen behaves differently.
+
+### Function contracts (9.2)
+
+| Function / command | Input | Exact output or error |
+|---|---|---|
+| `sale_create` with money owed | `customer_id` missing, `customer_name` "Rami" (new or existing customer) | The `create` / `debt` audit entry's details have `customer_id` equal to the id of the customer the debt was saved under. |
+| `debt_create` | `customer_id` of a customer that does not exist, first write of the shop day | The same error as today. No daily copy is made for the day. |
+| `debt_create` retry | A `client_reference` already saved, its customer since merged away | Returns the saved result as today. |
+| `complete_backup_location` | A folder `validate_second_location` refuses, first write of the shop day | The same error as today. No daily copy is made, and the saved second location is unchanged. |
+| Full check (`db::validate`) | A `customers` or `sale_returns` row with id 0 or above `MAX_SAFE_ID` | Fails as corrupt, the same way as such a row in `sales`. |
+
+### Done (9.2)
+
+Fixed all four small order and log issues and updated all seven stale comments:
+
+1. `checkout.rs`: the `create`/`debt` audit entry now writes the resolved customer id (`customer`) instead of raw `request.customer_id`.
+2. `debt_writes.rs`: `debt_create` now checks `customers::identity(&preflight, id)?` after the replay check finds no replay and before `daily_backup_warning(store)?`, so unknown `customer_id` returns the same `not_found` error without creating a daily copy while saved retries still replay first even after `customer_merge`.
+3. `maintenance_commands.rs`: `complete_backup_location` now calls `backup::validate_second_location(&folder, &store.paths)?` before `store.before_write()?`, so a refused folder creates no daily copy and keeps the saved location.
+4. `db.rs`: added `("sale_returns", 4)` and `("customers", 5)` to `ID_TABLES` (each entry now carries its introducing schema version so validating older databases before upgrade still works). `recovery_codes` also has an integer `id` primary key in migration 6, but it is pinned by `CHECK (id = 1)` rather than `AUTOINCREMENT`, so it was left out. Note that `customers` and `sale_returns` already enforce `CHECK (id BETWEEN 1 AND 9007199254740991)` in migrations 4 and 5, so `PRAGMA integrity_check` inside `db::validate` already rejects out-of-range rows; `validate_light` missed them until `ID_TABLES` included them (verified by the unit test in `db.rs`).
+5. Updated the seven stale comments in `frontend/src/api/rustContract.test.ts` (`app_checks.rs`), `frontend/src-tauri/src/dto.rs` (deleted stale future-inputs comment above `SaleReturnInput`; expanded `UnifiedPayment::cancelled` doc), `frontend/src/api/recorded.ts` (ten commands), `frontend/src-tauri/src/documents.rs` (removed `(step 5.2)`), `frontend/src-tauri/src/catalog.rs` (`variants_list` activity filter includes parent product), and `frontend/src-tauri/src/daily_backup.rs` (matches `Store::before_write`, `register::daily_backup_warning`, and shift-close warning behavior).
+
+`docs/level-understanding.md` needed no changes. No command or wire shape changed.
+
+Checks: `cargo test -j 2 --all-targets` 298 passed, 0 failed, 3 ignored (+6 new tests); `cargo clippy -j 2 --all-targets` 17 warnings (16 lib + 1 in `receipts_and_printing`, 0 new); `npx vitest run` 217 passed in 47 files; `npx tsc -b` clean; `npx eslint .` 0 errors, 1 warning (baseline). Nothing left open for 9.2.

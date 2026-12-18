@@ -332,3 +332,56 @@ fn a_damaged_daily_copy_is_not_offered_for_restore() {
 
     assert_eq!(shop.call("daily_copies_list", json!({})).unwrap(), json!([]));
 }
+
+#[test]
+fn out_of_range_ids_in_customers_and_sale_returns_fail_validation() {
+    use safqa::dto::MAX_SAFE_ID;
+    for (table, bad_id) in [
+        ("customers", 0i64),
+        ("customers", MAX_SAFE_ID + 1),
+        ("sale_returns", 0i64),
+        ("sale_returns", MAX_SAFE_ID + 1),
+    ] {
+        let mut shop = Shop::new();
+        let tea = shop.product("Tea", &[("Cup", "1.50")])[0];
+        let sale_id = shop.sell(&[(tea, 1, "1.50")], "1.50", "card", None)["sale"]["id"]
+            .as_i64()
+            .expect("sale id");
+        shop.stop();
+
+        let connection = Connection::open(&shop.paths.database).expect("open shop db");
+        connection
+            .pragma_update(None, "ignore_check_constraints", "ON")
+            .unwrap();
+        match table {
+            "customers" => {
+                connection
+                    .execute(
+                        "INSERT INTO customers(id, name) VALUES(?1, 'Bad')",
+                        [bad_id],
+                    )
+                    .expect("insert bad customer id");
+            }
+            "sale_returns" => {
+                connection
+                    .execute(
+                        "INSERT INTO sale_returns(id, sale_id, is_cancel, value_cents, debt_reduced_cents,
+                             cash_cents, card_cents, other_cents, drawer_cash_cents, reason, actor_id,
+                             occurred_at, client_reference)
+                         VALUES(?1, ?2, 0, 0, 0, 0, 0, 0, 0, 'Bad', 1, 1000, 'bad-return-ref')",
+                        rusqlite::params![bad_id, sale_id],
+                    )
+                    .expect("insert bad sale_return id");
+            }
+            _ => unreachable!(),
+        }
+        connection
+            .pragma_update(None, "ignore_check_constraints", "OFF")
+            .unwrap();
+
+        let Err(failure) = db::validate(&connection) else {
+            panic!("{table} id {bad_id} must fail validation");
+        };
+        assert_eq!(failure.reason, RecoveryReason::CorruptDatabase);
+    }
+}

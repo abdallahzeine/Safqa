@@ -205,20 +205,22 @@ fn expected_schema(
     Ok(schema(&expected)?)
 }
 
-const ID_TABLES: &[&str] = &[
-    "users",
-    "user_profiles",
-    "products",
-    "product_variants",
-    "sales",
-    "sale_items",
-    "debts",
-    "debt_payments",
-    "sale_payments",
-    "register_sessions",
-    "register_movements",
-    "audit_log",
-    "settings",
+const ID_TABLES: &[(&str, u32)] = &[
+    ("users", 1),
+    ("user_profiles", 1),
+    ("products", 1),
+    ("product_variants", 1),
+    ("sales", 1),
+    ("sale_items", 1),
+    ("sale_returns", 4),
+    ("customers", 5),
+    ("debts", 1),
+    ("debt_payments", 1),
+    ("sale_payments", 1),
+    ("register_sessions", 1),
+    ("register_movements", 1),
+    ("audit_log", 1),
+    ("settings", 1),
 ];
 
 /// How much of the file a check reads. `Full` also runs `integrity_check` and
@@ -393,7 +395,10 @@ fn validate_version(
             return Err(migration_error(version));
         }
     }
-    for table in ID_TABLES {
+    for (table, since) in ID_TABLES {
+        if version < *since {
+            continue;
+        }
         // Identifiers come only from the embedded schema inventory.
         let invalid: bool = connection.query_row(
             &format!("SELECT EXISTS(SELECT 1 FROM {table} WHERE id < 1 OR id > ?1)"),
@@ -953,4 +958,98 @@ pub fn inspection_json(database: &Database) -> Result<serde_json::Value> {
     Ok(
         serde_json::json!({"identity":database.identity,"pragmas":pragmas(&database.connection)?,"tables":tables,"indexes":indexes,"integrity":"ok","foreign_key_violations":0,"migration_hashes":MIGRATIONS.iter().map(|m|serde_json::json!({"version":m.version,"name":m.name,"sha256":m.sha256})).collect::<Vec<_>>() }),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fresh_connection() -> Connection {
+        let connection = Connection::open_in_memory().expect("in-memory db");
+        for migration in MIGRATIONS {
+            connection.execute_batch(migration.sql).expect("migration");
+            connection
+                .execute(
+                    "INSERT INTO schema_migrations(version,name,sha256,applied_at) VALUES(?1,?2,?3,?4)",
+                    params![
+                        migration.version,
+                        migration.name,
+                        migration.sha256,
+                        UtcMicros::now().value()
+                    ],
+                )
+                .expect("record migration");
+        }
+        for (key, value) in [
+            ("database_uuid", Uuid::new_v4().to_string()),
+            ("dataset_epoch", Uuid::new_v4().to_string()),
+            ("created_at_utc", UtcMicros::now().wire().expect("wire time")),
+            ("origin", "fresh".into()),
+        ] {
+            connection
+                .execute("INSERT INTO app_meta(key,value) VALUES(?1,?2)", params![key, value])
+                .expect("app_meta");
+        }
+        connection
+            .pragma_update(None, "application_id", APPLICATION_ID)
+            .expect("application_id");
+        connection
+            .pragma_update(None, "user_version", SCHEMA_VERSION)
+            .expect("user_version");
+        connection
+    }
+
+    #[test]
+    fn validate_light_rejects_out_of_range_ids_in_customers_and_sale_returns() {
+        for (table, bad_id) in [
+            ("customers", 0i64),
+            ("customers", MAX_SAFE_ID + 1),
+            ("sale_returns", 0i64),
+            ("sale_returns", MAX_SAFE_ID + 1),
+        ] {
+            let connection = fresh_connection();
+            connection
+                .pragma_update(None, "ignore_check_constraints", "ON")
+                .expect("disable check constraints");
+            match table {
+                "customers" => {
+                    connection
+                        .execute(
+                            "INSERT INTO customers(id, name) VALUES(?1, 'Bad')",
+                            [bad_id],
+                        )
+                        .expect("insert bad customer id");
+                }
+                "sale_returns" => {
+                    connection
+                        .execute_batch(
+                            "INSERT INTO users(id, username, password_hash, is_staff, is_active, is_superuser, date_joined)
+                             VALUES(1, 'owner', 'hash', 1, 1, 1, 1000);
+                             INSERT INTO sales(id, order_number, occurred_at, total_cents, status, method,
+                                 amount_paid_cents, remaining_cents, created_by, is_cancelled)
+                             VALUES(1, 1, 1000, 0, 'paid', 'cash', 0, 0, 1, 0);",
+                        )
+                        .expect("seed user and sale");
+                    connection
+                        .execute(
+                            "INSERT INTO sale_returns(id, sale_id, is_cancel, value_cents, debt_reduced_cents,
+                                 cash_cents, card_cents, other_cents, drawer_cash_cents, reason, actor_id,
+                                 occurred_at, client_reference)
+                             VALUES(?1, 1, 0, 0, 0, 0, 0, 0, 0, 'Bad', 1, 1000, 'bad-return-ref')",
+                            [bad_id],
+                        )
+                        .expect("insert bad sale_return id");
+                }
+                _ => unreachable!(),
+            }
+            connection
+                .pragma_update(None, "ignore_check_constraints", "OFF")
+                .expect("enable check constraints");
+
+            let Err(failure) = validate_light(&connection) else {
+                panic!("{table} id {bad_id} must fail validate_light");
+            };
+            assert_eq!(failure.reason, RecoveryReason::CorruptDatabase);
+        }
+    }
 }

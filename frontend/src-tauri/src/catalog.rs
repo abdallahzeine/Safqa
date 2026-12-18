@@ -97,7 +97,7 @@ pub fn products_list(
     Ok(products)
 }
 
-/// Return all matching variants, independent of their parent product's activity.
+/// Return matching variants; filtering by activity includes the parent product's activity.
 pub fn variants_list(
     store: &Store,
     session_id: &str,

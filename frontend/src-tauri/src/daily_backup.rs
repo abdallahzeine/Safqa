@@ -1,7 +1,7 @@
-//! Internal pre-finance policy. The caller holds Store/single-instance exclusion
-//! across this call and the subsequent financial work, before its transaction.
-//! Supply a Rust-owned UTC clock sample taken under that lock. Errors must be
-//! surfaced separately; a healthy later financial transaction may still commit.
+//! Daily and shift-close backup copies. Callers hold the `Store` lock and run
+//! this outside any write transaction (`Store::before_write` or
+//! `register::daily_backup_warning` before the write's `Immediate` transaction).
+//! A failed daily copy blocks the write; a failed shift-close copy returns a warning.
 
 #[cfg(windows)]
 use crate::{

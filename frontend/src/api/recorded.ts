@@ -1,4 +1,4 @@
-// "Save each sale once": the five commands that carry a client_reference go through here.
+// "Save each sale once": the ten commands that carry a client_reference go through here.
 // The request is written to storage BEFORE it is sent. If the reply is lost, the request
 // stays, and resolve() later asks Rust (operation_lookup) whether it was saved.
 import { apiErrorCode, authed, currentRecorderSession } from './client'

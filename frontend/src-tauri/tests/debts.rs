@@ -2219,3 +2219,108 @@ fn customer_update_refuses_missing_credit_limit_and_keeps_the_customer_unchanged
         .expect("set credit limit again");
     assert_eq!(set_again["credit_limit"], "50.00");
 }
+
+#[test]
+fn checkout_debt_audit_entry_records_resolved_customer_id_when_only_name_is_given() {
+    let mut shop = Shop::new();
+    let tea = shop.product("Tea", &[("Cup", "10.00")])[0];
+
+    // First sale creates "Rami"; second reuses him by name, both without customer_id.
+    shop.sell(&[(tea, 1, "10.00")], "0.00", "cash", Some("Rami"));
+    shop.sell(&[(tea, 1, "10.00")], "0.00", "cash", Some("Rami"));
+
+    let debts = shop.rows("debts_list", json!({})).expect("debts_list");
+    let debts = debts.as_array().expect("debt rows");
+    assert_eq!(debts.len(), 2);
+
+    let audits = shop
+        .rows(
+            "audit_list",
+            json!({"action": "create", "entity_type": "debt"}),
+        )
+        .expect("audit_list");
+    let audits = audits.as_array().expect("audit rows");
+
+    for debt in debts {
+        let customer_id = debt["customer_id"].as_i64().expect("debt customer_id");
+        let entry = audits
+            .iter()
+            .find(|row| row["entity_id"] == debt["id"])
+            .expect("debt create audit entry");
+        let details: Value =
+            serde_json::from_str(entry["details"].as_str().expect("audit details json"))
+                .expect("valid audit details");
+        assert_eq!(details["customer_id"], json!(customer_id));
+    }
+}
+
+#[test]
+fn manual_debt_for_unknown_customer_makes_no_daily_copy() {
+    let mut shop = Shop::new();
+    shop.freeze_clock("2026-11-22T06:00:00.000000Z");
+    assert_eq!(shop.call("daily_copies_list", json!({})).unwrap(), json!([]));
+
+    let error = shop
+        .run(
+            "debt_create",
+            json!({
+                "client_reference": Uuid::new_v4().to_string(),
+                "customer_id": 9999,
+                "original_amount": "10.00",
+            }),
+        )
+        .expect_err("unknown customer is refused");
+    assert_eq!(error.code, "not_found");
+    assert_eq!(error.message, "Customer was not found.");
+    assert_eq!(shop.call("daily_copies_list", json!({})).unwrap(), json!([]));
+}
+
+#[test]
+fn manual_debt_retry_replays_after_customer_is_merged_away() {
+    let mut shop = Shop::new();
+    let rami = shop
+        .call("customer_create", json!({"name": "Rami"}))
+        .expect("create Rami")["id"]
+        .as_i64()
+        .expect("Rami id");
+    let sami = shop
+        .call("customer_create", json!({"name": "Sami"}))
+        .expect("create Sami")["id"]
+        .as_i64()
+        .expect("Sami id");
+
+    let reference = Uuid::new_v4().to_string();
+    let input = json!({
+        "client_reference": reference,
+        "customer_id": rami,
+        "original_amount": "15.00",
+    });
+    let created = shop.call("debt_create", input.clone()).expect("debt_create");
+    shop.call(
+        "customer_merge",
+        json!({
+            "source": rami,
+            "target": sami,
+            "reason": "Duplicate",
+            "client_reference": Uuid::new_v4().to_string(),
+        }),
+    )
+    .expect("customer_merge");
+    assert_eq!(
+        shop.call_err(
+            "debt_create",
+            json!({
+                "client_reference": Uuid::new_v4().to_string(),
+                "customer_id": rami,
+                "original_amount": "5.00",
+            }),
+        )
+        .0,
+        "not_found"
+    );
+
+    let replayed = shop.call("debt_create", input).expect("debt_create retry");
+    let mut expected = created;
+    expected["duplicate"] = json!(true);
+    assert_eq!(replayed, expected);
+}

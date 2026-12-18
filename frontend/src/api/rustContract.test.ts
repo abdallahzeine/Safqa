@@ -1,7 +1,7 @@
 // The Rust side and this client must agree. Two cheap checks, no Tauri needed:
 // 1. the command names: Rust's one inventory (src-tauri/src/command_names.rs, which build.rs
 //    checks against the permission list) against the keys of `commandSchemas`, in order;
-// 2. real replies: src-tauri/tests/wire_samples.rs writes what Rust really sends for a few
+// 2. real replies: src-tauri/tests/app_checks.rs writes what Rust really sends for a few
 //    commands into a golden file, and this file checks that the client accepts each one.
 import { expect, test } from 'vitest'
 import { apiErrorSchema, commandSchemas, type CommandName } from './contracts'

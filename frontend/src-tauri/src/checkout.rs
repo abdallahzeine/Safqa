@@ -473,7 +473,7 @@ fn write_sale(
             "debt",
             id,
             json!({
-                "customer_id": request.customer_id,
+                "customer_id": customer,
                 "amount": prepared.remaining,
                 "sale_id": sale_id,
             }),

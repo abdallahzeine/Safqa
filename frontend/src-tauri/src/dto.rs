@@ -500,7 +500,7 @@ pub struct UnifiedPayment {
     pub customer_name: String,
     pub order_number: Option<u64>,
     pub recorded_by: Option<Id>,
-    /// The sale (or the hand-written debt) this payment belongs to is cancelled.
+    /// The sale or hand-written debt is cancelled, or this payment has been reversed.
     pub cancelled: bool,
 }
 #[derive(Debug, Serialize, Deserialize)]
@@ -808,7 +808,6 @@ pub enum OperationLookup {
     },
 }
 
-// Typed future command inputs. All adapters fail explicitly until their phase lands.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SaleReturnInput {
