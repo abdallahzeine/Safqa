@@ -474,6 +474,7 @@ export interface Strings {
     need_active: string;
     lastSize: string;
     sizeOff: string;
+    sizeForSale: string;
     protectedConfirm: string;
     protectedDone: string;
     hideAction: string;
@@ -495,6 +496,7 @@ export interface Strings {
     showLess: string;
     settingsFailed: string;
     pricesChanged: string;
+    notSellable: string;
     checking: string;
     unavailable: string;
     cashReceived: string;

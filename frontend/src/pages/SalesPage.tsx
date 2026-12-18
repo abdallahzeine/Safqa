@@ -24,6 +24,7 @@ import {
   buildSaleInput,
   cartTotal,
   checkoutResult,
+  markUnavailable,
   type CartLine,
   type CheckoutDraft,
   type CheckoutResult,
@@ -73,6 +74,14 @@ function isTextField(target: EventTarget | null): boolean {
 function priceChangesOf(err: unknown) {
   if (err instanceof DesktopInvokeError && err.failure.kind === 'backend' && err.failure.error.code === 'price_changed') {
     return err.failure.error.details.variants;
+  }
+  return null;
+}
+
+/** The sizes Rust says can no longer be sold, when `err` is a `not_sellable` reply with details. */
+function unavailableIdsOf(err: unknown) {
+  if (err instanceof DesktopInvokeError && err.failure.kind === 'backend' && err.failure.error.code === 'not_sellable') {
+    return err.failure.error.details?.variants ?? null;
   }
   return null;
 }
@@ -396,6 +405,14 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
       setLines((current) => applyPriceChanges(current, changed));
       setDraft({ checkoutOpen: false, clientReference: '' });
       showWarning(t.sales.pricesChanged);
+      return;
+    }
+
+    const unavailable = unavailableIdsOf(err);
+    if (unavailable !== null) {
+      setLines((current) => markUnavailable(current, unavailable));
+      setDraft({ checkoutOpen: false, clientReference: '' });
+      showWarning(t.sales.notSellable);
       return;
     }
 

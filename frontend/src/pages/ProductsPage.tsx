@@ -430,6 +430,13 @@ export default function ProductsPage() {
                       </div>
                       {/* A size hidden because it was sold before keeps its place, marked as turned off. */}
                       {!row.is_active && <span className="badge badge-ghost badge-sm">{t.productForm.sizeOff}</span>}
+                      <input
+                        type="checkbox"
+                        className="toggle toggle-sm"
+                        checked={row.is_active}
+                        onChange={(e) => setVariantRow(index, { is_active: e.target.checked })}
+                        aria-label={`${row.name || index + 1} ${t.productForm.sizeForSale}`}
+                      />
                       {form.variants.length > 1 && (
                         <button
                           type="button"

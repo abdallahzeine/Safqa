@@ -594,9 +594,11 @@ fn selling_an_inactive_product_or_inactive_size_is_refused_without_saving() {
         .expect("switch pie off");
 
     assert_eq!(
-        shop.try_sell(&[(off_variant, 1, "4.00")], "4.00", "card", None)
-            .unwrap_err(),
-        "not_sellable"
+        shop.call_err(
+            "sale_create",
+            sale_input(&Uuid::new_v4().to_string(), &[(off_variant, 1, "4.00")], "4.00", "card", None),
+        ),
+        ("not_sellable".into(), json!({"variants": [off_variant]}))
     );
 
     // Active product with one active size and one inactive size.
@@ -619,9 +621,11 @@ fn selling_an_inactive_product_or_inactive_size_is_refused_without_saving() {
     let jumbo_id = saved["variants"][1]["id"].as_i64().unwrap();
 
     assert_eq!(
-        shop.try_sell(&[(jumbo_id, 1, "5.00")], "5.00", "card", None)
-            .unwrap_err(),
-        "not_sellable"
+        shop.call_err(
+            "sale_create",
+            sale_input(&Uuid::new_v4().to_string(), &[(jumbo_id, 1, "5.00")], "5.00", "card", None),
+        ),
+        ("not_sellable".into(), json!({"variants": [jumbo_id]}))
     );
     assert_eq!(
         shop.rows("sales_list", json!({})).expect("sales").as_array().unwrap().len(),
@@ -630,6 +634,100 @@ fn selling_an_inactive_product_or_inactive_size_is_refused_without_saving() {
 
     let ok = shop.sell(&[(small_id, 1, "2.00")], "2.00", "card", None);
     assert_eq!(ok["sale"]["total"], "2.00");
+}
+
+// ESSENTIALS-PLAN.md Part 10.1 — "sale_create" reports every unsellable line in cart order.
+#[test]
+fn not_sellable_lists_every_bad_line_in_cart_order_before_price_changes_and_saves_nothing() {
+    let mut shop = Shop::new();
+    let drawer_id = shop.open_drawer("100.00");
+    let tea = shop
+        .call(
+            "product_save",
+            json!({
+                "id": null,
+                "name": "Tea",
+                "category": "",
+                "is_active": true,
+                "variants": [
+                    {"id": null, "name": "A", "price": "2.00", "is_active": true},
+                    {"id": null, "name": "B", "price": "3.00", "is_active": false},
+                ],
+            }),
+        )
+        .expect("save tea");
+    let tea_id = tea["id"].as_i64().unwrap();
+    let a = tea["variants"][0]["id"].as_i64().unwrap();
+    let b = tea["variants"][1]["id"].as_i64().unwrap();
+
+    let c = shop.product("Pie", &[("C", "4.00")])[0];
+    let pie_id = shop
+        .call("products_list", json!({"search": "Pie"}))
+        .unwrap()[0]["id"]
+        .as_i64()
+        .unwrap();
+    shop.call("product_set_active", json!({"id": pie_id, "is_active": false}))
+        .expect("turn pie off");
+
+    let cake_sizes = shop.product("Cake", &[("Keep", "1.00"), ("D", "5.00")]);
+    let d = cake_sizes[1];
+    shop.call("variant_delete", json!({"id": d}))
+        .expect("delete D");
+
+    // Change A's price so sending 2.00 would fail with price_changed if not_sellable did not run first.
+    shop.call(
+        "product_save",
+        json!({
+            "id": tea_id,
+            "name": "Tea",
+            "category": "",
+            "is_active": true,
+            "variants": [
+                {"id": a, "name": "A", "price": "2.50", "is_active": true},
+                {"id": b, "name": "B", "price": "3.00", "is_active": false},
+            ],
+        }),
+    )
+    .expect("reprice A");
+
+    // Cart order is [C, B, D, A], not sorted by id.
+    let err = shop
+        .run(
+            "sale_create",
+            sale_input(
+                &Uuid::new_v4().to_string(),
+                &[(c, 1, "4.00"), (b, 1, "3.00"), (d, 1, "5.00"), (a, 1, "2.00")],
+                "14.00",
+                "cash",
+                None,
+            ),
+        )
+        .unwrap_err();
+    assert_eq!(err.code, "not_sellable");
+    assert_eq!(err.message, "A sale variant is no longer available.");
+    assert_eq!(err.details, Some(json!({"variants": [c, b, d]})));
+
+    assert_eq!(shop.rows("sales_list", json!({})).unwrap().as_array().unwrap().len(), 0);
+    assert_eq!(
+        shop.call("register_movements", json!({"session": drawer_id}))
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+    assert_eq!(
+        shop.rows("audit_list", json!({"action": "create", "entity_type": "sale"}))
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+
+    // Removing B, C, and D lets the sale succeed at the current price.
+    let ok = shop.sell(&[(a, 1, "2.50")], "2.50", "cash", None);
+    assert_eq!(ok["sale"]["total"], "2.50");
 }
 
 // docs/level-understanding.md — "Take payment" & "Back up the shop data" (monotonic order numbers)

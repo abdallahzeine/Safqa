@@ -93,7 +93,7 @@ cargo test
 
 ## Status
 
-Phases 1 to 8 of `ESSENTIALS-PLAN.md` are done:
+Phases 1 to 9 of `ESSENTIALS-PLAN.md` are done:
 
 1. Cash drawer
 2. Returns
@@ -103,5 +103,6 @@ Phases 1 to 8 of `ESSENTIALS-PLAN.md` are done:
 6. Receipts and reports
 7. Speed (long lists load 50 at a time; a three-year shop opens in about 7 s)
 8. Docs refresh (the code docs match the code, and a checker proves every citation)
+9. Fixes from the docs refresh (sale status after returns, undoing imported cash, retry keeps backup warnings)
 
-Next: the code issues the docs refresh found, listed in the Phase 8 note of `ESSENTIALS-PLAN.md`.
+Now: Phase 10, the realistic problems from the shop, one part at a time (see Phase 10 in `ESSENTIALS-PLAN.md`).

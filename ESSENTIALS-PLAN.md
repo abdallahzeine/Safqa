@@ -37,6 +37,7 @@ From Phase 5 on, phases run on Opus 5.5 at high effort (owner's choice on 2026-1
 | 7 | Speed | Paging on long lists. Timing test with generated data. Fix what it shows. |
 | 8 | Docs refresh | `docs/codebase/` matches the new code. |
 | 9 | Fixes from the docs refresh | The real bugs in the Phase 8 "Left open" list are fixed, with tests. |
+| 10 | Problems from the shop | The realistic problems in `docs/current-problems-in-app.md` section B are fixed, with tests. |
 
 ## Phase 1: Cash drawer and shift close
 
@@ -736,3 +737,74 @@ Fixed all four small order and log issues and updated all seven stale comments:
 `docs/level-understanding.md` needed no changes. No command or wire shape changed.
 
 Checks: `cargo test -j 2 --all-targets` 298 passed, 0 failed, 3 ignored (+6 new tests); `cargo clippy -j 2 --all-targets` 17 warnings (16 lib + 1 in `receipts_and_printing`, 0 new); `npx vitest run` 217 passed in 47 files; `npx tsc -b` clean; `npx eslint .` 0 errors, 1 warning (baseline). Nothing left open for 9.2.
+
+## Phase 10: Problems from the shop
+
+Goal: fix the realistic problems listed in `docs/current-problems-in-app.md` section B, inside the essentials scope. Work runs in parts, one agent at a time, each committed before the next.
+
+| Part | Problems (section B numbers) |
+|---|---|
+| 10.1 | A hidden size can't be turned back on, and turning a product back on leaves its sizes off (3). Pay fails with no hint which cart line can't be sold (7). |
+| 10.2 | Arabic spelling variants make duplicates and miss in search (2). History can't find a customer's paid purchases or an old name (9). |
+| 10.3 | No limit on lock-screen password guesses (10). The blind count can be worked out from the same page (11). Settings look editable to cashiers (13). |
+| 10.4 | A mistyped drawer count can't be corrected after close (8). |
+| 10.5 | The activity log has no search, hides typed reasons, and misses new customers and wrong passwords (6). |
+| 10.6 | A failed daily copy blocks closing the drawer, password changes and settings (4). Backups reach back only about a week (5). |
+| 10.7 | Printing can report success when nothing printed, and the button can freeze (1). An Arabic name line prints reversed, and the preview doesn't match the paper (12). |
+
+Each part writes its contracts here before any code, and a "Done" note after.
+
+### Part 10.1: sizes back on, and Pay names the line
+
+Required behavior:
+
+1. **A turned-off size can be turned on again.** In the product form every size row has an on/off switch. It starts at the size's saved state. A size switched off there is saved as off, and a size switched on is saved as on (`product_save` already takes `is_active` for each size). The "turned off" badge stays for a size that is off. Removing a size with the X button works as today.
+2. **Turning a product on brings its sizes back when none is on.** `product_set_active` with `is_active: true`, for a product that is off and has sizes but no size on, turns all of its sizes on. The product's price becomes the price of its first size in the owner's order (`sort_order`, then id), the same rule as `refresh_product`. The one `update` / `product` log entry also lists the ids of the sizes it turned on. A product that already has a size on keeps its sizes as they are, as today. Turning a product off leaves its sizes alone, as today. A product with no sizes at all keeps today's behavior.
+3. **Pay names every line that can't be sold.** `sale_create` checks every cart line before it refuses. A line can't be sold when its size is off, its product is off, or its size no longer exists. Then it returns `not_sellable` with details `{ "variants": [ids] }`, the ids of those lines in cart order, each once. The message stays "A sale variant is no longer available." Nothing is saved. A price change on another line doesn't matter here: `not_sellable` comes first, as today.
+4. **The sales screen marks those lines.** On a `not_sellable` reply the screen marks each listed line with the existing "No longer for sale" badge (the `unavailable` flag that `applyPriceChanges` already sets), closes the Pay panel, clears the request reference so the next Pay is a new request, and shows a warning that says to remove the marked items. Pay stays blocked while a marked line is in the cart, as it is today for a size that changed price and was found off. Removing the marked lines lets the sale go through.
+
+### Function contracts (10.1)
+
+| Function / command | Input | Exact output or error |
+|---|---|---|
+| `product_set_active` | A product that is off, with sizes S (sort 0, 5.00) and L (sort 1, 7.00), both off (for example after `product_delete` with `force`) | Product on, both sizes on, price 5.00. One `update` / `product` log entry whose details hold `is_active` from `false` to `true` and the ids of S and L. |
+| `product_set_active` | A product that is off with S on and L off | Product on. S stays on, L stays off, price unchanged. |
+| `product_set_active` | `is_active: false` on a product with sizes on | Product off, sizes unchanged, as today. |
+| `product_set_active` | The product is already on | Nothing changes and no log entry is written, as today. |
+| `product_save` | An existing product with a turned-off size sent with `is_active: true` | The size is on, and the product's price is its first on size's price, as today. |
+| `sale_create` | Lines A (size on), B (size off), C (product off), D (size deleted) | `not_sellable`, "A sale variant is no longer available.", details `{ "variants": [B, C, D] }`. No sale, no drawer movement, no log entry. |
+| `sale_create` | Lines whose sizes are all on | As today. |
+| `contracts.ts` error schema | A `not_sellable` reply with or without details | Parses. Details, when present, are `{ variants: Id[] }` with at least one id. |
+| Sales screen | A `not_sellable` reply listing B | Line B shows "No longer for sale". The Pay panel closes, the reference is cleared, a warning says to remove the marked items, and Pay is blocked until B is removed. |
+| Product form | Editing a product with a turned-off size | That size row shows an on/off switch set to off. Switching it on and saving turns the size on. |
+
+### Done (10.1)
+
+Fixed both shop problems with the smallest changes that satisfy the contracts, each covered by tests written first and seen to fail before the implementation (except the `productForm.ts` check, which passed immediately because `buildProductSave` already preserved `is_active`):
+
+- `frontend/src-tauri/src/catalog.rs`: `product_set_active` now checks a product's sizes when turning it on from off. If the product has at least one size and none of them is on, the same transaction turns all its sizes on, sets `price_cents` to the first size ordered by `sort_order ASC, id ASC`, sets `updated_at` to `now`, and writes the single `update`/`product` audit row with `{"is_active":{"from":false,"to":true},"variants_turned_on":[ids]}`. Turning off, already-on products, products with an active size, and products with no sizes keep their prior behavior unchanged.
+- `frontend/src-tauri/src/checkout.rs`: `prepare_sale` now checks every line before failing, collecting all unsellable variant ids (size off, product off, or size missing). It orders the reported ids by the caller's `input.lines` cart order (distinct after normalization), keeps `not_sellable` ahead of `price_changed`, and returns `ApiError::new("not_sellable", "A sale variant is no longer available.")` with `details: {"variants": [ids]}`. Nothing is saved on refusal. `CheckoutRequest.lines` stays sorted by variant id for `canonical_json`.
+- `frontend/src/api/contracts.ts`: moved `not_sellable` out of the `details: z.never().optional()` enum into its own entry with `details: z.strictObject({ variants: idSchema.array().min(1) }).optional()`.
+- `frontend/src/utils/checkout.ts`: added `markUnavailable(lines, ids)` to set `unavailable: true` on matching lines without mutating the input or touching other lines.
+- `frontend/src/pages/SalesPage.tsx`: added `unavailableIdsOf(err)` and handled `not_sellable` replies with details in `handleFailure` by calling `markUnavailable`, closing the Pay panel, clearing `clientReference`, and showing `t.sales.notSellable`. Replies without details keep the existing error path.
+- `frontend/src/pages/ProductsPage.tsx`: added `<input type="checkbox" className="toggle toggle-sm">` bound to `row.is_active` via `setVariantRow(index, { is_active })` on every size row, with `aria-label` `${row.name || index + 1} ${t.productForm.sizeForSale}`. The `sizeOff` badge stays for inactive sizes. `productForm.ts` needed no change because `formFromProduct` and `buildProductSave` already kept `is_active`.
+- `frontend/src/i18n/types.ts`, `frontend/src/i18n/en.ts`, `frontend/src/i18n/ar.ts`: added `productForm.sizeForSale` (`"For sale"` / `"متاح للبيع"`) and `sales.notSellable` (`"Some items in the cart are no longer for sale. Remove the marked items and try again."` / `"بعض الأصناف في السلة لم تعد متاحة للبيع. أزل الأصناف المعلّمة وحاول مرة أخرى."`) as UTF-8 Arabic.
+- Activity log check: `frontend/src/utils/auditSentence.ts` (`productSentence`) ignores unknown keys in `update`/`product` details, so `variants_turned_on` neither breaks nor shows raw keys; it renders as `"turned on product <name>"` / `"شغّل المنتج <name>"`. Left unchanged.
+- `docs/level-understanding.md`: updated sections "4. Take payment" and "1. Add and edit products and prices" in plain English for switching sizes on/off, bringing back all sizes when a product with no active sizes is turned on, and Pay marking unsellable cart lines.
+- `frontend/src-tauri/tests/fixtures/wire-samples.json`: unchanged.
+
+New and updated tests:
+- `frontend/src-tauri/tests/products.rs` (+5 tests): `turning_on_a_product_whose_sizes_are_all_off_turns_them_all_on_sets_first_price_and_audits`, `turning_on_a_product_with_all_sizes_hidden_uses_sort_order_for_price_and_audit`, `turning_on_a_product_with_a_size_already_on_leaves_sizes_and_price_alone`, `turning_on_an_inactive_product_with_no_sizes_only_flips_the_flag`, `product_save_turns_a_hidden_size_back_on_and_recalculates_price`.
+- `frontend/src-tauri/tests/selling.rs` (+1 test, 1 extended): extended `selling_an_inactive_product_or_inactive_size_is_refused_without_saving` to check `details`; added `not_sellable_lists_every_bad_line_in_cart_order_before_price_changes_and_saves_nothing`.
+- `frontend/src/api/clientContracts.test.ts` (+1 test): `client contract: not_sellable accepts optional variant ids`.
+- `frontend/src/utils/checkout.test.ts` (+1 test): `markUnavailable marks only the listed variants and leaves the others untouched`.
+- `frontend/src/utils/productForm.test.ts` (+1 test): `turning a hidden size back on or an active size off preserves is_active in the save input`.
+
+Checks:
+- `cargo test -j 2 --all-targets`: 304 passed, 0 failed, 3 ignored (+6 new tests).
+- `cargo clippy -j 2 --all-targets`: 17 warnings (16 lib + 1 in `tests/receipts_and_printing.rs`, 0 new).
+- `npx vitest run`: 47 files, 220 passed (+3 new tests), including `noRawKeys.test.ts`.
+- `npx tsc -b`: clean.
+- `npx eslint .`: 0 errors, 1 warning (`AuthContext.tsx:185`, baseline).
+
+Left open: `SalesPage.tsx` and `ProductsPage.tsx` were not exercised interactively in the desktop app, because the frontend test setup has no React DOM test library and this run did not launch Tauri. Note that `buildSaleInput` in `frontend/src/utils/checkout.ts` sorts `lines` by variant id before calling `sale_create`, so from the desktop UI the returned `variants` list matches the sorted request order while direct callers receive their original `input.lines` order. Nothing else left open for 10.1.

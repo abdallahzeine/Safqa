@@ -416,7 +416,8 @@ pub fn product_save(store: &Store, session_id: &str, input: &ProductSave) -> Res
     Ok(product)
 }
 
-/// Change only the product flag, including for imported catalog anomalies.
+/// Set a product active or inactive. Turning on a product whose sizes are all off also
+/// turns all of its sizes on, resets its price to the first size, and records their ids.
 pub fn product_set_active(store: &Store, session_id: &str, input: &SetActive) -> Result<Product> {
     let (transaction, actor_id) = store.authorized_write(session_id, Gate::Admin)?;
     let current: bool = transaction
@@ -428,20 +429,52 @@ pub fn product_set_active(store: &Store, session_id: &str, input: &SetActive) ->
         .optional()?
         .ok_or_else(|| ApiError::new("not_found", "Product was not found."))?;
     if current != input.is_active {
-        transaction.execute(
-            "UPDATE products SET is_active=?1 WHERE id=?2",
-            params![input.is_active, input.id.value()],
-        )?;
+        let now = UtcMicros::now().value();
+        let details = if input.is_active {
+            let variants: Vec<(i64, i64, bool)> = {
+                let mut statement = transaction.prepare(
+                    "SELECT id,price_cents,is_active FROM product_variants \
+                     WHERE product_id=?1 ORDER BY sort_order ASC,id ASC",
+                )?;
+                statement
+                    .query_map([input.id.value()], |row| {
+                        Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                    })?
+                    .collect::<rusqlite::Result<Vec<_>>>()?
+            };
+            if !variants.is_empty() && variants.iter().all(|(_, _, active)| !*active) {
+                let first_price = variants[0].1;
+                let turned_on: Vec<i64> = variants.iter().map(|(id, _, _)| *id).collect();
+                transaction.execute(
+                    "UPDATE product_variants SET is_active=1 WHERE product_id=?1",
+                    [input.id.value()],
+                )?;
+                transaction.execute(
+                    "UPDATE products SET is_active=1,price_cents=?1,updated_at=?2 WHERE id=?3",
+                    params![first_price, now, input.id.value()],
+                )?;
+                serde_json::json!({
+                    "is_active": {"from": false, "to": true},
+                    "variants_turned_on": turned_on,
+                })
+            } else {
+                transaction.execute(
+                    "UPDATE products SET is_active=1 WHERE id=?1",
+                    [input.id.value()],
+                )?;
+                serde_json::json!({"is_active": {"from": false, "to": true}})
+            }
+        } else {
+            transaction.execute(
+                "UPDATE products SET is_active=0 WHERE id=?1",
+                [input.id.value()],
+            )?;
+            serde_json::json!({"is_active": {"from": true, "to": false}})
+        };
         transaction.execute(
             "INSERT INTO audit_log(user_id,action,entity_type,entity_id,occurred_at,details_json) \
              VALUES(?1,'update','product',?2,?3,?4)",
-            params![
-                actor_id.value(),
-                input.id.value(),
-                UtcMicros::now().value(),
-                serde_json::json!({"is_active": {"from": current, "to": input.is_active}})
-                    .to_string()
-            ],
+            params![actor_id.value(), input.id.value(), now, details.to_string()],
         )?;
     }
     let product = project_product(&transaction, input.id)?;

@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 import { parseCommandOutput } from '../api/contracts.ts'
-import { applyPriceChanges, buildSaleInput, cartTotal, checkoutResult, checkoutStatus } from './checkout.ts'
+import { applyPriceChanges, buildSaleInput, cartTotal, checkoutResult, checkoutStatus, markUnavailable } from './checkout.ts'
 import type { CartLine } from './checkout.ts'
 
 const REFERENCE = '3f2b8c1e-5a47-4d9b-9c3e-7a1d2e4f6b80'
@@ -99,4 +99,19 @@ test('a rejected sale updates only the changed size and flags the discontinued s
   ])
   expect(tea.expected_unit_price).toBe('1.50')
   expect(cartTotal([updated[0], updated[2]])).toBe(820)
+})
+
+test('markUnavailable marks only the listed variants and leaves the others untouched', () => {
+  const a = line(1, '2.00', 1)
+  const b = line(2, '3.00', 2)
+  const c = line(3, '4.00', 1)
+  const updated = markUnavailable([a, b, c], [2, 3, 99])
+
+  expect(updated).toEqual([
+    a,
+    { ...b, unavailable: true },
+    { ...c, unavailable: true },
+  ])
+  expect(updated[0]).toBe(a)
+  expect(b.unavailable).toBeUndefined()
 })

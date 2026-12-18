@@ -168,10 +168,11 @@ pub fn sale_create(
         Gate::Staff,
     )?;
     let mut request = CheckoutRequest::normalize(input, actor.id)?;
+    let cart_order: Vec<Id> = input.lines.iter().map(|line| line.variant).collect();
     let canonical = request.canonical_json()?;
     let replay = retry(&preflight, &actor, reference, &canonical)?;
     if replay.is_none() {
-        prepare_sale(&preflight, &request)?;
+        prepare_sale(&preflight, &request, &cart_order)?;
     }
     preflight.commit()?;
     if let Some(replay) = replay {
@@ -192,7 +193,7 @@ pub fn sale_create(
         return Ok(replay);
     }
 
-    let mut prepared = prepare_sale(&transaction, &request)?;
+    let mut prepared = prepare_sale(&transaction, &request, &cart_order)?;
     prepared.order_number = crate::local_storage::order_mark(&store.paths, &transaction)?
         .checked_add(1)
         .filter(|number| *number <= crate::dto::MAX_SAFE_ID)
@@ -236,6 +237,7 @@ fn retry(
 fn prepare_sale(
     transaction: &Transaction<'_>,
     request: &CheckoutRequest<'_>,
+    cart_order: &[Id],
 ) -> Result<PreparedSale> {
     check_tender(request.method, request.amount_paid, request.cash_received)?;
     // Only for a new sale: reading an old one with such a tender must not fail.
@@ -255,12 +257,14 @@ fn prepare_sale(
          FROM product_variants v JOIN products p ON p.id=v.product_id
          WHERE v.id=?1 AND v.is_active=1 AND p.is_active=1",
     )?;
+    let mut unsellable = Vec::new();
     let mut priced = Vec::with_capacity(request.lines.len());
     for line in &request.lines {
         let mut rows = catalog.query([line.variant.value()])?;
-        let row = rows.next()?.ok_or_else(|| {
-            ApiError::new("not_sellable", "A sale variant is no longer available.")
-        })?;
+        let Some(row) = rows.next()? else {
+            unsellable.push(line.variant);
+            continue;
+        };
         let variant = Variant {
             id: line.variant,
             product: Id::new(row.get(0)?).map_err(|_| storage_error())?,
@@ -277,6 +281,16 @@ fn prepare_sale(
             quantity: line.quantity,
             line_total: Money::ZERO,
         });
+    }
+    if !unsellable.is_empty() {
+        let variants: Vec<Id> = cart_order
+            .iter()
+            .copied()
+            .filter(|id| unsellable.contains(id))
+            .collect();
+        let mut error = ApiError::new("not_sellable", "A sale variant is no longer available.");
+        error.details = Some(json!({ "variants": variants }));
+        return Err(error);
     }
 
     let changed: Vec<_> = priced

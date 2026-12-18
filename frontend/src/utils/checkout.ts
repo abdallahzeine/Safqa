@@ -6,7 +6,7 @@ import type { SalePayment } from './payInput.ts'
 
 /**
  * One line of the cart, as saved by `createCartPersistence`. `unavailable` is
- * set by `applyPriceChanges` for a size the shop has switched off.
+ * set by `applyPriceChanges` or `markUnavailable` for a size the shop cannot sell.
  */
 export type CartLine = CartDraftInput['lines'][number] & { unavailable?: boolean }
 
@@ -71,6 +71,18 @@ export function applyPriceChanges(
     if (!changed.is_active) updated.unavailable = true
     return updated
   })
+}
+
+/**
+ * After a `not_sellable` error: marks every line whose variant id is in `ids`
+ * as unavailable and leaves the other lines untouched.
+ */
+export function markUnavailable(
+  lines: readonly CartLine[],
+  ids: readonly number[],
+): CartLine[] {
+  const missing = new Set(ids)
+  return lines.map(line => (missing.has(line.variant) ? { ...line, unavailable: true } : line))
 }
 
 /** What the screen shows and does after a sale is saved or recovered by lookup. */

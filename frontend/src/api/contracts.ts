@@ -534,6 +534,10 @@ export const apiErrorSchema = z.discriminatedUnion('code', [
     details: z.strictObject({ variant_ids: idSchema.array().min(1) }).optional(),
   }),
   errorFields.extend({
+    code: z.literal('not_sellable'),
+    details: z.strictObject({ variants: idSchema.array().min(1) }).optional(),
+  }),
+  errorFields.extend({
     code: z.enum([
       'unauthenticated', 'stale_session', 'forbidden', 'must_change_password',
       'not_found', 'database_busy', 'storage_full', 'storage_error',
@@ -541,7 +545,7 @@ export const apiErrorSchema = z.discriminatedUnion('code', [
       'reference_conflict', 'outcome_unknown',
       'invalid_backup', 'unsupported_schema', 'import_invalid', 'candidate_expired',
       'setup_already_completed', 'invalid_credentials', 'already_authenticated',
-      'username_taken', 'self_deactivation', 'last_admin', 'not_sellable',
+      'username_taken', 'self_deactivation', 'last_admin',
       'overpayment', 'register_required', 'insufficient_drawer_cash', 'cancelled', 'linked_amount_immutable',
       'below_paid', 'inconsistent_balance', 'register_already_open', 'register_closed',
       'printer_missing', 'print_failed', 'print_unsupported',

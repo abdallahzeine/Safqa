@@ -62,3 +62,27 @@ test('saving an edited product preserves its size IDs and normalizes whole-cent 
     },
   })
 })
+
+test('turning a hidden size back on or an active size off preserves is_active in the save input', () => {
+  const form = formFromProduct(reloaded)
+  const toggled = buildProductSave({
+    ...form,
+    variants: [
+      { ...form.variants[0], is_active: true },
+      { ...form.variants[1], is_active: false },
+    ],
+  })
+  expect(toggled).toEqual({
+    ok: true,
+    input: {
+      id: 1,
+      name: 'Tea',
+      category: 'Drinks',
+      is_active: true,
+      variants: [
+        { id: 5, name: 'Small', price: '1.00', is_active: true },
+        { id: 6, name: 'Large', price: '2.00', is_active: false },
+      ],
+    },
+  })
+})

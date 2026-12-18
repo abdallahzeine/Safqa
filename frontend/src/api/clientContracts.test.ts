@@ -5,7 +5,7 @@ import { beforeEach, expect, test, vi } from 'vitest'
 import { fake } from '../test/fakeInvoke'
 import { memoryStorage } from '../test/memoryStorage'
 import { api, apiErrorCode, clearSession, currentSession, setSession } from './client'
-import { appStatusSchema, commandSchemas, idSchema, type CommandName } from './contracts'
+import { apiErrorSchema, appStatusSchema, commandSchemas, idSchema, type CommandName } from './contracts'
 import { createRecorder } from './recorded'
 
 vi.mock('@tauri-apps/api/core', () => import('../test/fakeInvoke'))
@@ -495,4 +495,13 @@ test('client contract: a printed report can name a cashier or a shift', () => {
   expect(documentInput.safeParse({ kind: 'report', preset: 'today', cashier_id: 2 }).success).toBe(true)
   expect(documentInput.safeParse({ kind: 'report', shift_id: 3 }).success).toBe(true)
   expect(documentInput.safeParse({ kind: 'report', shift_id: 0 }).success).toBe(false)
+})
+
+test('client contract: not_sellable accepts optional variant ids', () => {
+  const base = { code: 'not_sellable', message: 'A sale variant is no longer available.' }
+  expect(apiErrorSchema.safeParse(base).success).toBe(true)
+  expect(apiErrorSchema.safeParse({ ...base, details: { variants: [2, 3] } }).success).toBe(true)
+  expect(apiErrorSchema.safeParse({ ...base, details: { variants: [] } }).success).toBe(false)
+  expect(apiErrorSchema.safeParse({ ...base, details: { variants: ['bad'] } }).success).toBe(false)
+  expect(apiErrorSchema.safeParse({ ...base, details: { extra: [2] } }).success).toBe(false)
 })

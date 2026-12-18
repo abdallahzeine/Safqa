@@ -572,3 +572,248 @@ fn active_variants_filter_excludes_sizes_of_inactive_products_and_survives_resta
     expected_inactive.sort();
     assert_eq!(inactive_ids, expected_inactive);
 }
+
+#[test]
+fn turning_on_a_product_whose_sizes_are_all_off_turns_them_all_on_sets_first_price_and_audits() {
+    let (mut shop, tea, small, large) = {
+        let mut shop = Shop::new();
+        shop.freeze_clock("2026-12-18T11:55:00.000000Z");
+        let sizes = shop.product("Tea", &[("Small", "5.00"), ("Large", "7.00")]);
+        let tea = tea_now(&mut shop)["id"].as_i64().unwrap();
+        (shop, tea, sizes[0], sizes[1])
+    };
+    shop.sell(&[(small, 1, "5.00")], "5.00", "card", None);
+    shop.call("product_delete", json!({"id": tea, "force": true}))
+        .expect("force-delete sold tea");
+    let before = tea_now(&mut shop);
+    assert_eq!(before["is_active"], false);
+    assert_eq!(before["variants"][0]["is_active"], false);
+    assert_eq!(before["variants"][1]["is_active"], false);
+
+    let after_time = "2026-12-18T12:00:00.000000Z";
+    shop.freeze_clock(after_time);
+    let turned_on = shop
+        .call("product_set_active", json!({"id": tea, "is_active": true}))
+        .expect("turn tea back on");
+
+    assert_eq!(turned_on["is_active"], true);
+    assert_eq!(turned_on["price"], "5.00");
+    assert_eq!(turned_on["updated_at"], after_time);
+    assert_eq!(turned_on["variants"][0]["id"], small);
+    assert_eq!(turned_on["variants"][0]["is_active"], true);
+    assert_eq!(turned_on["variants"][1]["id"], large);
+    assert_eq!(turned_on["variants"][1]["is_active"], true);
+
+    let audit = shop
+        .rows(
+            "audit_list",
+            json!({"action": "update", "entity_type": "product"}),
+        )
+        .unwrap();
+    assert_eq!(audit.as_array().unwrap().len(), 1);
+    assert_eq!(audit[0]["entity_id"], tea);
+    assert_eq!(
+        serde_json::from_str::<Value>(audit[0]["details"].as_str().unwrap()).unwrap(),
+        json!({"is_active": {"from": false, "to": true}, "variants_turned_on": [small, large]})
+    );
+
+    // Both sizes can be sold again.
+    shop.sell(&[(small, 1, "5.00"), (large, 1, "7.00")], "12.00", "card", None);
+}
+
+#[test]
+fn turning_on_a_product_with_all_sizes_hidden_uses_sort_order_for_price_and_audit() {
+    let mut shop = Shop::new();
+    shop.freeze_clock("2026-12-18T12:00:00.000000Z");
+    let sizes = shop.product("Tea", &[("Small", "5.00"), ("Large", "7.00")]);
+    let small = sizes[0];
+    let large = sizes[1];
+    let tea = tea_now(&mut shop)["id"].as_i64().unwrap();
+    // Put Large (higher id) first so sort_order differs from id order.
+    shop.call(
+        "product_save",
+        product_form(
+            tea,
+            "Tea",
+            vec![size(large, "Large", "7.00"), size(small, "Small", "5.00")],
+        ),
+    )
+    .expect("reorder sizes");
+    shop.sell(&[(large, 1, "7.00"), (small, 1, "5.00")], "12.00", "card", None);
+    shop.call("variant_delete", json!({"id": large, "force": true}))
+        .expect("hide large");
+    shop.call("variant_delete", json!({"id": small, "force": true}))
+        .expect("hide small");
+    let before = tea_now(&mut shop);
+    assert_eq!(before["is_active"], false);
+    assert_eq!(before["price"], "5.00");
+    let prior_audits = shop
+        .rows(
+            "audit_list",
+            json!({"action": "update", "entity_type": "product"}),
+        )
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .len();
+
+    let after_time = "2026-12-18T12:05:00.000000Z";
+    shop.freeze_clock(after_time);
+    let turned_on = shop
+        .call("product_set_active", json!({"id": tea, "is_active": true}))
+        .expect("turn tea back on");
+
+    assert_eq!(turned_on["is_active"], true);
+    assert_eq!(turned_on["price"], "7.00");
+    assert_eq!(turned_on["updated_at"], after_time);
+    assert_eq!(turned_on["variants"][0]["is_active"], true);
+    assert_eq!(turned_on["variants"][1]["is_active"], true);
+
+    let audit = shop
+        .rows(
+            "audit_list",
+            json!({"action": "update", "entity_type": "product"}),
+        )
+        .unwrap();
+    assert_eq!(audit.as_array().unwrap().len(), prior_audits + 1);
+    assert_eq!(
+        serde_json::from_str::<Value>(audit[0]["details"].as_str().unwrap()).unwrap(),
+        json!({"is_active": {"from": false, "to": true}, "variants_turned_on": [large, small]})
+    );
+}
+
+#[test]
+fn turning_on_a_product_with_a_size_already_on_leaves_sizes_and_price_alone() {
+    let mut shop = Shop::new();
+    let tea = shop
+        .call(
+            "product_save",
+            json!({
+                "id": null,
+                "name": "Tea",
+                "category": "",
+                "is_active": false,
+                "variants": [
+                    {"id": null, "name": "Small", "price": "5.00", "is_active": true},
+                    {"id": null, "name": "Large", "price": "7.00", "is_active": false},
+                ],
+            }),
+        )
+        .expect("save tea");
+    let tea_id = tea["id"].as_i64().unwrap();
+    let tea_before_updated_at = tea["updated_at"].clone();
+
+    let turned_on = shop
+        .call("product_set_active", json!({"id": tea_id, "is_active": true}))
+        .expect("turn tea on");
+    assert_eq!(turned_on["is_active"], true);
+    assert_eq!(turned_on["price"], "5.00");
+    assert_eq!(turned_on["updated_at"], tea_before_updated_at);
+    assert_eq!(turned_on["variants"][0]["is_active"], true);
+    assert_eq!(turned_on["variants"][1]["is_active"], false);
+
+    let audit = shop
+        .rows(
+            "audit_list",
+            json!({"action": "update", "entity_type": "product"}),
+        )
+        .unwrap();
+    assert_eq!(audit.as_array().unwrap().len(), 1);
+    assert_eq!(
+        serde_json::from_str::<Value>(audit[0]["details"].as_str().unwrap()).unwrap(),
+        json!({"is_active": {"from": false, "to": true}})
+    );
+
+    // Turning off a product leaves sizes on, and turning on an already-on product is a no-op.
+    let turned_off = shop
+        .call("product_set_active", json!({"id": tea_id, "is_active": false}))
+        .expect("turn tea off");
+    assert_eq!(turned_off["is_active"], false);
+    assert_eq!(turned_off["variants"][0]["is_active"], true);
+    assert_eq!(turned_off["variants"][1]["is_active"], false);
+
+    let audit_after_off = shop
+        .rows(
+            "audit_list",
+            json!({"action": "update", "entity_type": "product"}),
+        )
+        .unwrap();
+    assert_eq!(audit_after_off.as_array().unwrap().len(), 2);
+    assert_eq!(
+        serde_json::from_str::<Value>(audit_after_off[0]["details"].as_str().unwrap()).unwrap(),
+        json!({"is_active": {"from": true, "to": false}})
+    );
+
+    shop.call("product_set_active", json!({"id": tea_id, "is_active": true}))
+        .expect("turn tea back on");
+    shop.call("product_set_active", json!({"id": tea_id, "is_active": true}))
+        .expect("turn already-on tea on again");
+    let audit_after_noop = shop
+        .rows(
+            "audit_list",
+            json!({"action": "update", "entity_type": "product"}),
+        )
+        .unwrap();
+    assert_eq!(audit_after_noop.as_array().unwrap().len(), 3);
+}
+
+#[test]
+fn turning_on_an_inactive_product_with_no_sizes_only_flips_the_flag() {
+    let (mut shop, tea, _small, _large) = shop_with_tea();
+    shop.stop();
+    let conn = rusqlite::Connection::open(&shop.paths.database).expect("open db");
+    conn.execute("DELETE FROM product_variants WHERE product_id=?1", [tea])
+        .expect("delete variants");
+    conn.execute("UPDATE products SET is_active=0 WHERE id=?1", [tea])
+        .expect("deactivate product");
+    drop(conn);
+    shop.start();
+    shop.login(OWNER, OWNER_PASSWORD);
+
+    let turned_on = shop
+        .call("product_set_active", json!({"id": tea, "is_active": true}))
+        .expect("turn tea on");
+    assert_eq!(turned_on["is_active"], true);
+    assert_eq!(turned_on["variants"], json!([]));
+
+    let audit = shop
+        .rows(
+            "audit_list",
+            json!({"action": "update", "entity_type": "product"}),
+        )
+        .unwrap();
+    assert_eq!(audit.as_array().unwrap().len(), 1);
+    assert_eq!(
+        serde_json::from_str::<Value>(audit[0]["details"].as_str().unwrap()).unwrap(),
+        json!({"is_active": {"from": false, "to": true}})
+    );
+}
+
+#[test]
+fn product_save_turns_a_hidden_size_back_on_and_recalculates_price() {
+    let mut shop = Shop::new();
+    shop.freeze_clock("2026-12-18T12:00:00.000000Z");
+    let sizes = shop.product("Tea", &[("Small", "5.00"), ("Large", "7.00")]);
+    let small = sizes[0];
+    let large = sizes[1];
+    let tea = tea_now(&mut shop)["id"].as_i64().unwrap();
+    shop.sell(&[(small, 1, "5.00")], "5.00", "card", None);
+    shop.call("variant_delete", json!({"id": small, "force": true}))
+        .expect("hide small");
+    assert_eq!(tea_now(&mut shop)["price"], "7.00");
+
+    let saved = shop
+        .call(
+            "product_save",
+            product_form(
+                tea,
+                "Tea",
+                vec![size(small, "Small", "5.00"), size(large, "Large", "7.00")],
+            ),
+        )
+        .expect("re-enable small");
+    assert_eq!(saved["price"], "5.00");
+    assert_eq!(saved["variants"][0]["is_active"], true);
+    assert_eq!(saved["variants"][1]["is_active"], true);
+    shop.sell(&[(small, 1, "5.00")], "5.00", "card", None);
+}
