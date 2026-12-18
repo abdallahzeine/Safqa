@@ -223,7 +223,7 @@ fn removing_a_sold_product_preserves_its_receipt_and_hides_its_sizes() {
     assert_eq!(history[0]["items"][0]["line_total"], "6.00");
     assert_eq!(shop.call("document_get", reprint).unwrap(), receipt);
     let audit = shop
-        .call(
+        .rows(
             "audit_list",
             json!({"action": "delete", "entity_type": "product"}),
         )

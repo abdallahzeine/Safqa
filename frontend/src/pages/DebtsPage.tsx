@@ -35,7 +35,6 @@ export default function DebtsPage({ openPrinterSettings }: PrinterSettingsLink) 
   const [panelOpen, setPanelOpen] = useState(false);
   const [paying, setPaying] = useState(false);
   const [accountAction, setAccountAction] = useState<AccountAction | null>(null);
-  const [destinationDebts, setDestinationDebts] = useState<CommandOutput<'debts_list'>>([]);
   const [editor, setEditor] = useState<DebtEditAction | null>(null);
   const [busy, setBusy] = useState(false);
   const [checking, setChecking] = useState(false);
@@ -237,14 +236,7 @@ export default function DebtsPage({ openPrinterSettings }: PrinterSettingsLink) 
   function openAccountAction(action: AccountAction) {
     setActionError(null);
     setPaying(false);
-    if (action.kind !== 'move') {
-      setAccountAction(action);
-      return;
-    }
-    void run(async () => {
-      setDestinationDebts(await api.allDebts({ status: 'open' }));
-      setAccountAction(action);
-    }, err => setActionError(errorMessage(err, t)));
+    setAccountAction(action);
   }
 
   function saveAccount(input: CommandInput<'customer_update'>) {
@@ -377,7 +369,7 @@ export default function DebtsPage({ openPrinterSettings }: PrinterSettingsLink) 
         )}
       </div>
       {isAdmin && accountAction && (
-        <AccountEditor action={accountAction} accounts={list.data} debts={destinationDebts}
+        <AccountEditor action={accountAction} accounts={list.data}
           busy={busy} error={actionError} onUpdate={saveAccount} onCorrect={correctAccount}
           onClose={() => { setAccountAction(null); setActionError(null); }} />
       )}

@@ -55,6 +55,7 @@ pub fn remove_return_schema(connection: &rusqlite::Connection) {
          DROP TRIGGER assign_legacy_debt_customer;
          DROP TRIGGER require_debt_customer;
          DROP INDEX debts_customer_id;
+         DROP INDEX debts_created;
          ALTER TABLE debts DROP COLUMN customer_id;
          ALTER TABLE debt_payments DROP COLUMN reversed_at;
          DROP TABLE customers;

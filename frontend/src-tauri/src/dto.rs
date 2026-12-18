@@ -965,7 +965,9 @@ pub struct AuditFilter {
     #[serde(default, deserialize_with = "present")]
     pub search: Option<String>,
     #[serde(default, deserialize_with = "present")]
-    pub limit: Option<u32>,
+    pub limit: Option<serde_json::Value>,
+    #[serde(default, deserialize_with = "present")]
+    pub offset: Option<serde_json::Value>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1036,6 +1038,10 @@ pub struct DebtFilter {
     pub status: Option<DebtStatus>,
     #[serde(default, deserialize_with = "present")]
     pub ordering: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    pub limit: Option<serde_json::Value>,
+    #[serde(default, deserialize_with = "present")]
+    pub offset: Option<serde_json::Value>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1250,6 +1256,10 @@ pub struct PaymentsFilter {
     pub to_date: Option<String>,
     #[serde(default, deserialize_with = "present")]
     pub method: Option<PaymentFilter>,
+    #[serde(default, deserialize_with = "present")]
+    pub limit: Option<serde_json::Value>,
+    #[serde(default, deserialize_with = "present")]
+    pub offset: Option<serde_json::Value>,
 }
 
 /// A report's scope: a period or one drawer session (`shift_id`), optionally for one person.

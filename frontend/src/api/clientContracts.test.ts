@@ -46,7 +46,7 @@ test('client contract: sign in, staff management, password change, and audit', a
   fake.reply('users_list', [owner, cashier])
   fake.reply('auth_reset_password', reset)
   fake.reply('auth_change_password', replacement)
-  fake.reply('audit_list', audit)
+  fake.reply('audit_list', { rows: audit, next_offset: null })
   fake.reply('user_update', disabled)
   fake.reply('auth_logout', null)
   await expect(api.createPosUser(input)).resolves.toEqual(cashier)
@@ -56,8 +56,8 @@ test('client contract: sign in, staff management, password change, and audit', a
   expectOwnerRequest('auth_reset_password', { user_id: 14, new_password: 'newpass8' })
   await expect(api.changePassword('morning9', 'evening8')).resolves.toEqual(replacement)
   expectOwnerRequest('auth_change_password', { current: 'morning9', new_password: 'evening8' })
-  const filter = { action: 'update', entity_type: 'user', limit: 1 }
-  await expect(api.allAudit(filter)).resolves.toEqual(audit)
+  const filter = { action: 'update', entity_type: 'user', limit: 1, offset: 0 }
+  await expect(api.auditPage(filter)).resolves.toEqual({ rows: audit, next_offset: null })
   expectOwnerRequest('audit_list', filter)
   await expect(api.updatePosUser(14, { is_active: false })).resolves.toEqual(disabled)
   expectOwnerRequest('user_update', { id: 14, is_active: false })
@@ -123,15 +123,16 @@ test('client contract: the debt screen sends the Arabic customer and exact amoun
     }],
   }
   const removed = { id: 8, deleted: true, deactivated: false }
-  fake.reply('debts_list', [debt])
+  fake.reply('debts_list', { rows: [debt], next_offset: null })
   fake.reply('debt_get', debt)
   fake.reply('debt_update', changed)
   fake.reply('debts_outstanding', outstanding)
   fake.reply('customer_ledger', ledger)
   fake.reply('debt_delete', removed)
 
-  await expect(api.allDebts({ search: customer, status: 'open' })).resolves.toEqual([debt])
-  expectOwnerRequest('debts_list', { search: customer, status: 'open' })
+  await expect(api.debtsPage({ search: customer, status: 'open', limit: 21 }))
+    .resolves.toEqual({ rows: [debt], next_offset: null })
+  expectOwnerRequest('debts_list', { search: customer, status: 'open', limit: 21 })
   await expect(api.getDebt(8)).resolves.toEqual(debt)
   expectOwnerRequest('debt_get', { id: 8 })
   await expect(api.updateDebt(8, edit)).resolves.toEqual(changed)
@@ -385,9 +386,10 @@ test('client contract: every payment history row says whether its sale or debt i
   ]
   const history = commandSchemas.payments_history.output
 
-  expect(history.parse(rows.map((row, index) => ({ ...row, cancelled: index === 0 }))))
+  const withFlags = rows.map((row, index) => ({ ...row, cancelled: index === 0 }))
+  expect(history.parse({ rows: withFlags, next_offset: null }).rows)
     .toMatchObject([{ cancelled: true }, { cancelled: false }])
-  for (const row of rows) expect(history.safeParse([row]).success).toBe(false)
+  for (const row of rows) expect(history.safeParse({ rows: [row], next_offset: null }).success).toBe(false)
 })
 
 test('client contract: payment history sends the period and method and returns the rows', async () => {
@@ -397,10 +399,19 @@ test('client contract: payment history sends the period and method and returns t
     id: 'sale-1', kind: 'sale', sale_id: 1, debt_id: null, customer_name: '', order_number: 1, cancelled: false,
   }]
   const input = { preset: 'today', method: 'cash' } as const
-  fake.reply('payments_history', rows)
+  fake.reply('payments_history', { rows, next_offset: 1 })
 
-  await expect(api.paymentsHistory(input)).resolves.toEqual(rows)
+  await expect(api.paymentsHistory(input)).resolves.toEqual({ rows, next_offset: 1 })
   expectOwnerRequest('payments_history', input)
+  // Later pages ask for their own limit and offset.
+  await api.paymentsHistory({ ...input, limit: 50, offset: 50 })
+  expect(fake.calls('payments_history')[1]).toEqual({ request: { session_id: sessionId, input: { ...input, limit: 50, offset: 50 } } })
+})
+
+test('client contract: the lists that are read a page at a time are named for the page they return', () => {
+  for (const name of ['salesPage', 'debtsPage', 'auditPage', 'paymentsHistory']) {
+    expect(api, name).toHaveProperty(name)
+  }
 })
 
 test('document requests carry no caller time offset', () => {

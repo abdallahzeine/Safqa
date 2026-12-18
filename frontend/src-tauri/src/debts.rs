@@ -8,7 +8,7 @@ use rusqlite::{Row, Statement, Transaction, TransactionBehavior, params};
 use crate::{
     dto::{
         ById, Customer, CustomerLedger, Debt, DebtFilter, DebtPayment, DebtStatus, Empty, Id,
-        LedgerEntry, MAX_SAFE_ID, Method, Outstanding, SaleItem,
+        LedgerEntry, MAX_SAFE_ID, Method, Outstanding, Page, Paging, SaleItem,
     },
     error::{ApiError, Result},
     money::{Money, format_cents},
@@ -29,7 +29,19 @@ const DEBT_HEADERS: &str = "SELECT id, customer_name, sale_id, original_amount_c
         d.notes, d.created_by, d.created_at, d.updated_at, d.customer_id, c.phone
         FROM debts d JOIN customers c ON c.id=d.customer_id)";
 
-pub fn debts_list(store: &Store, session_id: &str, input: &DebtFilter) -> Result<Vec<Debt>> {
+// One page of the debts the filters find, in the order asked for. With no filter and the default
+// order the `debts_created` index gives the order, so the page is read without sorting the table.
+fn page_sql(order: &str) -> String {
+    format!(
+        "{DEBT_HEADERS}
+         WHERE (?1 IS NULL OR instr(lower(customer_name), lower(?1)) > 0 OR instr(phone, ?1)>0)
+           AND (?2 IS NULL OR status=?2)
+         ORDER BY {order}, id ASC LIMIT ?3 OFFSET ?4"
+    )
+}
+
+pub fn debts_list(store: &Store, session_id: &str, input: &DebtFilter) -> Result<Page<Debt>> {
+    let paging = Paging::new(input.limit.as_ref(), input.offset.as_ref())?;
     let order = match input.ordering.as_deref().unwrap_or("-created_at") {
         "created_at" => "created_at ASC",
         "-created_at" => "created_at DESC",
@@ -51,13 +63,13 @@ pub fn debts_list(store: &Store, session_id: &str, input: &DebtFilter) -> Result
     let (transaction, _) =
         store.authorized_transaction(session_id, TransactionBehavior::Deferred, Gate::Staff)?;
     let debts = {
-        let mut headers = transaction.prepare(&format!(
-            "{DEBT_HEADERS}
-             WHERE (?1 IS NULL OR instr(lower(customer_name), lower(?1)) > 0 OR instr(phone, ?1)>0)
-               AND (?2 IS NULL OR status=?2)
-             ORDER BY {order}, id ASC"
-        ))?;
-        let mut rows = headers.query(params![search, status])?;
+        let mut headers = transaction.prepare(&page_sql(order))?;
+        let mut rows = headers.query(params![
+            search,
+            status,
+            paging.fetch_limit(),
+            paging.sql_offset()
+        ])?;
         let mut projector = DebtProjector::prepare(&transaction)?;
         let mut debts = Vec::new();
         while let Some(row) = rows.next()? {
@@ -66,7 +78,7 @@ pub fn debts_list(store: &Store, session_id: &str, input: &DebtFilter) -> Result
         debts
     };
     transaction.commit()?;
-    Ok(debts)
+    Ok(Page::cut(debts, paging))
 }
 
 pub fn debt_get(store: &Store, session_id: &str, input: &ById) -> Result<Debt> {
@@ -392,4 +404,47 @@ fn stored<T>(value: Result<T>) -> Result<T> {
 
 fn storage_error() -> ApiError {
     ApiError::new("storage_error", "Storage is unavailable.")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::migrations::MIGRATIONS;
+
+    // The plan of the page query with no filter given (every filter NULL) and 51 rows from offset 0.
+    fn plan(connection: &rusqlite::Connection, order: &str) -> Vec<String> {
+        use rusqlite::types::Value;
+        let values = [Value::Null, Value::Null, Value::Integer(51), Value::Integer(0)];
+        let mut statement = connection
+            .prepare(&format!("EXPLAIN QUERY PLAN {}", page_sql(order)))
+            .expect("the query is valid SQL");
+        statement
+            .query_map(rusqlite::params_from_iter(values), |row| row.get::<_, String>(3))
+            .expect("the plan")
+            .map(|detail| detail.expect("a plan line"))
+            .collect()
+    }
+
+    // The point of the `debts_created` index: the newest-first page reads the debts in index
+    // order and stops after the page, and does not sort every debt ever made.
+    #[test]
+    fn the_newest_first_page_reads_the_created_index_and_does_not_sort_every_debt() {
+        let connection = rusqlite::Connection::open_in_memory().expect("memory database");
+        for migration in MIGRATIONS {
+            connection
+                .execute_batch(migration.sql)
+                .expect("the schema applies");
+        }
+        for order in ["created_at DESC", "created_at ASC"] {
+            let lines = plan(&connection, order);
+            assert!(
+                lines.iter().any(|line| line == "SCAN d USING INDEX debts_created"),
+                "{order}: {lines:?}"
+            );
+            assert!(
+                !lines.iter().any(|line| line == "USE TEMP B-TREE FOR ORDER BY"),
+                "{order}: {lines:?}"
+            );
+        }
+    }
 }

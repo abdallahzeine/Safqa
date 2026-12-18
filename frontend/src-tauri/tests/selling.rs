@@ -33,7 +33,7 @@ fn sales_count(shop: &mut Shop) -> usize {
 }
 
 fn all_debts(shop: &mut Shop) -> Vec<Value> {
-    let debts = shop.call("debts_list", json!({})).expect("debts_list");
+    let debts = shop.rows("debts_list", json!({})).expect("debts_list");
     debts.as_array().expect("a list of debts").clone()
 }
 
@@ -437,7 +437,7 @@ fn a_full_drawer_refuses_a_cash_sale_without_saving_it() {
     assert_eq!(error.code, "validation");
     assert!(error.fields.unwrap().contains_key("amount_paid"));
     assert_eq!(sales_count(&mut shop), 0);
-    assert_eq!(shop.call("debts_list", json!({})).unwrap(), json!([]));
+    assert_eq!(shop.rows("debts_list", json!({})).unwrap(), json!([]));
     assert_eq!(
         shop.call("register_movements", json!({"session": drawer}))
             .unwrap(),

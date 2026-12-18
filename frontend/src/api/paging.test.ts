@@ -89,3 +89,60 @@ test('a ledger debt without items, with a malformed item, or a payment with item
   expect(ledgerOutput.safeParse(ledger([payment])).success).toBe(true)
   expect(ledgerOutput.safeParse(ledger([{ ...payment, items: [] }])).success).toBe(false)
 })
+
+// ---- The other paged commands: debts, the activity log and payment history ----
+
+const pagedInputs = {
+  debts_list: commandSchemas.debts_list.input,
+  audit_list: commandSchemas.audit_list.input,
+  payments_history: commandSchemas.payments_history.input,
+}
+
+test('debts_list, audit_list and payments_history take a limit from 1 to 200 and an offset from 0 up, both optional', () => {
+  for (const [name, input] of Object.entries(pagedInputs)) {
+    expect(input.safeParse({}).success, name).toBe(true)
+    for (const limit of [1, 50, 200]) expect(input.safeParse({ limit }).success, `${name} limit ${limit}`).toBe(true)
+    for (const offset of [0, 50, 2 ** 32 - 1]) expect(input.safeParse({ offset }).success, `${name} offset ${offset}`).toBe(true)
+    for (const limit of [0, 201, -1, 1.5, '50']) expect(input.safeParse({ limit }).success, `${name} limit ${limit}`).toBe(false)
+    for (const offset of [-1, 1.5, 2 ** 32, '0']) expect(input.safeParse({ offset }).success, `${name} offset ${offset}`).toBe(false)
+    expect(input.safeParse({ page: 2 }).success, name).toBe(false)
+  }
+})
+
+test('the filters each paged command already had still go beside the paging fields', () => {
+  expect(pagedInputs.debts_list.safeParse({ search: 'Ali', status: 'open', ordering: '-created_at', limit: 21, offset: 0 }).success).toBe(true)
+  expect(pagedInputs.audit_list.safeParse({ action: 'update', entity_type: 'user', user: 1, search: 'x', limit: 50, offset: 50 }).success).toBe(true)
+  expect(pagedInputs.payments_history.safeParse({ preset: 'today', method: 'cash', limit: 50 }).success).toBe(true)
+  expect(pagedInputs.payments_history.safeParse({ preset: 'today', from_date: '2026-12-01', limit: 5 }).success).toBe(false)
+})
+
+const listedDebt = {
+  id: 4, customer_name: 'Ali', sale: null, original_amount: '20.00', remaining_balance: '20.00', status: 'open',
+  notes: '', created_by: 1, created_at: when, updated_at: when, payments: [],
+}
+const listedAudit = {
+  id: 20, user: 1, username: 'owner', action: 'update', entity_type: 'user',
+  entity_id: 14, entity_label: 'Layla', occurred_at: when, details: '{"password_reset":true}',
+}
+const listedPayment = {
+  amount: '3.00', method: 'cash', occurred_at: when, recorded_by: 1, id: 'sale-1', kind: 'sale',
+  sale_id: 1, debt_id: null, customer_name: '', order_number: 1, cancelled: false,
+}
+
+test('each of the three replies is a page of its own rows and nothing else', () => {
+  const replies = {
+    debts_list: [commandSchemas.debts_list.output, listedDebt],
+    audit_list: [commandSchemas.audit_list.output, listedAudit],
+    payments_history: [commandSchemas.payments_history.output, listedPayment],
+  } as const
+  for (const [name, [output, row]] of Object.entries(replies)) {
+    expect(output.safeParse({ rows: [row], next_offset: 1 }).success, `${name} with more to come`).toBe(true)
+    expect(output.safeParse({ rows: [row], next_offset: null }).success, `${name} last page`).toBe(true)
+    expect(output.safeParse({ rows: [], next_offset: null }).success, `${name} empty`).toBe(true)
+    // The old reply, a bare list, is refused: nothing may still expect it.
+    expect(output.safeParse([row]).success, `${name} bare list`).toBe(false)
+    expect(output.safeParse({ rows: [row] }).success, `${name} no next_offset`).toBe(false)
+    expect(output.safeParse({ rows: [row], next_offset: null, summary: null }).success, `${name} extra key`).toBe(false)
+    expect(output.safeParse({ rows: [{ ...row, extra: 1 }], next_offset: null }).success, `${name} row with extra key`).toBe(false)
+  }
+})

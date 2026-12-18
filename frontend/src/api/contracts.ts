@@ -605,7 +605,7 @@ const auditFilter = z.strictObject({
   entity_type: text.optional(),
   user: idSchema.optional(),
   search: text.optional(),
-  limit: uint32.optional(),
+  ...paging,
 })
 
 // Rust resolves bounds against the shop calendar and checks ordering and DST.
@@ -691,6 +691,7 @@ const debtFilter = z.strictObject({
     'created_at', '-created_at', 'original_amount', '-original_amount',
     'remaining_balance', '-remaining_balance', 'customer_name', '-customer_name',
   ]).optional(),
+  ...paging,
 })
 const debtCreate = z.strictObject({
   client_reference: newReference,
@@ -735,7 +736,7 @@ const cashMovementCreate = z.strictObject({
   amount: positiveMoneyInput,
   reason: text,
 })
-const paymentFilter = period.safeExtend({ method: method.or(z.literal('all')).optional() })
+const paymentFilter = period.safeExtend({ method: method.or(z.literal('all')).optional(), ...paging })
 // A lookup also accepts historical reference strings.
 // `command` and `request` are the pending write: only that exact request counts as saved.
 const operationReference = z.strictObject({
@@ -815,12 +816,12 @@ export const commandSchemas = {
   variant_delete: authenticatedCommand(forceDelete, deleteResult),
   settings_get: authenticatedCommand(empty, setting.array()),
   settings_save: authenticatedCommand(settingsSave, setting.array()),
-  audit_list: authenticatedCommand(auditFilter, auditEntry.array()),
+  audit_list: authenticatedCommand(auditFilter, page(auditEntry)),
   sales_list: authenticatedCommand(saleFilter, salesPage),
   sale_create: authenticatedCommand(saleCreate, saleCreated),
   sale_cancel: authenticatedCommand(saleCancel, saleCancelled),
   sale_return: authenticatedCommand(saleReturn, saleReturned),
-  debts_list: authenticatedCommand(debtFilter, debt.array()),
+  debts_list: authenticatedCommand(debtFilter, page(debt)),
   debt_get: authenticatedCommand(byId, debt),
   debt_create: authenticatedCommand(debtCreate, debtCreated),
   debt_update: authenticatedCommand(debtUpdate, debt),
@@ -842,7 +843,7 @@ export const commandSchemas = {
   register_close: authenticatedCommand(registerClose, registerClosed),
   cash_movement_create: authenticatedCommand(cashMovementCreate, cashMovementCreated),
   register_receipt: authenticatedCommand(byId, receipt),
-  payments_history: authenticatedCommand(paymentFilter, unifiedPayment.array()),
+  payments_history: authenticatedCommand(paymentFilter, page(unifiedPayment)),
   sales_report: authenticatedCommand(reportInput, salesReport),
   document_get: authenticatedCommand(documentGet, doc),
   printers_list: authenticatedCommand(empty, printerInfo.array()),

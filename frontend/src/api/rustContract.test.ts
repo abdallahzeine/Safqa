@@ -42,13 +42,22 @@ test('real Rust replies from the golden file pass the client output checks', () 
   expect(names).toEqual(expect.arrayContaining([
     'app_status', 'sale_create', 'sale_return', 'sale_cancel', 'sales_report', 'document_get',
     'register_current', 'payments_history', 'operation_lookup',
+    'sales_list', 'debts_list', 'audit_list',
   ]))
   for (const name of names) {
     expect(name in commandSchemas, name).toBe(true)
     const result = commandSchemas[name as CommandName].output.safeParse(wireSamples.outputs[name])
     expect(result.error, name).toBeUndefined()
   }
-  expect((wireSamples.outputs.payments_history as unknown[]).length).toBeGreaterThan(0)
+  expect((wireSamples.outputs.payments_history as { rows: unknown[] }).rows.length).toBeGreaterThan(0)
+})
+
+test('every paged command has a real sample with another page to come', () => {
+  for (const name of ['sales_list', 'debts_list', 'audit_list', 'payments_history']) {
+    const sample = wireSamples.outputs[name] as { rows: unknown[]; next_offset: number | null }
+    expect(sample.rows.length, name).toBeGreaterThan(0)
+    expect(sample.next_offset, name).not.toBeNull()
+  }
 })
 
 test('real Rust error replies from the golden file pass the client error check', () => {

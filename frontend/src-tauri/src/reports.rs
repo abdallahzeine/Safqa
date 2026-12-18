@@ -7,8 +7,9 @@ use std::{cmp::Reverse, collections::BTreeMap};
 use crate::{
     dto::{
         BestSeller, CancelledTotals, CashierTotals, CheckoutSplit, Collections, Id, ManualDebts,
-        Method, PaymentFilter, PaymentKind, PaymentsFilter, ReportInput, ReportPerson,
-        ReportShift, ReturnTotals, SaleStatus, SalesReport, SalesSummary, UnifiedPayment,
+        Method, Page, PaymentFilter, PaymentKind, PaymentsFilter, Paging, ReportInput,
+        ReportPerson, ReportShift, ReturnTotals, SaleStatus, SalesReport, SalesSummary,
+        UnifiedPayment,
     },
     error::{ApiError, Result},
     money::{Money, average_cents, format_cents},
@@ -17,12 +18,50 @@ use crate::{
     time::{self, DateBounds, Period, ShopClock, UtcMicros},
 };
 
+// One page of the payment list, newest first. The list is two kinds of payment: those made on a
+// sale and those made on a hand-added debt. Each kind is first read newest first from its own date
+// index and cut to the rows any page up to this one could need (`?4`, the page's end plus one).
+// The two are then merged, ordered and cut to the page (`?5` rows from `?6`). The date bounds
+// are written so SQLite can search the index for the range even when an end is open. A debt
+// payment comes before a sale payment made at the same time.
+fn payments_page_sql() -> String {
+    const LOW: &str = "-9223372036854775807";
+    const HIGH: &str = "9223372036854775807";
+    format!(
+        "SELECT kind, payment_id, amount_cents, method, occurred_at, parent_id,
+                customer_name, order_number, recorded_by, cancelled
+         FROM (
+             SELECT * FROM (
+                 SELECT 'sale' AS kind, p.id AS payment_id, p.amount_cents, p.method,
+                        p.occurred_at, s.id AS parent_id, '' AS customer_name,
+                        s.order_number, p.recorded_by, s.is_cancelled OR dp.reversed_at IS NOT NULL AS cancelled
+                 FROM sale_payments p JOIN sales s ON s.id=p.sale_id
+                 LEFT JOIN debt_payments dp ON dp.id=p.debt_payment_id
+                 WHERE p.occurred_at >= COALESCE(?1, {LOW}) AND p.occurred_at < COALESCE(?2, {HIGH})
+                   AND (?3 IS NULL OR p.method=?3)
+                 ORDER BY p.occurred_at DESC, p.id ASC LIMIT ?4)
+             UNION ALL
+             SELECT * FROM (
+                 SELECT 'debt', p.id, p.amount_cents, p.method, p.occurred_at, d.id,
+                        c.name, NULL, p.recorded_by, d.status='cancelled' OR p.reversed_at IS NOT NULL
+                 FROM debt_payments p JOIN debts d ON d.id=p.debt_id
+                 JOIN customers c ON c.id=d.customer_id
+                 WHERE d.sale_id IS NULL
+                   AND p.occurred_at >= COALESCE(?1, {LOW}) AND p.occurred_at < COALESCE(?2, {HIGH})
+                   AND (?3 IS NULL OR p.method=?3)
+                 ORDER BY p.occurred_at DESC, p.id ASC LIMIT ?4)
+         )
+         ORDER BY occurred_at DESC, kind ASC, payment_id ASC LIMIT ?5 OFFSET ?6"
+    )
+}
+
 pub fn payments_history(
     store: &Store,
     session_id: &str,
     input: &PaymentsFilter,
     now: UtcMicros,
-) -> Result<Vec<UnifiedPayment>> {
+) -> Result<Page<UnifiedPayment>> {
+    let paging = Paging::new(input.limit.as_ref(), input.offset.as_ref())?;
     let method = match input.method {
         None | Some(PaymentFilter::All) => None,
         Some(PaymentFilter::Cash) => Some("cash"),
@@ -42,28 +81,16 @@ pub fn payments_history(
         settings::shop_clock(&transaction)?,
     )?;
     let payments = {
-        let mut statement = transaction.prepare(
-            "SELECT kind, payment_id, amount_cents, method, occurred_at, parent_id,
-                    customer_name, order_number, recorded_by, cancelled
-             FROM (
-                 SELECT 'sale' AS kind, p.id AS payment_id, p.amount_cents, p.method,
-                        p.occurred_at, s.id AS parent_id, '' AS customer_name,
-                        s.order_number, p.recorded_by, s.is_cancelled OR dp.reversed_at IS NOT NULL AS cancelled
-                 FROM sale_payments p JOIN sales s ON s.id=p.sale_id
-                 LEFT JOIN debt_payments dp ON dp.id=p.debt_payment_id
-                 UNION ALL
-                 SELECT 'debt', p.id, p.amount_cents, p.method, p.occurred_at, d.id,
-                        c.name, NULL, p.recorded_by, d.status='cancelled' OR p.reversed_at IS NOT NULL
-                 FROM debt_payments p JOIN debts d ON d.id=p.debt_id
-                 JOIN customers c ON c.id=d.customer_id
-                 WHERE d.sale_id IS NULL
-             )
-             WHERE (?1 IS NULL OR occurred_at >= ?1) AND (?2 IS NULL OR occurred_at < ?2)
-               AND (?3 IS NULL OR method=?3)
-             ORDER BY occurred_at DESC, kind ASC, payment_id ASC",
-        )?;
-        let mut rows =
-            statement.query(params![bounds.from_inclusive, bounds.to_exclusive, method])?;
+        let mut statement = transaction.prepare(&payments_page_sql())?;
+        let mut rows = statement.query(params![
+            bounds.from_inclusive,
+            bounds.to_exclusive,
+            method,
+            // Neither kind needs more rows than the page's end plus the one that says more follow.
+            paging.sql_offset().saturating_add(paging.fetch_limit()),
+            paging.fetch_limit(),
+            paging.sql_offset(),
+        ])?;
         let mut payments = Vec::new();
         while let Some(row) = rows.next()? {
             payments.push(project_payment(row)?);
@@ -71,7 +98,7 @@ pub fn payments_history(
         payments
     };
     transaction.commit()?;
-    Ok(payments)
+    Ok(Page::cut(payments, paging))
 }
 
 fn project_payment(row: &Row<'_>) -> Result<UnifiedPayment> {
@@ -705,4 +732,47 @@ fn add_cents(total: &mut i128, cents: i128) -> Result<()> {
 fn add_count(total: &mut u64, count: u64) -> Result<()> {
     *total = total.checked_add(count).ok_or_else(storage_error)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::migrations::MIGRATIONS;
+
+    // The point of writing the date bounds with COALESCE: each kind of payment is searched in an
+    // index for the range asked for only, and not read from the first payment ever made.
+    #[test]
+    fn each_kind_of_payment_is_searched_in_an_index_for_the_range_only() {
+        use rusqlite::types::Value;
+        let connection = rusqlite::Connection::open_in_memory().expect("memory database");
+        for migration in MIGRATIONS {
+            connection
+                .execute_batch(migration.sql)
+                .expect("the schema applies");
+        }
+        let values = [
+            Value::Null,
+            Value::Null,
+            Value::Null,
+            Value::Integer(51),
+            Value::Integer(51),
+            Value::Integer(0),
+        ];
+        let mut statement = connection
+            .prepare(&format!("EXPLAIN QUERY PLAN {}", payments_page_sql()))
+            .expect("the query is valid SQL");
+        let lines: Vec<String> = statement
+            .query_map(rusqlite::params_from_iter(values), |row| row.get::<_, String>(3))
+            .expect("the plan")
+            .map(|detail| detail.expect("a plan line"))
+            .collect();
+
+        for range in [
+            "SEARCH p USING INDEX sale_payments_occurred (occurred_at>? AND occurred_at<?)",
+            "SEARCH p USING INDEX debt_payments_debt (debt_id=? AND occurred_at>? AND occurred_at<?)",
+        ] {
+            assert!(lines.iter().any(|line| line == range), "{range}: {lines:?}");
+        }
+        assert!(!lines.iter().any(|line| line == "SCAN p"), "{lines:?}");
+    }
 }

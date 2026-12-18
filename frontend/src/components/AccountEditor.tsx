@@ -1,9 +1,9 @@
 import { useState, type FormEvent } from 'react';
-import type { CommandInput, CommandOutput } from '../api/contracts';
+import type { CommandInput } from '../api/contracts';
 import { useLanguage } from '../i18n/useLanguage';
-import { formatMoney } from '../utils/format';
 import { formatWire, parseMoney } from '../utils/money';
 import { accountLabel, type CustomerAccount } from '../utils/customerNames';
+import MoveDestinationField from './MoveDestinationField';
 import { Button, ErrorAlert, Field, Modal } from './ui';
 
 export type AccountAction =
@@ -13,7 +13,6 @@ export type AccountAction =
 type Props = {
   action: AccountAction;
   accounts: CustomerAccount[];
-  debts: CommandOutput<'debts_list'>;
   busy: boolean;
   error: string | null;
   onClose: () => void;
@@ -21,8 +20,8 @@ type Props = {
   onCorrect: (values: { target: number; reason: string }) => void;
 };
 
-export default function AccountEditor({ action, accounts, debts, busy, error, onClose, onUpdate, onCorrect }: Props) {
-  const { t, lang, currency } = useLanguage();
+export default function AccountEditor({ action, accounts, busy, error, onClose, onUpdate, onCorrect }: Props) {
+  const { t } = useLanguage();
   const account = 'account' in action ? action.account : null;
   const [name, setName] = useState(account?.name ?? '');
   const [phone, setPhone] = useState(account?.phone ?? '');
@@ -36,12 +35,7 @@ export default function AccountEditor({ action, accounts, debts, busy, error, on
     : reason.trim() !== '' && (action.kind === 'reverse' || target !== '');
   const options = action.kind === 'merge'
     ? accounts.filter(row => row.id !== action.account.id).map(row => ({ id: row.id, label: accountLabel(row) }))
-    : action.kind === 'move'
-      ? debts.filter(row => row.id !== action.debt && row.status === 'open').map(row => ({
-        id: row.id,
-        label: `#${row.id} · ${accountLabel({ name: row.customer_name, phone: row.customer_phone ?? null })} · ${formatMoney(row.remaining_balance, lang, currency)}`,
-      }))
-      : [];
+    : [];
 
   function submit(event: FormEvent) {
     event.preventDefault();
@@ -75,8 +69,11 @@ export default function AccountEditor({ action, accounts, debts, busy, error, on
           <>
             {action.kind === 'merge' && <p>{t.accounts.confirmMerge}</p>}
             {action.kind === 'reverse' && <p>{t.accounts.confirmReverse}</p>}
-            {(action.kind === 'move' || action.kind === 'merge') && (
-              <Field label={action.kind === 'move' ? t.accounts.destination : t.accounts.mergeTarget}>
+            {action.kind === 'move' && (
+              <MoveDestinationField leaving={action.debt} target={target} disabled={busy} onTarget={setTarget} />
+            )}
+            {action.kind === 'merge' && (
+              <Field label={t.accounts.mergeTarget}>
                 <select className="select w-full" value={target} required disabled={busy} onChange={event => setTarget(event.target.value)}>
                   <option value="" disabled>{t.accounts.pick}</option>
                   {options.map(option => <option key={option.id} value={option.id}>{option.label}</option>)}

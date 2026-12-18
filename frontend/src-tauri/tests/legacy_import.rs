@@ -366,7 +366,7 @@ fn ambiguous_imported_sale_collections_stay_unlinked_and_warn() {
         )
         .unwrap();
     assert_eq!(collection["collections"]["sale_payments"], "0.00");
-    let debt = shop.call("debts_list", json!({})).unwrap();
+    let debt = shop.rows("debts_list", json!({})).unwrap();
     let source = debt
         .as_array()
         .unwrap()

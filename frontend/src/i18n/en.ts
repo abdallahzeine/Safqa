@@ -570,6 +570,7 @@ export const en: Strings = {
     invalidAmount: 'Enter an amount above zero, with up to two decimals',
     paymentInterrupted: '{amount} of this payment has not been sent. Check the balance before recording the rest.',
     partialPayment: '{amount} was recorded. Check the balance before recording the rest.',
+    moveSearchHint: 'Up to 20 debts are listed, newest first. Type a name or phone to narrow the list.',
   },
   payments: {
     kindSale: 'Sale',

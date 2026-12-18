@@ -37,7 +37,7 @@ fn find_row<'a>(doc: &'a Value, label: &str) -> Option<&'a str> {
 
 // Every audit row whose details mention `text` (a reason typed by the person).
 fn audit_rows_mentioning(shop: &mut Shop, text: &str) -> Vec<Value> {
-    shop.call("audit_list", json!({}))
+    shop.rows("audit_list", json!({}))
         .expect("audit_list")
         .as_array()
         .expect("audit rows")
@@ -164,7 +164,7 @@ fn looking_up_editing_and_removing_an_unpaid_manual_debt_keeps_other_balances_an
     let other_customer = debt_now(&mut shop, other)["customer_id"].clone();
 
     let listed = shop
-        .call("debts_list", json!({"search": "أحمد", "status": "open"}))
+        .rows("debts_list", json!({"search": "أحمد", "status": "open"}))
         .unwrap();
     assert_eq!(listed.as_array().unwrap().len(), 2);
     let listed_wrong = listed
@@ -234,7 +234,7 @@ fn looking_up_editing_and_removing_an_unpaid_manual_debt_keeps_other_balances_an
         assert!(remaining.contains(&line), "{line} missing from {remaining:?}");
     }
     let audit = shop
-        .call(
+        .rows(
             "audit_list",
             json!({"action": "delete", "entity_type": "debt"}),
         )
@@ -323,7 +323,7 @@ fn a_cashier_cannot_create_edit_delete_or_correct_debts_and_customer_accounts() 
         assert_eq!(shop.call_err(command, input).0, "forbidden", "{command}");
     }
     assert_eq!(
-        shop.call("debts_list", json!({})).unwrap().as_array().unwrap().len(),
+        shop.rows("debts_list", json!({})).unwrap().as_array().unwrap().len(),
         2
     );
 }
@@ -363,7 +363,7 @@ fn a_payment_on_a_sale_debt_is_counted_once_in_the_report() {
     shop.open_drawer("0.00");
     let sold = shop.sell(&[(tea, 1, "100.00")], "40.00", "cash", Some("Ali"));
     let sale_id = sold["sale"]["id"].as_i64().expect("sale id");
-    let debts = shop.call("debts_list", json!({})).expect("debts_list");
+    let debts = shop.rows("debts_list", json!({})).expect("debts_list");
     let debt = debts[0]["id"].as_i64().expect("Ali's debt id");
 
     shop.receive(debt, "20.00", "cash");
@@ -398,7 +398,7 @@ fn a_sale_linked_debt_cannot_be_deleted_or_have_its_amount_changed() {
     let mut shop = Shop::new();
     let tea = shop.product("Tea", &[("Standard", "10.00")])[0];
     shop.sell(&[(tea, 1, "10.00")], "0.00", "card", Some("Ali"));
-    let debt = shop.call("debts_list", json!({})).unwrap()[0]["id"]
+    let debt = shop.rows("debts_list", json!({})).unwrap()[0]["id"]
         .as_i64()
         .unwrap();
 
@@ -504,7 +504,7 @@ fn a_debt_on_a_cancelled_sale_reads_as_cancelled_everywhere_and_cannot_be_collec
     shop.cancel(&json!(other_sale["sale"]["id"]))
         .expect("sale_cancel");
     let ali_sale_debt = shop
-        .call("debts_list", json!({"search": "Ali"}))
+        .rows("debts_list", json!({"search": "Ali"}))
         .unwrap()
         .as_array()
         .unwrap()
@@ -546,13 +546,13 @@ fn a_debt_on_a_cancelled_sale_reads_as_cancelled_everywhere_and_cannot_be_collec
             .collect()
     }
     let all = shop
-        .call("debts_list", json!({"ordering": "customer_name"}))
+        .rows("debts_list", json!({"ordering": "customer_name"}))
         .unwrap();
     assert_eq!(names(&all), ["Ali", "Ali", "Sara"]);
     assert_eq!(
         names(
             &shop
-                .call(
+                .rows(
                     "debts_list",
                     json!({"status": "open", "ordering": "customer_name"})
                 )
@@ -563,7 +563,7 @@ fn a_debt_on_a_cancelled_sale_reads_as_cancelled_everywhere_and_cannot_be_collec
     assert_eq!(
         names(
             &shop
-                .call(
+                .rows(
                     "debts_list",
                     json!({"status": "cancelled", "ordering": "customer_name"})
                 )
@@ -643,7 +643,7 @@ fn same_name_accounts_enforce_the_selected_limit_and_keep_separate_ledgers() {
         Some("Ali"),
     );
     shop.call("sale_create", existing.clone()).unwrap();
-    let debts = shop.call("debts_list", json!({})).unwrap();
+    let debts = shop.rows("debts_list", json!({})).unwrap();
     let first = debts[0]["customer_id"]
         .as_i64()
         .expect("existing debt has a customer");
@@ -807,7 +807,7 @@ fn moving_cash_to_another_sale_does_not_post_cash_and_reversing_checks_the_curre
     let original = shop.sell(&[(size, 1, "8.00")], "0.00", "card", Some("A"));
     let destination = shop.sell(&[(size, 1, "8.00")], "0.00", "card", Some("B"));
     let get_debt = |shop: &mut Shop, name| {
-        shop.call("debts_list", json!({"search": name})).unwrap()[0]["id"]
+        shop.rows("debts_list", json!({"search": name})).unwrap()[0]["id"]
             .as_i64()
             .unwrap()
     };
@@ -1265,7 +1265,7 @@ fn editing_customer_updates_debts_and_statements_without_rewriting_old_sale_rece
     }
 
     // All debts and live statement reflect the new details.
-    let debts = shop.call("debts_list", json!({})).expect("debts");
+    let debts = shop.rows("debts_list", json!({})).expect("debts");
     assert!(debts.as_array().unwrap().iter().all(|d| d["customer_name"] == "Sami Haddad"));
     let statement = shop
         .call("document_get", json!({"kind": "statement", "customer_id": sami_id}))
@@ -1448,7 +1448,7 @@ fn moving_or_reversing_a_payment_refuses_destination_overpayment_and_uncovering_
         .expect("credit sale");
     let item_id = sale["sale"]["items"][0]["id"].as_i64().unwrap();
     let sale_debt = shop
-        .call("debts_list", json!({}))
+        .rows("debts_list", json!({}))
         .unwrap()
         .as_array()
         .unwrap()
@@ -1614,4 +1614,220 @@ fn the_ledger_of_a_customer_found_by_name_with_no_sale_debts_has_empty_item_list
 
     assert_eq!(ledger["entries"][0]["kind"], "debt");
     assert_eq!(ledger["entries"][0]["items"], json!([]));
+}
+
+// ---- Paging: `limit`, `offset` and `next_offset` on the debts list --------------------------
+
+/// The ids of a page of debts, in the order they came.
+fn debt_ids(rows: &Value) -> Vec<i64> {
+    rows.as_array()
+        .expect("debts")
+        .iter()
+        .map(|debt| debt["id"].as_i64().expect("debt id"))
+        .collect()
+}
+
+/// A shop with `count` manual debts of 1.00, a minute apart: debt `n` (id `n`) was made at 09:0n.
+fn shop_with_debts(count: u32) -> Shop {
+    let mut shop = Shop::new();
+    for number in 1..=count {
+        shop.freeze_clock(&format!("2026-06-15T09:{number:02}:00.000000Z"));
+        new_debt(&mut shop, &format!("Customer {number}"), "1.00");
+    }
+    shop
+}
+
+#[test]
+fn a_debts_limit_outside_1_to_200_or_an_offset_that_is_not_a_whole_number_is_refused_by_name() {
+    let mut shop = shop_with_debts(1);
+    let refusal = |shop: &mut Shop, input: Value| {
+        let error = shop.run("debts_list", input).unwrap_err();
+        (error.code.to_owned(), error.fields.expect("a field error"))
+    };
+    let field = |name: &str, message: &str| {
+        std::collections::BTreeMap::from([(name.to_owned(), vec![message.to_owned()])])
+    };
+
+    for bad in [json!(0), json!(201), json!(-1), json!(1.5), json!("ten"), json!(null)] {
+        assert_eq!(
+            refusal(&mut shop, json!({"limit": bad})),
+            ("validation".to_owned(), field("limit", "Use a limit from 1 to 200.")),
+            "limit {bad}"
+        );
+    }
+    for bad in [json!(-1), json!(1.5), json!("ten"), json!(null)] {
+        assert_eq!(
+            refusal(&mut shop, json!({"offset": bad})),
+            ("validation".to_owned(), field("offset", "Use a whole number from 0 up.")),
+            "offset {bad}"
+        );
+    }
+    // A bad limit is refused whatever else is asked, and the edges are fine.
+    assert_eq!(refusal(&mut shop, json!({"status": "open", "limit": 0})).1, field("limit", "Use a limit from 1 to 200."));
+    for limit in [1, 50, 200] {
+        let page = shop.call("debts_list", json!({"limit": limit, "offset": 0})).unwrap();
+        assert_eq!(page["rows"].as_array().unwrap().len(), 1, "limit {limit}");
+    }
+}
+
+#[test]
+fn debt_pages_walk_the_list_newest_first_and_the_last_one_has_no_next_offset() {
+    let mut shop = shop_with_debts(7);
+    let page = |shop: &mut Shop, input: Value| shop.call("debts_list", input).unwrap();
+
+    let first = page(&mut shop, json!({"limit": 3}));
+    assert_eq!(debt_ids(&first["rows"]), vec![7, 6, 5]);
+    assert_eq!(first["next_offset"], 3);
+
+    let middle = page(&mut shop, json!({"limit": 3, "offset": 3}));
+    assert_eq!(debt_ids(&middle["rows"]), vec![4, 3, 2]);
+    assert_eq!(middle["next_offset"], 6);
+
+    let last = page(&mut shop, json!({"limit": 3, "offset": 6}));
+    assert_eq!(debt_ids(&last["rows"]), vec![1]);
+    assert!(last["next_offset"].is_null());
+
+    // Exactly the rows that are left: no empty extra page follows.
+    let exact = page(&mut shop, json!({"limit": 3, "offset": 4}));
+    assert_eq!(debt_ids(&exact["rows"]), vec![3, 2, 1]);
+    assert!(exact["next_offset"].is_null());
+
+    // The default limit is 50, so seven debts are one page. The reply has nothing but the two fields.
+    let all = page(&mut shop, json!({}));
+    assert_eq!(debt_ids(&all["rows"]), vec![7, 6, 5, 4, 3, 2, 1]);
+    assert_eq!(all.as_object().unwrap().len(), 2);
+    assert!(all["next_offset"].is_null());
+
+    // Past the end: an empty page.
+    for offset in [7, 8, 1000] {
+        assert_eq!(
+            page(&mut shop, json!({"limit": 3, "offset": offset})),
+            json!({"rows": [], "next_offset": null}),
+            "offset {offset}"
+        );
+    }
+}
+
+#[test]
+fn a_count_that_is_a_multiple_of_the_limit_ends_on_a_full_debt_page_and_not_an_empty_one() {
+    let mut shop = shop_with_debts(6);
+
+    let second = shop.call("debts_list", json!({"limit": 3, "offset": 3})).unwrap();
+    assert_eq!(debt_ids(&second["rows"]), vec![3, 2, 1]);
+    assert!(second["next_offset"].is_null());
+    let whole = shop.call("debts_list", json!({"limit": 6})).unwrap();
+    assert_eq!(whole["rows"].as_array().unwrap().len(), 6);
+    assert!(whole["next_offset"].is_null());
+}
+
+#[test]
+fn every_debt_ordering_gives_the_same_sequence_page_by_page_as_in_one_piece() {
+    let mut shop = Shop::new();
+    // Nine debts, with repeated names, amounts and times, so every ordering has ties
+    // (equal rows come in the order they were made).
+    let made = [
+        ("Bashar", "3.00", "09:00"), // 1
+        ("Amal", "1.00", "09:00"),   // 2
+        ("Bashar", "3.00", "09:01"), // 3
+        ("Carla", "2.00", "09:01"),  // 4
+        ("Amal", "1.00", "09:01"),   // 5
+        ("Carla", "3.00", "09:02"),  // 6
+        ("Amal", "2.00", "09:02"),   // 7
+        ("Bashar", "1.00", "09:02"), // 8
+        ("Carla", "2.00", "09:02"),  // 9
+    ];
+    for (name, amount, time) in made {
+        shop.freeze_clock(&format!("2026-06-15T{time}:00.000000Z"));
+        new_debt(&mut shop, name, amount);
+    }
+    // Debt 6 is part paid, so what is left differs from what was lent: 0.50.
+    shop.receive(6, "2.50", "card");
+
+    let expected = [
+        ("created_at", vec![1, 2, 3, 4, 5, 6, 7, 8, 9]),
+        ("-created_at", vec![6, 7, 8, 9, 3, 4, 5, 1, 2]),
+        ("original_amount", vec![2, 5, 8, 4, 7, 9, 1, 3, 6]),
+        ("-original_amount", vec![1, 3, 6, 4, 7, 9, 2, 5, 8]),
+        ("remaining_balance", vec![6, 2, 5, 8, 4, 7, 9, 1, 3]),
+        ("-remaining_balance", vec![1, 3, 4, 7, 9, 2, 5, 8, 6]),
+        ("customer_name", vec![2, 5, 7, 1, 3, 8, 4, 6, 9]),
+        ("-customer_name", vec![4, 6, 9, 1, 3, 8, 2, 5, 7]),
+    ];
+    for (ordering, sequence) in expected {
+        let whole = shop.call("debts_list", json!({"ordering": ordering, "limit": 200})).unwrap();
+        assert_eq!(debt_ids(&whole["rows"]), sequence, "{ordering} in one piece");
+
+        let mut walked = Vec::new();
+        let mut offset = 0;
+        loop {
+            let page = shop
+                .call("debts_list", json!({"ordering": ordering, "limit": 2, "offset": offset}))
+                .unwrap();
+            walked.extend(debt_ids(&page["rows"]));
+            let Some(next) = page["next_offset"].as_u64() else { break };
+            assert_eq!(next, offset + 2, "{ordering}");
+            offset = next;
+        }
+        assert_eq!(walked, sequence, "{ordering} two at a time");
+    }
+    // No ordering given is the newest first.
+    let default = shop.call("debts_list", json!({})).unwrap();
+    assert_eq!(debt_ids(&default["rows"]), vec![6, 7, 8, 9, 3, 4, 5, 1, 2]);
+}
+
+#[test]
+fn a_debt_page_holds_the_same_debts_as_debt_get_and_search_and_status_apply_before_the_cut() {
+    let mut shop = Shop::new();
+    for (minute, name) in ["Amal", "Basma", "Amal Haddad", "Carla", "Amal"].iter().enumerate() {
+        shop.freeze_clock(&format!("2026-06-15T09:0{minute}:00.000000Z"));
+        new_debt(&mut shop, name, "5.00");
+    }
+    // Debt 3 is paid in full, so it is no longer open. Debt 1 has a payment on it.
+    shop.receive(3, "5.00", "card");
+    shop.receive(1, "2.00", "card");
+
+    // The rows are the debts `debt_get` returns, payments included.
+    let all = shop.call("debts_list", json!({})).unwrap();
+    for debt in all["rows"].as_array().unwrap() {
+        assert_eq!(*debt, debt_now(&mut shop, debt["id"].as_i64().unwrap()));
+    }
+    assert_eq!(all["rows"][4]["payments"].as_array().unwrap().len(), 1);
+
+    // A search finds the customers whose name holds it, then the page is cut from what is found.
+    let first = shop.call("debts_list", json!({"search": "amal", "limit": 2})).unwrap();
+    assert_eq!(debt_ids(&first["rows"]), vec![5, 3]);
+    assert_eq!(first["next_offset"], 2);
+    let second = shop.call("debts_list", json!({"search": "amal", "limit": 2, "offset": 2})).unwrap();
+    assert_eq!(debt_ids(&second["rows"]), vec![1]);
+    assert!(second["next_offset"].is_null());
+
+    // A status leaves out the paid debt, and the page fills up from the open ones.
+    let open = shop
+        .call("debts_list", json!({"search": "amal", "status": "open", "limit": 2}))
+        .unwrap();
+    assert_eq!(debt_ids(&open["rows"]), vec![5, 1]);
+    assert!(open["next_offset"].is_null());
+    let paid = shop.call("debts_list", json!({"status": "paid"})).unwrap();
+    assert_eq!(debt_ids(&paid["rows"]), vec![3]);
+
+    // Nothing found: an empty page.
+    assert_eq!(
+        shop.call("debts_list", json!({"search": "no-such-customer"})).unwrap(),
+        json!({"rows": [], "next_offset": null})
+    );
+}
+
+#[test]
+fn a_new_shop_has_the_debts_created_index() {
+    let mut shop = Shop::new();
+    shop.stop();
+    let database = Connection::open(&shop.paths.database).expect("open the test shop");
+    let index: String = database
+        .query_row(
+            "SELECT sql FROM sqlite_schema WHERE type='index' AND name='debts_created'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("the debts_created index");
+    assert_eq!(index, "CREATE INDEX debts_created ON debts(created_at, id)");
 }

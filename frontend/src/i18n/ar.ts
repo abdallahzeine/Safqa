@@ -570,6 +570,7 @@ export const ar: Strings = {
     invalidAmount: 'أدخل مبلغاً أكبر من صفر برقمين عشريين على الأكثر',
     paymentInterrupted: 'لم يُرسل مبلغ {amount} من هذه الدفعة. تحقق من الرصيد قبل تسجيل الباقي.',
     partialPayment: 'سُجّل مبلغ {amount}. تحقق من الرصيد قبل تسجيل الباقي.',
+    moveSearchHint: 'تُعرض 20 ديناً كحد أقصى، الأحدث أولاً. اكتب الاسم أو الهاتف لتضييق القائمة.',
   },
   payments: {
     kindSale: 'بيع',

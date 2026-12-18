@@ -62,7 +62,7 @@ fn cancelling_a_cash_sale_refunds_the_cash_and_keeps_the_sale() {
     // docs/level-understanding.md — "What the app always does": the cancel is audited with who did it
     // and the reason they typed (the harness cancels with the reason "Wrong order").
     let audit = shop
-        .call("audit_list", json!({"action": "cancel", "entity_type": "sale"}))
+        .rows("audit_list", json!({"action": "cancel", "entity_type": "sale"}))
         .unwrap();
     let rows = audit.as_array().unwrap();
     assert_eq!(rows.len(), 1, "{rows:?}");
@@ -79,7 +79,7 @@ fn cancelling_refunds_all_the_cash_taken_in_the_drawer_open_now() {
     let drawer_a = shop.open_drawer("0.00");
     let sold = shop.sell(&[(tea, 1, "100.00")], "40.00", "cash", Some("Ali"));
     let sale = sale_id(&sold);
-    let debts = shop.call("debts_list", json!({})).expect("debts_list");
+    let debts = shop.rows("debts_list", json!({})).expect("debts_list");
     let debt = debts[0]["id"].as_i64().expect("Ali's debt id");
     shop.receive(debt, "20.00", "cash");
     shop.call(
@@ -256,7 +256,7 @@ fn cancelling_takes_out_of_the_drawer_only_the_cash_that_went_into_one() {
     let tea = shop.product("Tea", &[("Standard", "10.00")])[0];
     let first = shop.open_drawer("0.00");
     let sold = shop.sell(&[(tea, 1, "10.00")], "4.00", "cash", Some("Ali"));
-    let debts = shop.call("debts_list", json!({})).expect("debts_list");
+    let debts = shop.rows("debts_list", json!({})).expect("debts_list");
     let debt = debts[0]["id"].as_i64().expect("Ali's debt id");
     shop.receive(debt, "2.00", "cash");
     Connection::open(&shop.paths.database)
@@ -296,7 +296,7 @@ fn an_owner_returns_part_of_a_sale_debt_first_and_refunds_only_the_remainder() {
     let tea = shop.product("Tea", &[("Standard", "10.00")])[0];
     let sold = shop.sell(&[(tea, 4, "10.00")], "15.00", "card", Some("Ali"));
     let sale = &sold["sale"];
-    let debts = shop.call("debts_list", json!({})).unwrap();
+    let debts = shop.rows("debts_list", json!({})).unwrap();
     let debt = &debts[0]["id"];
     let original_report = shop.today_report();
     shop.freeze_clock("2026-11-22T21:00:00.000000Z");
@@ -328,7 +328,7 @@ fn an_owner_returns_part_of_a_sale_debt_first_and_refunds_only_the_remainder() {
     assert_eq!(report["net_sales"], "-30.00");
     assert_eq!(report["best_sellers"][0]["quantity_sold"], -3);
     let audit = shop
-        .call("audit_list", json!({"action": "return"}))
+        .rows("audit_list", json!({"action": "return"}))
         .unwrap();
     assert_eq!(
         serde_json::from_str::<Value>(audit[0]["details"].as_str().unwrap()).unwrap()["reason"],
@@ -399,7 +399,7 @@ fn a_return_splits_cash_and_card_and_refuses_to_overdraw_the_drawer() {
     let tea = shop.product("Tea", &[("Standard", "10.00")])[0];
     let drawer = shop.open_drawer("0.00");
     let sold = shop.sell(&[(tea, 3, "10.00")], "12.00", "cash", Some("Ali"));
-    let debt = shop.call("debts_list", json!({})).unwrap()[0]["id"]
+    let debt = shop.rows("debts_list", json!({})).unwrap()[0]["id"]
         .as_i64()
         .unwrap();
     shop.receive(debt, "8.00", "card");
@@ -465,7 +465,7 @@ fn an_owner_can_collect_the_remaining_debt_after_a_return_and_blank_reasons_are_
     shop.freeze_clock("2026-11-22T10:00:00.000000Z");
     let tea = shop.product("Tea", &[("Standard", "10.00")])[0];
     let sold = shop.sell(&[(tea, 4, "10.00")], "0.00", "cash", Some("Ali"));
-    let debt = shop.call("debts_list", json!({})).unwrap()[0]["id"]
+    let debt = shop.rows("debts_list", json!({})).unwrap()[0]["id"]
         .as_i64()
         .unwrap();
     let mut input = json!({
@@ -784,7 +784,7 @@ fn return_refund_allocation_enforces_remaining_cash_and_card_paid_caps() {
         )
         .expect("sale");
     let item_id = sale["sale"]["items"][0]["id"].as_i64().unwrap();
-    let debt_id = shop.call("debts_list", json!({})).unwrap()[0]["id"]
+    let debt_id = shop.rows("debts_list", json!({})).unwrap()[0]["id"]
         .as_i64()
         .unwrap();
     shop.receive(debt_id, "6.00", "card");
@@ -931,7 +931,7 @@ fn return_reason_is_trimmed_capped_at_120_chars_and_written_to_audit_log() {
     assert_eq!(ret["return_entry"]["reason"], max_reason);
 
     let audit = shop
-        .call("audit_list", json!({"action": "return"}))
+        .rows("audit_list", json!({"action": "return"}))
         .expect("audit");
     let rows = audit.as_array().unwrap();
     assert_eq!(rows.len(), 1, "{rows:?}");

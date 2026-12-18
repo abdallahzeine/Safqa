@@ -558,6 +558,7 @@ export interface Strings {
     invalidAmount: string;
     paymentInterrupted: string;
     partialPayment: string;
+    moveSearchHint: string;
   };
   payments: {
     kindSale: string;

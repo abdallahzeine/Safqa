@@ -116,7 +116,7 @@ fn shop_data(shop: &mut Shop) -> Value {
     json!({
         "products": read("products_list"),
         "sales": sales,
-        "debts": read("debts_list"),
+        "debts": read("debts_list")["rows"].clone(),
         "drawers": read("register_sessions"),
         "movements": read("register_movements"),
         "settings": read("settings_get"),
@@ -457,7 +457,7 @@ fn a_damaged_database_comes_back_exactly_from_the_automatic_daily_copy() {
     let drawer = shop.open_drawer("20.00");
     shop.sell(&[(tea, 2, "1.50")], "3.00", "cash", None);
     shop.sell(&[(tea, 4, "1.50")], "1.00", "cash", Some("أحمد"));
-    let debts = shop.call("debts_list", json!({})).unwrap();
+    let debts = shop.rows("debts_list", json!({})).unwrap();
     shop.receive(debts[0]["id"].as_i64().unwrap(), "2.00", "cash");
     shop.freeze_clock("2026-11-22T07:00:00.000000Z");
     shop.call(
@@ -1329,4 +1329,104 @@ fn restore_on_first_open_brings_back_data_settings_idle_time_recovery_code_and_o
         )
         .expect("source recovery code works on restored shop");
     assert_eq!(recovered["username"], OWNER);
+}
+
+// Migration 8 adds one index (`debts_created`), so a shop one step behind is the current shop
+// with that index and the record of the step taken away.
+fn stopped_v7_shop() -> Shop {
+    let mut shop = Shop::new();
+    shop.freeze_clock("2026-11-20T10:00:00.000000Z");
+    shop.debt("Ali", "12.50");
+    shop.debt("Sara", "7.00");
+    shop.stop();
+    let connection = Connection::open(&shop.paths.database).expect("open the test shop");
+    connection
+        .execute_batch(
+            "DROP INDEX debts_created;
+             DELETE FROM schema_migrations WHERE version = 8;
+             PRAGMA user_version = 7;",
+        )
+        .expect("recreate the v7 schema");
+    drop(connection);
+    fs::remove_dir_all(&shop.paths.recovery).expect("remove setup records");
+    shop
+}
+
+fn debts_created_index(shop: &Shop) -> Option<String> {
+    Connection::open(&shop.paths.database)
+        .expect("open the test shop")
+        .query_row(
+            "SELECT sql FROM sqlite_schema WHERE type='index' AND name='debts_created'",
+            [],
+            |row| row.get(0),
+        )
+        .ok()
+}
+
+#[test]
+fn a_version_7_shop_upgrades_in_place_with_the_debts_index_its_debts_and_a_pre_upgrade_copy() {
+    let mut shop = stopped_v7_shop();
+    assert_eq!(db::inspect(&shop.paths.database).expect("a v7 shop").schema_version, 7);
+    assert_eq!(debts_created_index(&shop), None);
+
+    shop.start();
+    shop.login(OWNER, OWNER_PASSWORD);
+
+    let status = shop.call("app_status", json!({})).expect("app_status");
+    assert_eq!(status["state"], "ready");
+    assert_eq!(status["schema_version"], 8);
+    assert_eq!(
+        debts_created_index(&shop).as_deref(),
+        Some("CREATE INDEX debts_created ON debts(created_at, id)")
+    );
+    let debts = shop.call("debts_list", json!({})).expect("debts_list");
+    assert_eq!(debts["rows"].as_array().unwrap().len(), 2);
+    assert!(debts["next_offset"].is_null());
+
+    let copies: Vec<_> = fs::read_dir(shop.paths.backups.join("pre-upgrade"))
+        .expect("pre-upgrade folder")
+        .map(|entry| entry.expect("entry").path())
+        .filter(|path| path.extension().is_some_and(|extension| extension == "sqlite3"))
+        .collect();
+    assert_eq!(copies.len(), 1, "{copies:?}");
+    assert_eq!(db::inspect(&copies[0]).expect("valid copy").schema_version, 7);
+}
+
+#[test]
+fn restoring_a_version_7_backup_upgrades_it_to_8_and_keeps_its_debts() {
+    let mut source = Shop::new();
+    source.debt("Ali", "12.50");
+    source.debt("Sara", "7.00");
+    let folder = tempfile::tempdir().expect("backup folder");
+    let backup = folder.path().join("version-7.sqlite3");
+    source.backup_to(&backup).expect("backup_create");
+    let connection = Connection::open(&backup).expect("open backup fixture");
+    connection
+        .execute_batch(
+            "DROP INDEX debts_created;
+             DELETE FROM schema_migrations WHERE version = 8;
+             PRAGMA user_version = 7;",
+        )
+        .expect("recreate the v7 backup");
+    connection.close().expect("close backup fixture");
+    assert_eq!(db::inspect(&backup).expect("a v7 backup").schema_version, 7);
+
+    let mut shop = Shop::new();
+    let candidate = shop.restore_prepare_from(&backup).expect("restore_prepare");
+    let status = shop
+        .call(
+            "restore_apply",
+            json!({"candidate_id": candidate["candidate_id"], "confirm_staff_changes": true}),
+        )
+        .expect("restore_apply");
+    assert_eq!(status["state"], "ready");
+    assert_eq!(status["schema_version"], 8);
+    shop.set_session(None);
+    shop.login(OWNER, OWNER_PASSWORD);
+
+    assert_eq!(shop.rows("debts_list", json!({})).unwrap().as_array().unwrap().len(), 2);
+    assert_eq!(
+        debts_created_index(&shop).as_deref(),
+        Some("CREATE INDEX debts_created ON debts(created_at, id)")
+    );
 }

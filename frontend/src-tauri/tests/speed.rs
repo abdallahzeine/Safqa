@@ -1105,7 +1105,9 @@ fn speed_of_every_screen_read_on_a_big_shop() {
         "made: {} sales, {} debts, {} collections, {} returns, {} cancels",
         built.made.sales, built.made.debts, built.made.collections, built.made.returns, built.made.cancels
     );
-    let counts = {
+    // How many sales, debts, activity-log entries and listed payments the shop holds: what the
+    // pages below are checked against.
+    let (counts, debt_total, audit_total, payment_total) = {
         let conn = Connection::open_with_flags(&shop.paths.database, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
         for table in [
             "products", "product_variants", "customers", "sales", "sale_items", "sale_payments",
@@ -1115,7 +1117,17 @@ fn speed_of_every_screen_read_on_a_big_shop() {
             let rows: i64 = conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| row.get(0)).unwrap();
             println!("  {table:<20} {rows:>9} rows");
         }
-        conn.query_row("SELECT COUNT(*) FROM sales", [], |row| row.get::<_, i64>(0)).unwrap()
+        let count = |sql: &str| conn.query_row(sql, [], |row| row.get::<_, i64>(0)).unwrap();
+        (
+            count("SELECT COUNT(*) FROM sales"),
+            count("SELECT COUNT(*) FROM debts"),
+            count("SELECT COUNT(*) FROM audit_log"),
+            // What `payments_history` lists: every sale payment and the payments on hand-added debts.
+            count(
+                "SELECT (SELECT COUNT(*) FROM sale_payments)
+                      + (SELECT COUNT(*) FROM debt_payments p JOIN debts d ON d.id=p.debt_id WHERE d.sale_id IS NULL)",
+            ),
+        )
     };
     let database_bytes = std::fs::metadata(&shop.paths.database).unwrap().len();
     println!("  database file        {:>9.1} MB", database_bytes as f64 / 1_048_576.0);
@@ -1227,9 +1239,38 @@ fn speed_of_every_screen_read_on_a_big_shop() {
     }
     drop(top_ledger);
     timed(&mut shop, &mut results, g, "customer_ledger, customer number 200 (a typical one)", "customer_ledger", json!({"customer_id": 200}), 0);
-    timed(&mut shop, &mut results, g, "debts_list, no filter", "debts_list", json!({}), 1);
-    timed(&mut shop, &mut results, g, "debts_list status open (Move-payment dialog)", "debts_list", json!({"status": "open"}), 1);
-    timed(&mut shop, &mut results, g, "debts_list status open + search 'Ahmad'", "debts_list", json!({"status": "open", "search": "Ahmad"}), 1);
+    // The Move payment dialog asks for 21 open debts (it shows 20) and a search narrows them. Every
+    // debts_list call is one page of at most 50, or the limit asked for.
+    let debts_first = timed(&mut shop, &mut results, g, "debts_list, first page, no filter", "debts_list", json!({}), 50);
+    assert_eq!(shown(&debts_first), debt_total.min(50), "the first page holds 50 debts, or all of them");
+    assert_eq!(
+        debts_first["next_offset"],
+        if debt_total > 50 { json!(50) } else { Value::Null },
+        "the first page of debts says where the next one starts"
+    );
+    let debts_second = timed(&mut shop, &mut results, g, "debts_list, page 2 (offset 50)", "debts_list", json!({"offset": 50}), 50);
+    assert_eq!(shown(&debts_second), (debt_total - 50).clamp(0, 50), "page 2 holds the next 50 debts");
+    assert!(
+        ids_of(&debts_first).iter().all(|id| !ids_of(&debts_second).contains(id)),
+        "no debt is on both pages"
+    );
+    timed(&mut shop, &mut results, g, "debts_list, page 100 (offset 4950)", "debts_list", json!({"offset": 4950}), 50);
+    let move_first = timed(&mut shop, &mut results, g, "debts_list status open, 21 rows (Move-payment dialog)", "debts_list", json!({"status": "open", "limit": 21}), 21);
+    assert!(shown(&move_first) <= 21, "the Move payment dialog reads at most 21 open debts");
+    if plan.sales >= 100_000 {
+        assert_eq!(shown(&move_first), 21, "the full shop has more than 21 open debts");
+    }
+    timed(&mut shop, &mut results, g, "debts_list status open + search 'Ahmad', 21 rows (Move-payment dialog typing)", "debts_list", json!({"status": "open", "search": "Ahmad", "limit": 21}), 21);
+    let no_match = timed(&mut shop, &mut results, g, "debts_list search that finds nothing (reads every debt once)", "debts_list", json!({"search": "no-such-customer-xyz"}), 0);
+    assert_eq!(no_match["rows"], json!([]), "nothing matches");
+    assert!(no_match["next_offset"].is_null());
+    for ordering in ["original_amount", "remaining_balance", "customer_name"] {
+        let sorted = timed(&mut shop, &mut results, g, &format!("debts_list ordering {ordering}, first page (no screen uses it)"), "debts_list", json!({"ordering": ordering}), 50);
+        assert_eq!(shown(&sorted), debt_total.min(50));
+    }
+    let debts_past_end = timed(&mut shop, &mut results, g, "debts_list, offset past the end", "debts_list", json!({"offset": debt_total + 10}), 0);
+    assert_eq!(debts_past_end["rows"], json!([]), "past the end there are no debts");
+    assert!(debts_past_end["next_offset"].is_null());
     timed(&mut shop, &mut results, g, "debts_outstanding", "debts_outstanding", json!({}), 1);
     timed(&mut shop, &mut results, g, "debt_get, one debt", "debt_get", json!({"id": middle_debt}), 1);
 
@@ -1242,19 +1283,67 @@ fn speed_of_every_screen_read_on_a_big_shop() {
     timed(&mut shop, &mut results, g, "users_list", "users_list", json!({}), 4);
     timed(&mut shop, &mut results, g, "settings_get", "settings_get", json!({}), 1);
 
-    // Activity log
-    let g = "Activity log (audit_list)";
-    timed(&mut shop, &mut results, g, "audit_list limit 200 (Users page)", "audit_list", json!({"limit": 200}), 200);
-    timed(&mut shop, &mut results, g, "audit_list limit 200 + search 'product'", "audit_list", json!({"limit": 200, "search": "product"}), 1);
-    timed(&mut shop, &mut results, g, "audit_list limit 200 + entity_type 'product'", "audit_list", json!({"limit": 200, "entity_type": "product"}), 1);
-    timed(&mut shop, &mut results, g, "audit_list limit 200 + user 2", "audit_list", json!({"limit": 200, "user": 2}), 1);
-    timed(&mut shop, &mut results, g, "audit_list no limit (the whole log)", "audit_list", json!({}), 1);
+    // Activity log: the Users page reads 50 entries at a time and Load more goes back through the
+    // whole log, so it is no longer cut at 200.
+    let g = "Activity log (audit_list, 50 a page)";
+    let audit_first = timed(&mut shop, &mut results, g, "audit_list, first page (Users page)", "audit_list", json!({}), 50);
+    assert_eq!(shown(&audit_first), audit_total.min(50), "the first page holds 50 entries, or all of them");
+    assert_eq!(
+        audit_first["next_offset"],
+        if audit_total > 50 { json!(50) } else { Value::Null },
+        "the first page of the log says where the next one starts"
+    );
+    let audit_second = timed(&mut shop, &mut results, g, "audit_list, page 2 (offset 50)", "audit_list", json!({"offset": 50}), 50);
+    assert_eq!(shown(&audit_second), (audit_total - 50).clamp(0, 50), "page 2 holds the next 50 entries");
+    assert!(
+        ids_of(&audit_first).iter().all(|id| !ids_of(&audit_second).contains(id)),
+        "no entry is on both pages"
+    );
+    let audit_big = timed(&mut shop, &mut results, g, "audit_list, limit 200, first page", "audit_list", json!({"limit": 200}), 200);
+    assert_eq!(shown(&audit_big), audit_total.min(200));
+    let deep = timed(&mut shop, &mut results, g, "audit_list, page at offset 50000", "audit_list", json!({"offset": 50_000}), 50);
+    assert_eq!(shown(&deep), (audit_total - 50_000).clamp(0, 50), "the page at offset 50000 holds the next 50 entries");
+    timed(&mut shop, &mut results, g, "audit_list + search 'product', first page", "audit_list", json!({"search": "product"}), 1);
+    timed(&mut shop, &mut results, g, "audit_list + entity_type 'product', first page", "audit_list", json!({"entity_type": "product"}), 1);
+    timed(&mut shop, &mut results, g, "audit_list + user 2, first page", "audit_list", json!({"user": 2}), 1);
+    let audit_none = timed(&mut shop, &mut results, g, "audit_list search that matches nothing (reads every entry once)", "audit_list", json!({"search": "zzzzzz"}), 0);
+    assert_eq!(audit_none["rows"], json!([]), "nothing matches");
+    assert!(audit_none["next_offset"].is_null());
+    // The last page of the whole log has what is left and no next page.
+    let last_offset = (audit_total - 1) / 50 * 50;
+    let audit_last = timed(&mut shop, &mut results, g, "audit_list, the last page of the whole log", "audit_list", json!({"offset": last_offset}), 1);
+    assert_eq!(shown(&audit_last), audit_total - last_offset, "the last page holds what is left");
+    assert!(audit_last["next_offset"].is_null(), "the last page has no next page");
+    let audit_past_end = timed(&mut shop, &mut results, g, "audit_list, offset past the end", "audit_list", json!({"offset": audit_total + 10}), 0);
+    assert_eq!(audit_past_end["rows"], json!([]));
+    assert!(audit_past_end["next_offset"].is_null());
 
-    // Payments
-    let g = "Payments history";
-    timed(&mut shop, &mut results, g, "payments_history today", "payments_history", json!({"preset": "today"}), 1);
-    timed(&mut shop, &mut results, g, "payments_history this_month", "payments_history", json!({"preset": "this_month"}), 1);
-    timed(&mut shop, &mut results, g, "payments_history all time", "payments_history", json!({}), 1);
+    // Payments: no screen shows the list yet. Each kind of payment is cut before the two are
+    // merged, so a page costs about the page and not the whole list.
+    let g = "Payments history (payments_history, 50 a page)";
+    timed(&mut shop, &mut results, g, "payments_history today, first page", "payments_history", json!({"preset": "today"}), 1);
+    timed(&mut shop, &mut results, g, "payments_history this_month, first page", "payments_history", json!({"preset": "this_month"}), 50);
+    let pay_first = timed(&mut shop, &mut results, g, "payments_history all time, first page", "payments_history", json!({}), 50);
+    assert_eq!(shown(&pay_first), payment_total.min(50), "the first page holds 50 payments, or all of them");
+    assert_eq!(
+        pay_first["next_offset"],
+        if payment_total > 50 { json!(50) } else { Value::Null },
+        "the first page of payments says where the next one starts"
+    );
+    let pay_second = timed(&mut shop, &mut results, g, "payments_history all time, page 2 (offset 50)", "payments_history", json!({"offset": 50}), 50);
+    assert_eq!(shown(&pay_second), (payment_total - 50).clamp(0, 50), "page 2 holds the next 50 payments");
+    let pay_ids = |page: &Value| -> Vec<String> {
+        page["rows"].as_array().unwrap().iter().map(|payment| payment["id"].as_str().unwrap().to_owned()).collect()
+    };
+    assert!(
+        pay_ids(&pay_first).iter().all(|id| !pay_ids(&pay_second).contains(id)),
+        "no payment is on both pages"
+    );
+    timed(&mut shop, &mut results, g, "payments_history all time, page 5 (offset 200)", "payments_history", json!({"offset": 200}), 50);
+    timed(&mut shop, &mut results, g, "payments_history all time, method cash, first page", "payments_history", json!({"method": "cash"}), 50);
+    let pay_past_end = timed(&mut shop, &mut results, g, "payments_history, offset past the end", "payments_history", json!({"offset": payment_total + 10}), 0);
+    assert_eq!(pay_past_end["rows"], json!([]), "past the end there are no payments");
+    assert!(pay_past_end["next_offset"].is_null());
 
     // Reports
     let g = "Reports (sales_report)";
@@ -1645,8 +1734,8 @@ fn speed_of_every_screen_read_on_a_big_shop() {
     probe_in(proposed, &conn, &mut results, "audit page 1 + search with no match", &audit_page, vec![Sql::Null, Sql::Null, Sql::Null, Sql::Text("zzzzzz".into()), Sql::Integer(0)]);
     probe_in(proposed, &conn, &mut results, "audit page 1 + entity_type 'user' (rare)", &audit_page, vec![Sql::Null, Sql::Text("user".into()), Sql::Null, Sql::Null, Sql::Integer(0)]);
     let debt_page = debt_headers.replace("ORDER BY created_at DESC, id ASC", "ORDER BY created_at DESC, id ASC LIMIT 21 OFFSET ?3");
-    probe_in(proposed, &conn, &mut results, "debts page 1 (21 rows), all, no index change", &debt_page, vec![Sql::Null, Sql::Null, Sql::Integer(0)]);
-    probe_in(proposed, &conn, &mut results, "debts page 1, open + search 'Ahmad', no index change", &debt_page, vec![Sql::Text("Ahmad".into()), Sql::Text("open".into()), Sql::Integer(0)]);
+    probe_in(proposed, &conn, &mut results, "debts page 1 (21 rows), all, with debts_created (migration 8)", &debt_page, vec![Sql::Null, Sql::Null, Sql::Integer(0)]);
+    probe_in(proposed, &conn, &mut results, "debts page 1, open + search 'Ahmad', with debts_created (migration 8)", &debt_page, vec![Sql::Text("Ahmad".into()), Sql::Text("open".into()), Sql::Integer(0)]);
     let payments_page = history_payments.replace("ORDER BY occurred_at DESC, kind ASC, payment_id ASC", "ORDER BY occurred_at DESC, kind ASC, payment_id ASC LIMIT 51 OFFSET ?4");
     probe_in(proposed, &conn, &mut results, "payments history page 1, all time, no index change", &payments_page, vec![Sql::Null, Sql::Null, Sql::Null, Sql::Integer(0)]);
 
@@ -1741,20 +1830,8 @@ fn speed_of_every_screen_read_on_a_big_shop() {
                  WHERE matched.product_id=p.id AND instr(lower(matched.name), lower(?1)) > 0))
              AND (?2 IS NULL OR p.category=?2) AND (?3 IS NULL OR p.is_active=?3)
              ORDER BY p.name ASC,p.id ASC,v.sort_order ASC,v.id ASC", &nulls(3));
-    // The one index the plan proposes, made on this test's own copy at the very end (the app would
-    // refuse to start on a file with an index it does not know, so nothing runs after this).
+    // `debts_created` now comes with the app (migration 8), so the plans below already use it.
     {
-        let writer = Connection::open(&shop.paths.database).unwrap();
-        let started = Instant::now();
-        writer.execute_batch("CREATE INDEX debts_created ON debts(created_at, id)").unwrap();
-        println!("\nCREATE INDEX debts_created ON debts(created_at, id): {:.0} ms", ms(started.elapsed()));
-        drop(writer);
-        let mut after = Vec::new();
-        probe_in(proposed, &conn, &mut after, "debts page 1 (21 rows), all, WITH debts_created", &debt_page, vec![Sql::Null, Sql::Null, Sql::Integer(0)]);
-        probe_in(proposed, &conn, &mut after, "debts page 1, open + search 'Ahmad', WITH debts_created", &debt_page, vec![Sql::Text("Ahmad".into()), Sql::Text("open".into()), Sql::Integer(0)]);
-        probe_in(proposed, &conn, &mut after, "debts page 1, open, WITH debts_created", &debt_page, vec![Sql::Null, Sql::Text("open".into()), Sql::Integer(0)]);
-        probe_in(proposed, &conn, &mut after, "report: manual debts, today, WITH debts_created", &manual_sargable, today3());
-        print_table(&after);
         println!("\n==== query plans of the proposed rewrites ====");
         plan_of(&conn, "sales page 1, all time, default order", &newest, &at(None, None, None, None, 0));
         plan_of(&conn, "sales page 1, all time + search", &newest, &at(None, None, Some("Ahmad"), None, 0));
@@ -1763,8 +1840,8 @@ fn speed_of_every_screen_read_on_a_big_shop() {
         plan_of(&conn, "report: sale totals, today", &sale_totals_sargable, &today3());
         plan_of(&conn, "report: sold items and returned lines, today", &items_sargable, &today3());
         plan_of(&conn, "report: collections, today", &collections_sargable, &today3());
-        plan_of(&conn, "debts page 1, WITH debts_created", &debt_page, &[Sql::Null, Sql::Null, Sql::Integer(0)]);
-        plan_of(&conn, "debts page 1 open + search, WITH debts_created", &debt_page, &[Sql::Text("Ahmad".into()), Sql::Text("open".into()), Sql::Integer(0)]);
+        plan_of(&conn, "debts page 1, with debts_created", &debt_page, &[Sql::Null, Sql::Null, Sql::Integer(0)]);
+        plan_of(&conn, "debts page 1 open + search, with debts_created", &debt_page, &[Sql::Text("Ahmad".into()), Sql::Text("open".into()), Sql::Integer(0)]);
     }
     println!(
         "\nsummary: database {:.0} MB, app start {:.1} s, {} sales, built in {:.0} s",

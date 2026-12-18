@@ -47,7 +47,7 @@ fn details(entry: &Value) -> Value {
 }
 
 fn audit(shop: &mut Shop, action: &str, entity_type: &str) -> Vec<Value> {
-    shop.call(
+    shop.rows(
         "audit_list",
         json!({"action": action, "entity_type": entity_type}),
     )
@@ -178,7 +178,7 @@ fn a_cashiers_old_password_stops_working_after_an_owner_reset() {
     shop.set_session(None);
     shop.login(OWNER, OWNER_PASSWORD);
     let audit = shop
-        .call(
+        .rows(
             "audit_list",
             json!({"action": "update", "entity_type": "user", "limit": 1}),
         )
@@ -490,7 +490,7 @@ fn changing_password_gives_a_new_session_and_ends_the_old_one() {
     let me = shop.call("auth_me", json!({})).expect("auth_me");
     assert_eq!(me["session_id"], new_session);
     let audit = shop
-        .call(
+        .rows(
             "audit_list",
             json!({"action": "update", "entity_type": "user", "limit": 1}),
         )
@@ -895,7 +895,7 @@ fn forgot_owner_password_resets_with_the_code_once_and_gives_a_fresh_code() {
         .expect("the reset is audited");
     assert_eq!(entry["username"], OWNER);
     for row in shop
-        .call("audit_list", json!({}))
+        .rows("audit_list", json!({}))
         .unwrap()
         .as_array()
         .unwrap()
@@ -1281,7 +1281,7 @@ fn product_changes_and_deletions_are_audited() {
     })));
 
     let before = shop
-        .call("audit_list", json!({}))
+        .rows("audit_list", json!({}))
         .unwrap()
         .as_array()
         .unwrap()
@@ -1294,7 +1294,7 @@ fn product_changes_and_deletions_are_audited() {
     )
     .unwrap();
     assert_eq!(
-        shop.call("audit_list", json!({}))
+        shop.rows("audit_list", json!({}))
             .unwrap()
             .as_array()
             .unwrap()
@@ -1373,13 +1373,13 @@ fn product_changes_and_deletions_are_audited() {
     shop.login("nabil", "password2");
     shop.open_drawer("10.00");
     shop.login(OWNER, OWNER_PASSWORD);
-    let all = shop.call("audit_list", json!({})).unwrap();
-    let nabils = shop.call("audit_list", json!({"user": nabil})).unwrap();
+    let all = shop.rows("audit_list", json!({})).unwrap();
+    let nabils = shop.rows("audit_list", json!({"user": nabil})).unwrap();
     let nabils = nabils.as_array().unwrap();
     assert!(!nabils.is_empty());
     assert!(nabils.iter().all(|row| row["user"] == nabil));
     assert!(nabils.len() < all.as_array().unwrap().len());
-    let newest = shop.call("audit_list", json!({"limit": 2})).unwrap();
+    let newest = shop.rows("audit_list", json!({"limit": 2})).unwrap();
     assert_eq!(newest.as_array().unwrap().len(), 2);
     assert_eq!(newest[0], all[0]);
 }
@@ -1552,7 +1552,7 @@ fn a_cashier_can_sell_manage_drawer_look_up_history_create_customer_and_collect_
     assert!(receipt_values.contains(&"3.00".to_owned()), "{receipt_values:?}");
 
     // Look up debt and collect cash & card payments.
-    let debts = shop.call("debts_list", json!({})).expect("debts_list");
+    let debts = shop.rows("debts_list", json!({})).expect("debts_list");
     let debt_id = debts[0]["id"].as_i64().unwrap();
     shop.receive(debt_id, "4.00", "cash");
     shop.receive(debt_id, "6.00", "card");
@@ -1731,7 +1731,7 @@ fn a_second_owner_has_full_owner_rights_and_loses_them_when_demoted_to_cashier()
     let tea = shop.product("Mint Tea", &[("Glass", "3.00")])[0];
     let sale = shop.sell(&[(tea, 1, "3.00")], "3.00", "card", None);
     shop.cancel(&sale["sale"]["id"]).expect("owner2 cancels sale");
-    assert!(!shop.call("audit_list", json!({})).expect("audit").as_array().unwrap().is_empty());
+    assert!(!shop.rows("audit_list", json!({})).expect("audit").as_array().unwrap().is_empty());
 
     // Original owner demotes owner2 to cashier; owner2 loses owner powers immediately.
     shop.login(OWNER, OWNER_PASSWORD);
@@ -1970,4 +1970,240 @@ fn changing_paper_width_and_auto_print_persists_audits_and_rejects_invalid_value
         ]
     );
     assert!(rows.iter().all(|row| row["username"] == OWNER));
+}
+
+// ---- Paging the activity log: `limit`, `offset` and `next_offset` ---------------------------
+
+fn audit_ids(rows: &Value) -> Vec<i64> {
+    rows.as_array()
+        .expect("log rows")
+        .iter()
+        .map(|row| row["id"].as_i64().expect("entry id"))
+        .collect()
+}
+
+/// A shop whose log also holds `count` made-up entries (action "probe") written straight into
+/// the database. Entries come in pairs that share a minute, so the order has ties, and the
+/// newest are the highest. The made-up ones are newer than anything the shop wrote itself.
+/// Odd entries are the owner's and even ones are nabil's; the entity type is "alpha" or "beta".
+/// Returns the shop and nabil's id.
+fn shop_with_probe_log(count: i64) -> (Shop, i64) {
+    let mut shop = Shop::new();
+    shop.add_cashier("nabil");
+    let nabil = shop
+        .call("users_list", json!({}))
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|user| user["username"] == "nabil")
+        .unwrap()["id"]
+        .as_i64()
+        .unwrap();
+    let owner = owner_id(&mut shop);
+    shop.stop();
+    {
+        let connection = Connection::open(&shop.paths.database).expect("open the shop");
+        let base: i64 = 1_893_456_000_000_000; // 2030-01-01T00:00:00Z, in microseconds
+        for entry in 1..=count {
+            connection
+                .execute(
+                    "INSERT INTO audit_log(user_id,action,entity_type,entity_id,occurred_at,details_json)
+                     VALUES(?1,'probe',?2,?3,?4,'{}')",
+                    rusqlite::params![
+                        if entry % 2 == 1 { owner } else { nabil },
+                        if entry % 4 < 2 { "alpha" } else { "beta" },
+                        entry,
+                        base + (entry / 2) * 60_000_000,
+                    ],
+                )
+                .expect("a made-up entry");
+        }
+    }
+    shop.start();
+    shop.login(OWNER, OWNER_PASSWORD);
+    (shop, nabil)
+}
+
+/// The ids of the made-up entries, newest first and the higher id first among equals: what the
+/// log's order must be, read from the database by itself.
+fn probe_order(shop: &Shop, extra: &str) -> Vec<i64> {
+    Connection::open(&shop.paths.database)
+        .expect("open the shop")
+        .prepare(&format!(
+            "SELECT id FROM audit_log WHERE action='probe' {extra} ORDER BY occurred_at DESC, id DESC"
+        ))
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+#[test]
+fn an_audit_limit_outside_1_to_200_or_an_offset_that_is_not_a_whole_number_is_refused_by_name() {
+    let mut shop = Shop::new();
+    let refusal = |shop: &mut Shop, input: Value| {
+        let error = shop.run("audit_list", input).unwrap_err();
+        (error.code.to_owned(), error.fields.expect("a field error"))
+    };
+    let field = |name: &str, message: &str| {
+        std::collections::BTreeMap::from([(name.to_owned(), vec![message.to_owned()])])
+    };
+
+    for bad in [json!(0), json!(201), json!(-1), json!(1.5), json!("ten"), json!(null)] {
+        assert_eq!(
+            refusal(&mut shop, json!({"limit": bad})),
+            ("validation".to_owned(), field("limit", "Use a limit from 1 to 200.")),
+            "limit {bad}"
+        );
+    }
+    for bad in [json!(-1), json!(1.5), json!("ten"), json!(null)] {
+        assert_eq!(
+            refusal(&mut shop, json!({"offset": bad})),
+            ("validation".to_owned(), field("offset", "Use a whole number from 0 up.")),
+            "offset {bad}"
+        );
+    }
+    for limit in [1usize, 50, 200] {
+        let page = shop.call("audit_list", json!({"limit": limit, "offset": 0})).unwrap();
+        let rows = page["rows"].as_array().unwrap().len();
+        assert!((1..=limit).contains(&rows), "limit {limit}: {rows} rows");
+    }
+}
+
+#[test]
+fn log_pages_walk_the_entries_newest_first_and_the_last_one_has_no_next_offset() {
+    let (mut shop, _) = shop_with_probe_log(7);
+    let oracle = probe_order(&shop, "");
+    assert_eq!(oracle.len(), 7);
+    let page = |shop: &mut Shop, input: Value| {
+        let mut input = input;
+        input["action"] = json!("probe");
+        shop.call("audit_list", input).unwrap()
+    };
+
+    let first = page(&mut shop, json!({"limit": 3}));
+    assert_eq!(audit_ids(&first["rows"]), oracle[0..3]);
+    assert_eq!(first["next_offset"], 3);
+    let middle = page(&mut shop, json!({"limit": 3, "offset": 3}));
+    assert_eq!(audit_ids(&middle["rows"]), oracle[3..6]);
+    assert_eq!(middle["next_offset"], 6);
+    let last = page(&mut shop, json!({"limit": 3, "offset": 6}));
+    assert_eq!(audit_ids(&last["rows"]), oracle[6..7]);
+    assert!(last["next_offset"].is_null());
+
+    // Exactly the rows that are left: no empty extra page follows.
+    let exact = page(&mut shop, json!({"limit": 3, "offset": 4}));
+    assert_eq!(audit_ids(&exact["rows"]), oracle[4..7]);
+    assert!(exact["next_offset"].is_null());
+    let whole = page(&mut shop, json!({"limit": 7}));
+    assert_eq!(audit_ids(&whole["rows"]), oracle);
+    assert!(whole["next_offset"].is_null());
+
+    // Past the end: an empty page, and the reply has only the two fields.
+    for offset in [7, 8, 1000] {
+        assert_eq!(
+            page(&mut shop, json!({"limit": 3, "offset": offset})),
+            json!({"rows": [], "next_offset": null}),
+            "offset {offset}"
+        );
+    }
+}
+
+#[test]
+fn a_log_call_with_no_limit_gives_50_entries_and_load_more_walks_back_through_the_whole_log() {
+    // 260 made-up entries and what the shop wrote itself: more than the 200 the screen used to stop at.
+    let (mut shop, _) = shop_with_probe_log(260);
+    let whole_log: Vec<i64> = Connection::open(&shop.paths.database)
+        .unwrap()
+        .prepare("SELECT id FROM audit_log ORDER BY occurred_at DESC, id DESC")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert!(whole_log.len() > 260);
+
+    let first = shop.call("audit_list", json!({})).unwrap();
+    assert_eq!(first["rows"].as_array().unwrap().len(), 50, "the default is one page of 50");
+    assert_eq!(first["next_offset"], 50);
+    assert_eq!(audit_ids(&first["rows"]), whole_log[..50]);
+
+    // Load more, 50 at a time, reaches the first entry ever written and sees each entry once.
+    let mut walked = Vec::new();
+    let mut offset = 0;
+    loop {
+        let page = shop.call("audit_list", json!({"limit": 50, "offset": offset})).unwrap();
+        walked.extend(audit_ids(&page["rows"]));
+        let Some(next) = page["next_offset"].as_u64() else { break };
+        assert_eq!(next, offset + 50);
+        offset = next;
+    }
+    assert_eq!(walked, whole_log);
+
+    // 200 at a time is allowed and the log is still not cut there.
+    let big = shop.call("audit_list", json!({"limit": 200})).unwrap();
+    assert_eq!(audit_ids(&big["rows"]), whole_log[..200]);
+    assert_eq!(big["next_offset"], 200);
+    let rest = shop.call("audit_list", json!({"limit": 200, "offset": 200})).unwrap();
+    assert_eq!(audit_ids(&rest["rows"]), whole_log[200..400.min(whole_log.len())]);
+}
+
+#[test]
+fn the_log_filters_apply_before_the_cut_and_each_page_keeps_the_order() {
+    let (mut shop, nabil) = shop_with_probe_log(40);
+
+    // Nabil's entries (the even ones), 6 at a time.
+    let nabils = probe_order(&shop, &format!("AND user_id={nabil}"));
+    assert_eq!(nabils.len(), 20);
+    let mut walked = Vec::new();
+    let mut offset = 0;
+    loop {
+        let page = shop
+            .call("audit_list", json!({"user": nabil, "action": "probe", "limit": 6, "offset": offset}))
+            .unwrap();
+        assert!(page["rows"].as_array().unwrap().iter().all(|row| row["user"] == nabil));
+        walked.extend(audit_ids(&page["rows"]));
+        let Some(next) = page["next_offset"].as_u64() else { break };
+        assert_eq!(next, offset + 6);
+        offset = next;
+    }
+    assert_eq!(walked, nabils);
+
+    // An entity type, and a search on the person's name, the action or the entity type.
+    let betas = probe_order(&shop, "AND entity_type='beta'");
+    let page = shop
+        .call("audit_list", json!({"action": "probe", "entity_type": "beta", "limit": 200}))
+        .unwrap();
+    assert_eq!(audit_ids(&page["rows"]), betas);
+    let by_name = shop.call("audit_list", json!({"search": "nabil", "limit": 5})).unwrap();
+    assert_eq!(by_name["rows"].as_array().unwrap().len(), 5);
+    assert!(by_name["rows"].as_array().unwrap().iter().all(|row| row["username"] == "nabil"));
+    assert_eq!(by_name["next_offset"], 5);
+    let by_action = shop.call("audit_list", json!({"search": "probe", "limit": 200})).unwrap();
+    assert_eq!(audit_ids(&by_action["rows"]), probe_order(&shop, ""));
+
+    // Nothing found: an empty page.
+    assert_eq!(
+        shop.call("audit_list", json!({"search": "no-such-text-anywhere"})).unwrap(),
+        json!({"rows": [], "next_offset": null})
+    );
+}
+
+#[test]
+fn a_log_row_carries_what_it_always_did_and_an_old_row_is_found_on_a_later_page() {
+    let (mut shop, _) = shop_with_probe_log(12);
+    let sample = shop.call("audit_list", json!({"limit": 1})).unwrap();
+    let entry = &sample["rows"][0];
+    let mut keys: Vec<&str> = entry.as_object().unwrap().keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        ["action", "details", "entity_id", "entity_label", "entity_type", "id", "occurred_at", "user", "username"]
+    );
+    // The shop's own first entries are the oldest, so they are on the last page.
+    let last_page = shop.call("audit_list", json!({"limit": 200, "offset": 12})).unwrap();
+    assert!(!last_page["rows"].as_array().unwrap().is_empty());
+    assert!(last_page["rows"].as_array().unwrap().iter().all(|row| row["action"] != "probe"));
 }

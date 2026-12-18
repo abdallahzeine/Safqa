@@ -240,7 +240,7 @@ fn a_full_shift_with_every_way_of_paying_closes_to_the_same_money_the_report_sho
     shop.login(OWNER, OWNER_PASSWORD);
     shop.cancel(&json!(mistake["sale"]["id"])).unwrap();
     shop.login("sara", "password2");
-    let debts = shop.call("debts_list", json!({})).unwrap();
+    let debts = shop.rows("debts_list", json!({})).unwrap();
     let paid_back = shop.receive(debts[0]["id"].as_i64().unwrap(), "5.00", "cash");
     assert_eq!(paid_back["debt"]["remaining_balance"], "22.25");
     move_cash(&mut shop, drawer, "cash_out", "3.00", "أكياس");
@@ -533,7 +533,7 @@ fn the_next_open_compares_with_the_saved_count_and_the_close_stays_blind() {
     );
 
     shop.login(OWNER, OWNER_PASSWORD);
-    let audits = shop.call("audit_list", json!({})).unwrap();
+    let audits = shop.rows("audit_list", json!({})).unwrap();
     let opening = audits
         .as_array()
         .unwrap()
@@ -900,7 +900,7 @@ fn full_shop_day_reconciles_sales_debts_returns_cancel_payouts_and_reversals_acr
     let manual_debt_id = manual_debt["debt"]["id"].as_i64().unwrap();
 
     // Locate Tariq's sale-linked debts.
-    let debts = shop.call("debts_list", json!({})).expect("debts_list");
+    let debts = shop.rows("debts_list", json!({})).expect("debts_list");
     let debt_for_sale = |sale_id: i64| -> i64 {
         debts
             .as_array()
@@ -1179,7 +1179,7 @@ fn two_shifts_in_one_day_track_opening_difference_and_isolate_shift_reports() {
     );
 
     // Audit log recorded basel's opening difference.
-    let audit = shop.call("audit_list", json!({})).expect("audit");
+    let audit = shop.rows("audit_list", json!({})).expect("audit");
     assert!(
         audit.as_array().unwrap().iter().any(|entry| {
             entry["username"].as_str() == Some("basel")

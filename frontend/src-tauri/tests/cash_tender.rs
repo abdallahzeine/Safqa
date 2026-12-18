@@ -82,7 +82,7 @@ fn partial_cash_tender_leaves_the_unpaid_balance_as_debt() {
     let reply = shop.call("sale_create", input).expect("sale_create");
     assert_eq!(reply["sale"]["status"], "partial");
     assert_eq!(reply["sale"]["change"], "0.00");
-    let debts = shop.call("debts_list", json!({})).expect("debts_list");
+    let debts = shop.rows("debts_list", json!({})).expect("debts_list");
     assert_eq!(debts[0]["customer_name"], "Sara");
     assert_eq!(debts[0]["remaining_balance"], "2749.75");
 }
@@ -174,7 +174,7 @@ fn cash_received_with_nothing_paid_is_refused_without_saving_a_sale() {
     assert!(error.fields.unwrap().contains_key("cash_received"));
     assert_eq!(error.details, Some(json!({"field": "cash_received"})));
     assert!(history(&mut shop).is_empty());
-    assert_eq!(shop.call("debts_list", json!({})).unwrap(), json!([]));
+    assert_eq!(shop.rows("debts_list", json!({})).unwrap(), json!([]));
 }
 
 #[test]
@@ -189,7 +189,7 @@ fn pay_later_with_no_cash_or_zero_cash_received_owes_the_total_with_no_change() 
         assert_eq!(reply["sale"]["remaining"], "10.00");
         assert_eq!(reply["sale"]["change"], Value::Null);
     }
-    let debts = shop.call("debts_list", json!({})).expect("debts_list");
+    let debts = shop.rows("debts_list", json!({})).expect("debts_list");
     assert_eq!(debts[0]["remaining_balance"], "10.00");
 }
 

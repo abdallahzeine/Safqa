@@ -281,7 +281,8 @@ export const api = {
   createPosUser: (data: CommandInput<'user_create'>) => authed('user_create', data),
   updatePosUser: (id: number, data: { role?: 'admin' | 'user'; is_active?: boolean }) =>
     authed('user_update', { id, ...data }),
-  allAudit: (params: CommandInput<'audit_list'> = {}) => authed('audit_list', params),
+  // One page of the activity log, newest first.
+  auditPage: (params: CommandInput<'audit_list'> = {}) => authed('audit_list', params),
 
   // Products
   allProducts: (params: CommandInput<'products_list'> = {}) => authed('products_list', params),
@@ -299,8 +300,8 @@ export const api = {
   // Sales (creating one goes through the recorder). One page; the first also has the summary.
   salesPage: (params: CommandInput<'sales_list'> = {}) => authed('sales_list', params),
 
-  // Debts and customer payments (creating them goes through the recorder)
-  allDebts: (params: CommandInput<'debts_list'> = {}) => authed('debts_list', params),
+  // Debts and customer payments (creating them goes through the recorder). Both lists are read a page at a time.
+  debtsPage: (params: CommandInput<'debts_list'> = {}) => authed('debts_list', params),
   paymentsHistory: (input: CommandInput<'payments_history'> = {}) => authed('payments_history', input),
   getDebt: (id: number) => authed('debt_get', { id }),
   updateDebt: (id: number, data: Omit<CommandInput<'debt_update'>, 'id'>) =>

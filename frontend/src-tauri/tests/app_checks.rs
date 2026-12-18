@@ -52,7 +52,6 @@ fn samples() -> Value {
     sale["cash_received"] = json!("10.00");
     let sale_create = shop.call("sale_create", sale.clone()).unwrap();
     let register_current = shop.call("register_current", json!({})).unwrap();
-    let payments_history = shop.call("payments_history", json!({})).unwrap();
     let operation_lookup = shop.lookup("sale_create", &sale).unwrap();
 
     let mut short = sale_input(SHORT_REFERENCE, &[(tea, 1, "2.35")], "2.35", "cash", None);
@@ -82,9 +81,6 @@ fn samples() -> Value {
         )
         .unwrap();
     let sales_report = shop.today_report();
-    let sales_list = shop.call("sales_list", json!({})).unwrap();
-    assert_eq!(sales_list["rows"].as_array().unwrap().len(), 1);
-    assert!(sales_list["summary"].is_object());
     let document_get = shop
         .call(
             "document_get",
@@ -163,6 +159,26 @@ fn samples() -> Value {
             json!({"customer_id":target["debt"]["customer_id"]}),
         )
         .unwrap();
+    // Two pages of one row each: the first has another page to come, so `next_offset` is a number.
+    let sales_list = shop.call("sales_list", json!({"limit": 1})).unwrap();
+    assert_eq!(sales_list["rows"].as_array().unwrap().len(), 1);
+    assert_eq!(sales_list["next_offset"], 1);
+    assert!(sales_list["summary"].is_object());
+    let debts_list = shop.call("debts_list", json!({"limit": 1})).unwrap();
+    assert_eq!(debts_list["rows"].as_array().unwrap().len(), 1);
+    assert_eq!(debts_list["next_offset"], 1);
+    // The newest entries are the shop's own set-up, stamped with the real time. The debt entries
+    // all carry the stopped clock, so the sample does not change from one run to the next.
+    // One row of the list, with the payment of the sale and the one moved between hand-added debts
+    // behind it.
+    let payments_history = shop.call("payments_history", json!({"limit": 1})).unwrap();
+    assert_eq!(payments_history["rows"].as_array().unwrap().len(), 1);
+    assert_eq!(payments_history["next_offset"], 1);
+    let audit_list = shop
+        .call("audit_list", json!({"entity_type": "debt", "limit": 1}))
+        .unwrap();
+    assert_eq!(audit_list["rows"].as_array().unwrap().len(), 1);
+    assert_eq!(audit_list["next_offset"], 1);
     let debt_items: Vec<usize> = ledger["entries"]
         .as_array()
         .unwrap()
@@ -245,6 +261,8 @@ fn samples() -> Value {
             "sale_cancel": sale_cancel,
             "sales_report": sales_report,
             "sales_list": sales_list,
+            "debts_list": debts_list,
+            "audit_list": audit_list,
             "document_get": document_get,
             "register_current": register_current,
             "payments_history": payments_history,

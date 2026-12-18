@@ -89,7 +89,7 @@ fn sales_report_splits_sales_by_method_and_keeps_debt_collections_separate() {
     shop.sell(&[(soap, 1, "4000.00")], "1250.25", "cash", Some("Sara"));
     shop.sell(&[(water, 1, "2500.00")], "2500.00", "other", None);
 
-    let debts = shop.call("debts_list", json!({})).expect("debts_list");
+    let debts = shop.rows("debts_list", json!({})).expect("debts_list");
     let sara = debts
         .as_array()
         .expect("a list of debts")
@@ -171,12 +171,12 @@ fn the_payment_list_shows_each_payment_once() {
     let tea = shop.product("Tea", &[("Standard", "100.00")])[0];
     shop.open_drawer("0.00");
     shop.sell(&[(tea, 1, "100.00")], "40.00", "cash", Some("Ali"));
-    let debts = shop.call("debts_list", json!({})).expect("debts_list");
+    let debts = shop.rows("debts_list", json!({})).expect("debts_list");
     let debt = debts[0]["id"].as_i64().expect("Ali's debt id");
     shop.receive(debt, "20.00", "cash");
 
     let payments = shop
-        .call("payments_history", json!({}))
+        .rows("payments_history", json!({}))
         .expect("payments_history");
 
     let mut amounts: Vec<&str> = payments
@@ -214,7 +214,7 @@ fn the_payment_list_marks_the_payments_of_cancelled_sales_and_debts() {
     shop.login(OWNER, OWNER_PASSWORD);
 
     let payments = shop
-        .call("payments_history", json!({}))
+        .rows("payments_history", json!({}))
         .expect("payments_history");
 
     let mut marks: Vec<(&str, bool)> = payments
@@ -257,10 +257,10 @@ fn a_reversed_custom_date_range_is_refused_and_payments_filter_by_method() {
     );
 
     let cash = shop
-        .call("payments_history", json!({"method": "cash"}))
+        .rows("payments_history", json!({"method": "cash"}))
         .unwrap();
     let card = shop
-        .call("payments_history", json!({"method": "card"}))
+        .rows("payments_history", json!({"method": "card"}))
         .unwrap();
     assert_eq!(cash.as_array().unwrap().len(), 1);
     assert_eq!(cash[0]["amount"], "100.00");
@@ -589,7 +589,7 @@ fn next_day_return_and_debt_collection_stay_on_their_own_days_and_leave_day_one_
             }),
         )
         .expect("sale 2");
-    let lina_debt_id = shop.call("debts_list", json!({})).expect("debts")[0]["id"]
+    let lina_debt_id = shop.rows("debts_list", json!({})).expect("debts")[0]["id"]
         .as_i64()
         .unwrap();
     assert_eq!(sale2["sale"]["total"], "15.00");
@@ -855,7 +855,7 @@ fn cashier_filtered_report_isolates_sales_returns_collections_and_manual_debts_p
         }),
     )
     .expect("maya pay later");
-    let zaid_debt = shop.call("debts_list", json!({})).unwrap()[0]["id"]
+    let zaid_debt = shop.rows("debts_list", json!({})).unwrap()[0]["id"]
         .as_i64()
         .unwrap();
     shop.receive(zaid_debt, "5.00", "cash");
@@ -972,4 +972,203 @@ fn daily_copies_use_calendar_dates_and_resetting_the_day_end_or_switching_to_utc
             .expect("utc receipt"),
     );
     assert!(doc.contains("15/06/2026 22:30"), "receipt should show UTC time:\n{doc}");
+}
+
+// ---- Paging the payment list: `limit`, `offset` and `next_offset` ---------------------------
+
+/// A shop whose payment list holds 8 payments across 5 minutes, and one more from the day before:
+///   minute 0: sale of 10.00      minute 1: debt payment 1.00, sale of 20.00
+///   minute 2: debt payment 2.00, sale of 30.00      minute 3: debt payment 3.00, sale of 40.00
+///   minute 4: sale of 50.00
+/// Sales are paid by card and the debt payments are "other", so the method filter splits them.
+/// A debt payment and a sale payment of the same minute are a tie: the debt one comes first.
+/// The older payment, a part payment of 5.00 by card, is at 2026-11-21T10:00 (the day before).
+fn shop_with_nine_payments() -> Shop {
+    let mut shop = Shop::new();
+    let tea = shop.product("Tea", &[("Cup", "10.00")])[0];
+    shop.freeze_clock("2026-11-21T10:00:00.000000Z");
+    shop.sell(&[(tea, 1, "10.00")], "5.00", "card", Some("Early"));
+    let debts: Vec<i64> = ["Ali", "Omar", "Sami"]
+        .iter()
+        .map(|name| shop.debt(name, "10.00")["debt"]["id"].as_i64().unwrap())
+        .collect();
+    for minute in 0..5i64 {
+        shop.freeze_clock(&format!("2026-11-22T10:{minute:02}:00.000000Z"));
+        if (1..=3).contains(&minute) {
+            shop.receive(debts[minute as usize - 1], &format!("{minute}.00"), "other");
+        }
+        let quantity = minute + 1;
+        shop.sell(
+            &[(tea, quantity, "10.00")],
+            &format!("{}.00", quantity * 10),
+            "card",
+            None,
+        );
+    }
+    shop
+}
+
+fn amounts(page: &Value) -> Vec<String> {
+    page["rows"]
+        .as_array()
+        .expect("a page of payments")
+        .iter()
+        .map(|payment| payment["amount"].as_str().expect("amount").to_owned())
+        .collect()
+}
+
+#[test]
+fn a_payments_limit_outside_1_to_200_or_an_offset_that_is_not_a_whole_number_is_refused_by_name() {
+    let mut shop = Shop::new();
+    let refusal = |shop: &mut Shop, input: Value| {
+        let error = shop.run("payments_history", input).unwrap_err();
+        (error.code.to_owned(), error.fields.expect("a field error"))
+    };
+    let field = |name: &str, message: &str| {
+        std::collections::BTreeMap::from([(name.to_owned(), vec![message.to_owned()])])
+    };
+
+    for bad in [json!(0), json!(201), json!(-1), json!(1.5), json!("ten"), json!(null)] {
+        assert_eq!(
+            refusal(&mut shop, json!({"limit": bad})),
+            ("validation".to_owned(), field("limit", "Use a limit from 1 to 200.")),
+            "limit {bad}"
+        );
+    }
+    for bad in [json!(-1), json!(1.5), json!("ten"), json!(null)] {
+        assert_eq!(
+            refusal(&mut shop, json!({"offset": bad})),
+            ("validation".to_owned(), field("offset", "Use a whole number from 0 up.")),
+            "offset {bad}"
+        );
+    }
+    for limit in [1, 50, 200] {
+        let page = shop.call("payments_history", json!({"limit": limit, "offset": 0})).unwrap();
+        assert_eq!(page, json!({"rows": [], "next_offset": null}), "limit {limit}");
+    }
+}
+
+#[test]
+fn payment_pages_merge_sale_payments_and_hand_added_debt_payments_newest_first() {
+    let mut shop = shop_with_nine_payments();
+    let page = |shop: &mut Shop, limit: i64, offset: i64| {
+        shop.call("payments_history", json!({"preset": "today", "limit": limit, "offset": offset}))
+            .unwrap()
+    };
+    // Today holds the 8 payments of the five minutes: newest first, a debt payment ahead of
+    // the sale payment of its own minute.
+    let newest_first = ["50.00", "3.00", "40.00", "2.00", "30.00", "1.00", "20.00", "10.00"];
+
+    let first = page(&mut shop, 3, 0);
+    assert_eq!(amounts(&first), newest_first[0..3]);
+    assert_eq!(first["next_offset"], 3);
+    let middle = page(&mut shop, 3, 3);
+    assert_eq!(amounts(&middle), newest_first[3..6]);
+    assert_eq!(middle["next_offset"], 6);
+    let last = page(&mut shop, 3, 6);
+    assert_eq!(amounts(&last), newest_first[6..8]);
+    assert!(last["next_offset"].is_null());
+
+    // Exactly the rows that are left: no empty extra page follows.
+    let exact = page(&mut shop, 3, 5);
+    assert_eq!(amounts(&exact), newest_first[5..8]);
+    assert!(exact["next_offset"].is_null());
+    let whole = page(&mut shop, 8, 0);
+    assert_eq!(amounts(&whole), newest_first);
+    assert!(whole["next_offset"].is_null());
+
+    // Past the end: an empty page.
+    for offset in [8, 9, 1000] {
+        assert_eq!(page(&mut shop, 3, offset), json!({"rows": [], "next_offset": null}), "offset {offset}");
+    }
+    // Rows are the rows the list always had.
+    let kinds: Vec<&str> = whole["rows"].as_array().unwrap().iter().map(|p| p["kind"].as_str().unwrap()).collect();
+    assert_eq!(kinds, ["sale", "debt", "sale", "debt", "sale", "debt", "sale", "sale"]);
+    assert!(whole["rows"][1]["customer_name"] == "Sami" && whole["rows"][1]["sale_id"].is_null());
+}
+
+#[test]
+fn walking_the_payment_list_in_pages_of_any_size_gives_the_whole_list_once() {
+    let mut shop = shop_with_nine_payments();
+    let whole = shop.call("payments_history", json!({"limit": 200})).unwrap();
+    assert_eq!(whole["rows"].as_array().unwrap().len(), 9);
+    assert!(whole["next_offset"].is_null());
+    // The same order as a plain read of the database: time, then debt before sale, then id.
+    let database: Vec<String> = Connection::open(&shop.paths.database)
+        .unwrap()
+        .prepare(
+            "SELECT kind || '-' || id FROM (
+                 SELECT 'sale' AS kind, p.id, p.occurred_at FROM sale_payments p
+                 UNION ALL
+                 SELECT 'debt', p.id, p.occurred_at FROM debt_payments p
+                 JOIN debts d ON d.id=p.debt_id WHERE d.sale_id IS NULL)
+             ORDER BY occurred_at DESC, kind ASC, id ASC",
+        )
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    let ids = |page: &Value| -> Vec<String> {
+        page["rows"].as_array().unwrap().iter().map(|p| p["id"].as_str().unwrap().to_owned()).collect()
+    };
+    assert_eq!(ids(&whole), database);
+
+    for limit in 1..=9i64 {
+        let mut walked = Vec::new();
+        let mut offset = 0;
+        loop {
+            let page = shop
+                .call("payments_history", json!({"limit": limit, "offset": offset}))
+                .unwrap();
+            walked.extend(ids(&page));
+            let Some(next) = page["next_offset"].as_i64() else { break };
+            assert_eq!(next, offset + limit, "limit {limit}");
+            offset = next;
+        }
+        assert_eq!(walked, database, "limit {limit}");
+    }
+}
+
+#[test]
+fn payment_pages_apply_the_period_and_the_method_before_the_cut() {
+    let mut shop = shop_with_nine_payments();
+    let page = |shop: &mut Shop, filter: Value| shop.call("payments_history", filter).unwrap();
+
+    // Today, with no filter, leaves out the sale made the day before.
+    let today = page(&mut shop, json!({"preset": "today", "limit": 200}));
+    assert_eq!(today["rows"].as_array().unwrap().len(), 8);
+    let yesterday = page(&mut shop, json!({"from_date": "2026-11-21", "to_date": "2026-11-21"}));
+    assert_eq!(amounts(&yesterday), ["5.00"]);
+    assert!(yesterday["next_offset"].is_null());
+    let all = page(&mut shop, json!({"limit": 200}));
+    assert_eq!(all["rows"].as_array().unwrap().len(), 9);
+    // A page of the whole history ends with the old payment.
+    let tail = page(&mut shop, json!({"limit": 2, "offset": 7}));
+    assert_eq!(amounts(&tail), ["10.00", "5.00"]);
+    assert!(tail["next_offset"].is_null());
+
+    // A method: the debt payments are "other", the sales are card. Each is paged from its own list.
+    let other = page(&mut shop, json!({"method": "other", "limit": 2}));
+    assert_eq!(amounts(&other), ["3.00", "2.00"]);
+    assert_eq!(other["next_offset"], 2);
+    let other_rest = page(&mut shop, json!({"method": "other", "limit": 2, "offset": 2}));
+    assert_eq!(amounts(&other_rest), ["1.00"]);
+    assert!(other_rest["next_offset"].is_null());
+    let card = page(&mut shop, json!({"method": "card", "preset": "today", "limit": 2, "offset": 1}));
+    assert_eq!(amounts(&card), ["40.00", "30.00"]);
+    assert_eq!(card["next_offset"], 3);
+    let cash = page(&mut shop, json!({"method": "cash"}));
+    assert_eq!(cash, json!({"rows": [], "next_offset": null}));
+    // "all" is no filter at all.
+    assert_eq!(page(&mut shop, json!({"method": "all", "limit": 200})), all);
+}
+
+#[test]
+fn a_payments_range_reversed_or_given_twice_is_still_refused_when_paging() {
+    let mut shop = Shop::new();
+    assert_eq!(
+        shop.call_err("payments_history", json!({"from_date": "2026-11-23", "to_date": "2026-11-22", "limit": 5})).0,
+        "validation"
+    );
 }

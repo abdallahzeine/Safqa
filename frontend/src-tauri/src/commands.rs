@@ -4,7 +4,7 @@ use crate::{
     dto::{
         self, AppStatus, AuditEntry, AuthSession, BackupResult, Candidate, CashMovementCreated,
         CustomerLedger, DailyCopy, Debt, DebtCreated, DebtPaymentCreated, DeleteResult, Empty,
-        OperationLookup, Outstanding, PasswordReset, PosUser, Printed, PrinterInfo, Product,
+        OperationLookup, Outstanding, Page, PasswordReset, PosUser, Printed, PrinterInfo, Product,
         PublicEnvelope, Receipt, RegisterClosed, RegisterCurrent, RegisterMovement, RegisterOpened,
         RegisterSession, SaleCancelled, SaleCreated, SalesPage, SalesReport, Setting,
         UnifiedPayment, Variant,
@@ -289,7 +289,7 @@ pub async fn settings_save(
 pub async fn audit_list(
     state: tauri::State<'_, AppState>,
     request: tauri::ipc::Request<'_>,
-) -> Result<Vec<AuditEntry>> {
+) -> Result<Page<AuditEntry>> {
     let body = json_body(&request)?;
     state
         .blocking(move |store| audit_commands::audit_list(store, body))
@@ -371,7 +371,7 @@ pub async fn sale_return(
 pub async fn debts_list(
     state: tauri::State<'_, AppState>,
     request: tauri::ipc::Request<'_>,
-) -> Result<Vec<Debt>> {
+) -> Result<Page<Debt>> {
     let body = json_body(&request)?;
     state
         .blocking(move |store| debt_commands::debts_list(store, body))
@@ -676,7 +676,7 @@ pub async fn register_receipt(
 pub async fn payments_history(
     state: tauri::State<'_, AppState>,
     request: tauri::ipc::Request<'_>,
-) -> Result<Vec<UnifiedPayment>> {
+) -> Result<Page<UnifiedPayment>> {
     let body = json_body(&request)?;
     state
         .blocking(move |store| report_commands::payments_history(store, body))

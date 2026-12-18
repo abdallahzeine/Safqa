@@ -1,13 +1,15 @@
 import { useCallback, useState } from 'react';
-import { api, apiErrorCode, errorMessage, type PosUser } from '../api/client';
+import { api, apiErrorCode, errorMessage, type AuditEntry, type PosUser } from '../api/client';
+import type { Page } from '../api/contracts';
 import { useAuth } from '../auth/AuthContext';
 import { useBanner } from '../components/useBanner';
 import { useEmptyText } from '../components/useEmptyText';
 import { Async, Badge, Button, EmptyBox, Modal, Panel, TableBox } from '../components/ui';
-import { useLoad } from '../hooks';
+import { useLoad, usePagedLoad } from '../hooks';
 import { useLanguage } from '../i18n/useLanguage';
 import { useShopSettings } from '../settings/ShopSettingsProvider';
 import { auditSentence } from '../utils/auditSentence';
+import { auditRequest } from '../utils/auditRequest';
 import { formatDateTime } from '../utils/dates';
 
 type Role = PosUser['role'];
@@ -29,7 +31,8 @@ export default function UsersPage() {
   const [busy, setBusy] = useState(false);
 
   const users = useLoad<PosUser[]>(useCallback(() => api.listPosUsers(), []), []);
-  const audit = useLoad(useCallback(() => api.allAudit({ limit: 200 }), []), []);
+  // The log is read 50 entries at a time, newest first, and Load more goes back through all of it.
+  const audit = usePagedLoad<AuditEntry, Page<AuditEntry>>(useCallback((offset: number) => api.auditPage(auditRequest(offset)), []));
 
   /**
    * Run a change, then refresh the user list and the log: the new row or the new state is the
@@ -225,7 +228,7 @@ export default function UsersPage() {
           loading={audit.loading}
           error={audit.error}
           onRetry={() => void audit.reload()}
-          empty={audit.data.length === 0}
+          empty={audit.rows.length === 0}
           emptyText={emptyMessage('audit', false)}
           rows={4}
         >
@@ -239,7 +242,7 @@ export default function UsersPage() {
                 </tr>
               </thead>
               <tbody>
-                {audit.data.map((a) => (
+                {audit.rows.map((a) => (
                   <tr key={a.id}>
                     <td className="text-xs whitespace-nowrap"><bdi dir="ltr">{formatDateTime(a.occurred_at, settings.timeZone)}</bdi></td>
                     <td><bdi>{a.username ?? '—'}</bdi></td>
@@ -250,6 +253,13 @@ export default function UsersPage() {
             </table>
           </TableBox>
         </Async>
+        {!audit.loading && !audit.error && audit.nextOffset !== null && (
+          <div className="flex justify-center">
+            <Button className="btn-outline btn-sm" loading={audit.loadingMore} onClick={() => void audit.loadMore()}>
+              {t.common.loadMore}
+            </Button>
+          </div>
+        )}
       </Panel>
 
       {turnOffUser && (

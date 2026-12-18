@@ -6,7 +6,7 @@ use crate::{
     dto::{
         self, AuthEnvelope, ById, Customer, CustomerLedger, Debt, DebtCreate, DebtCreated,
         DebtFilter, DebtPaymentCreate, DebtPaymentCreated, DebtUpdate, DeleteResult, Empty,
-        Outstanding, Receipt,
+        Outstanding, Page, Receipt,
     },
     error::Result,
     register::RegisterBackupWarning,
@@ -14,7 +14,7 @@ use crate::{
 };
 use serde_json::Value;
 
-pub fn debts_list(store: &Store, body: Value) -> Result<Vec<Debt>> {
+pub fn debts_list(store: &Store, body: Value) -> Result<Page<Debt>> {
     let request = dto::decode::<AuthEnvelope<DebtFilter>>(body)?.request;
     debts::debts_list(store, &request.session_id, &request.input)
 }

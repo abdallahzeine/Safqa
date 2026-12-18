@@ -531,7 +531,7 @@ fn the_report_shows_the_split_and_what_was_collected_from_debts() {
     let sold = shop.sell(&[(soap, 1, "4000.00")], "4000.00", "cash", None);
     shop.cancel(&json!(sold["sale"]["id"]))
         .expect("cancel sale");
-    let debts = shop.call("debts_list", json!({})).expect("debts_list");
+    let debts = shop.rows("debts_list", json!({})).expect("debts_list");
     let sara = debts
         .as_array()
         .expect("debts")
@@ -755,7 +755,7 @@ fn a_receipt_that_failed_to_print_is_reprinted_without_a_second_sale() {
     shop.freeze_clock("2026-11-25T08:00:00.000000Z");
     shop.restart();
     shop.login(OWNER, OWNER_PASSWORD);
-    let debts = shop.call("debts_list", json!({})).unwrap();
+    let debts = shop.rows("debts_list", json!({})).unwrap();
     shop.receive(debts[0]["id"].as_i64().unwrap(), "500.00", "card");
     assert_eq!(shop.call("document_get", input.clone()).unwrap(), on_screen);
     shop.call("print_document", input).unwrap();
@@ -1150,7 +1150,7 @@ fn printed_sales_report_shows_real_dates_all_figures_and_honors_cashier_and_shif
         }),
     )
     .expect("pay later");
-    let zaid_debt = shop.call("debts_list", json!({})).unwrap()[0]["id"]
+    let zaid_debt = shop.rows("debts_list", json!({})).unwrap()[0]["id"]
         .as_i64()
         .unwrap();
     shop.receive(zaid_debt, "4.00", "cash");
