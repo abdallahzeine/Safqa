@@ -616,9 +616,12 @@ fn check_cash_movement(
 }
 
 pub fn current(store: &Store, session_id: &str, blind: bool) -> Result<RegisterCurrent> {
-    let (transaction, _) =
-        store.authorized_transaction(session_id, TransactionBehavior::Deferred, Gate::Staff)?;
-    let result = project(&transaction, blind)?;
+    let (transaction, actor) = store.authorized_transaction_with_actor(
+        session_id,
+        TransactionBehavior::Deferred,
+        Gate::Staff,
+    )?;
+    let result = project(&transaction, blind || !actor.is_admin)?;
     transaction.commit()?;
     Ok(result)
 }
@@ -626,11 +629,17 @@ pub fn current(store: &Store, session_id: &str, blind: bool) -> Result<RegisterC
 /// A closed drawer whose saved expected total no longer matches its movements still prints the
 /// saved total; the difference goes to the failure log.
 pub fn receipt(store: &Store, session_id: &str, id: Id) -> Result<Receipt> {
-    let (transaction, _) =
-        store.authorized_transaction(session_id, TransactionBehavior::Deferred, Gate::Staff)?;
+    let (transaction, actor) = store.authorized_transaction_with_actor(
+        session_id,
+        TransactionBehavior::Deferred,
+        Gate::Staff,
+    )?;
     let session = session_by_id(&transaction, id.value())
         .map_err(|_| storage_error())?
         .ok_or_else(|| ApiError::new("not_found", "Cash session was not found."))?;
+    if matches!(session.status, RegisterStatus::Open) && !actor.is_admin {
+        return Err(ApiError::new("forbidden", "Owner permission is required."));
+    }
     let totals = movement_totals(&transaction, session.id).map_err(|_| storage_error())?;
     let recomputed = format_cents(totals.expected(session.opening_float)?);
     let expected = match session.status {
@@ -835,19 +844,35 @@ pub fn movements(
     session_id: &str,
     filter: &MovementFilter,
 ) -> Result<Vec<RegisterMovement>> {
-    let (transaction, _) =
-        store.authorized_transaction(session_id, TransactionBehavior::Deferred, Gate::Staff)?;
+    let (transaction, actor) = store.authorized_transaction_with_actor(
+        session_id,
+        TransactionBehavior::Deferred,
+        Gate::Staff,
+    )?;
     let shift_id = filter.session.map(Id::value);
-    let selection = if shift_id.is_some() {
-        "WHERE session_id = ?1"
-    } else {
-        ""
+    let query = match (actor.is_admin, shift_id.is_some()) {
+        (true, true) => {
+            format!("{MOVEMENT_SELECT} WHERE session_id = ?1 ORDER BY occurred_at DESC, id DESC")
+        }
+        (true, false) => format!("{MOVEMENT_SELECT} ORDER BY occurred_at DESC, id DESC"),
+        (false, true) => "SELECT m.id, m.session_id, m.kind, m.amount_cents, m.reason, m.sale_id, \
+             m.sale_payment_id, m.debt_payment_id, m.method, m.created_by, m.occurred_at \
+             FROM register_movements m \
+             JOIN register_sessions s ON s.id = m.session_id \
+             WHERE m.session_id = ?1 AND s.status = 'closed' \
+             ORDER BY m.occurred_at DESC, m.id DESC"
+            .to_owned(),
+        (false, false) => "SELECT m.id, m.session_id, m.kind, m.amount_cents, m.reason, m.sale_id, \
+             m.sale_payment_id, m.debt_payment_id, m.method, m.created_by, m.occurred_at \
+             FROM register_movements m \
+             JOIN register_sessions s ON s.id = m.session_id \
+             WHERE s.status = 'closed' \
+             ORDER BY m.occurred_at DESC, m.id DESC"
+            .to_owned(),
     };
     let mut movements = Vec::new();
     {
-        let mut statement = transaction.prepare(&format!(
-            "{MOVEMENT_SELECT} {selection} ORDER BY occurred_at DESC, id DESC"
-        ))?;
+        let mut statement = transaction.prepare(&query)?;
         let mut rows = statement.query(params_from_iter(shift_id))?;
         while let Some(row) = rows.next()? {
             movements.push(project_movement(row)?);

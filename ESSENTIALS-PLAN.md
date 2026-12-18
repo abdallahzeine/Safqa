@@ -925,3 +925,83 @@ Checks:
 - `npx eslint .`: 0 errors, 1 warning (`AuthContext.tsx:185`, baseline).
 
 Left open: nothing for 10.3. Sales paid in full at the till stay without a customer record, by design.
+
+### Part 10.4: password guesses, blind count, read-only settings
+
+Three problems from the shop. Anyone at the till can keep guessing the owner's password, at sign-in or on the lock screen, with no limit. A cashier counting the drawer "blind" can add up the open drawer's movements shown on the same page, or ask Rust for the summary directly. Settings look editable to a cashier, but Save is greyed out.
+
+Required behavior:
+
+1. **Wrong passwords make you wait.** Each user has one counter of wrong passwords in a row, saved in the database (a new table from migration `0010`), so closing and reopening the app doesn't reset it.
+   - It counts a wrong password at sign-in (`auth_login`) for an existing active user, and a wrong password on the lock screen (`auth_unlock`). Both use the same counter.
+   - The first 4 wrong passwords in a row only say "Invalid username or password.", as today. The 5th also starts a 30-second wait. Each later wrong password doubles the wait, up to 15 minutes. This is the same shape as the recovery-code rule, with 5 free tries instead of 3.
+   - While a user is waiting, `auth_login` and `auth_unlock` for that user return `too_many_attempts` with details `{ "retry_after_seconds": n }` (rounded up, at least 1) and don't check the password. Even the right password waits.
+   - The right password, when not waiting, clears the counter.
+   - An unknown or inactive username gives `invalid_credentials` as today, and nothing is counted.
+   - The owner resetting a user's password (`auth_reset_password`) clears that user's counter. `auth_recover` clears the owner's counter.
+   - Saving the counter doesn't run the daily copy and isn't blocked by it. Sign-in already works without today's copy.
+   - Changing your own password, making a recovery code, and the restore owner check are unchanged.
+2. **The screens say how long to wait.** The sign-in page and the lock screen show "Too many wrong passwords. Try again in {seconds} seconds." for `too_many_attempts`, in English and Arabic. The general `too_many_attempts` text no longer says "codes": "Too many wrong tries. Wait a moment and try again." The recovery-code form keeps its own text about codes.
+3. **The blind count stays blind in Rust.** Only the owner sees the open drawer's running cash:
+   - `register_current` gives the owner what they ask for. Anyone else always gets the blind form (no summary), whatever `blind` says.
+   - `register_movements` gives a non-owner no movements of the open drawer. Asked for the open drawer, it returns an empty list. With no drawer named, it returns only the movements of closed drawers.
+   - Any other read a cashier can make of the open drawer's running cash gives no expected total or movement totals to a non-owner. This includes the drawer list (`register_sessions`) and a drawer summary document of the open drawer. Closed drawers read as today.
+4. **The drawer page says why the list is empty.** For a cashier, while a drawer is open, the movements panel of the open drawer shows "The open drawer's movements show here after it is closed." in place of the list. The owner sees everything as today.
+5. **Settings are read-only for cashiers.** For a non-owner, every field that Save would send is disabled, and the save bar (the unsaved note, Reset and Save) is hidden. A note at the top says "Only the owner can change these settings." Anything a cashier can use on the page today without Save keeps working. `settings_update` stays owner-only in Rust.
+6. **Left as it is.** History can still add up the day's cash sales for a cashier. History is a cashier's tool for reprints and returns, and hiding its totals is a separate decision.
+
+### Function contracts (10.4)
+
+| Function / command | Input | Exact output or error |
+|---|---|---|
+| `auth_login` | The cashier's username with a wrong password, the 1st to 4th time in a row | `invalid_credentials`. The counter is 1 to 4. No wait. |
+| `auth_login` | The same, the 5th time | `invalid_credentials`. A 30-second wait starts. |
+| `auth_login` | Any password, including the right one, during the wait | `too_many_attempts`, details `{ "retry_after_seconds": n }` with 1 ≤ n ≤ 30. No session. |
+| `auth_login` | A wrong password just after the first wait ends | `invalid_credentials`. A 60-second wait starts. |
+| `auth_login` | The right password after a wait ends | Signs in. The counter is cleared. |
+| `auth_login` | 5 wrong passwords, then the app is closed and opened again, then any password | `too_many_attempts`. The wait was kept. |
+| `auth_login` | A username that doesn't exist, any number of times | `invalid_credentials` every time. Nothing is saved. |
+| `auth_unlock` | The owner is signed in and locked. 5 wrong passwords on the lock screen, then the right one | The 5th wrong starts the wait. The right one then gets `too_many_attempts`, and the session stays locked. |
+| `auth_login` | After that, the session is ended (`auth_logout`) and the owner signs in with the right password during the wait | `too_many_attempts`. One counter covers both screens. |
+| `auth_reset_password` | The owner resets a waiting cashier's password | The cashier's counter is cleared. Signing in with the new password works at once. |
+| `auth_recover` | Right recovery code for a waiting owner | The owner's counter is cleared. |
+| `register_current` | A cashier with `blind: false` while a drawer is open | No summary, the same as `blind: true`. |
+| `register_current` | The owner with `blind: false` | The summary, as today. |
+| `register_movements` | A cashier, the open drawer | `[]`. |
+| `register_movements` | A cashier, a closed drawer | Its movements, as today. |
+| `register_movements` | The owner, the open drawer | Its movements, as today. |
+| `settings_update` | A cashier | `forbidden`, as today. Nothing changes. |
+| Sign-in page and lock screen | A `too_many_attempts` reply with 30 seconds | "Too many wrong passwords. Try again in 30 seconds." |
+| Drawer page | A cashier, a drawer open | The open drawer's movements panel shows the note, not a list. |
+| Settings page | A cashier | Fields disabled, no save bar, the owner-only note at the top. |
+
+### Done (10.4)
+
+Implemented all three shop fixes, with failing Rust and Vitest tests written and run before the code changes:
+
+- `frontend/src-tauri/migrations/0010_password_attempts.sql`, `frontend/src-tauri/src/migrations.rs`, `frontend/src-tauri/src/setup.rs`: added migration `0010_password_attempts.sql` (LF) creating the `STRICT` `password_attempts(user_id PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, failed_attempts CHECK (>= 1), retry_at)` table, bumped `SCHEMA_VERSION` to 10, and added `password_attempts` to new-shop empty-table verification. `db::ID_TABLES` needed no entry because `password_attempts` is keyed by `user_id` rather than an autoincrement `id`.
+- `frontend/src-tauri/src/auth.rs`, `frontend/src-tauri/src/recovery.rs`: enforced the shared per-user password wait rule in `login` and `unlock` (5 free tries, then 30 s doubling up to 15 min, stored in `password_attempts` via short `Immediate` transactions without `before_write`, returning `too_many_attempts` with `retry_after_seconds` ≥ 1 without verifying the password while waiting). Unknown or inactive usernames write nothing. Successful `login`, `unlock`, `reset_password`, and `recovery::recover` clear the user's counter row. `change_password`, `recovery_code_create`, and restore owner checks are unchanged.
+- `frontend/src-tauri/src/register.rs`, `frontend/src-tauri/src/document_read.rs`: enforced the blind drawer in Rust for non-owners (`!actor.is_admin`): `register_current` forces `blind = true`; `register_movements` joins `register_sessions` on `status = 'closed'` so open-drawer movements are excluded with or without a session filter; `register_sessions` already keeps `expected_total`, `closing_count`, and `difference` null with no running totals for open drawers (pinned by test); for open drawers, `register_receipt` and `document_get` / `print_document` (`kind: "closeout"`) refuse non-owners with `forbidden` (smallest change, leaving closed drawers readable and printable for everyone and open drawers readable for the owner).
+- `frontend/src/utils/loginProblem.ts`, `frontend/src/pages/LoginPage.tsx`, `frontend/src/components/LockScreen.tsx`: added `passwordErrorMessage` using `retryAfterSeconds` and wired sign-in and lock-screen error handling to show `auth.passwordWaitSeconds` on `too_many_attempts`. `contracts.ts` already accepted `too_many_attempts` with positive integer `retry_after_seconds` for all commands.
+- `frontend/src/pages/RegisterPage.tsx`: for non-owners viewing the open drawer in the movements panel, skips the `register_movements` call and shows `register.openMovementsHidden` in place of the table; picking a closed drawer still loads and shows its movements.
+- `frontend/src/pages/SettingsPage.tsx`: for non-owners, shows `settingsPage.ownerOnly` in an `alert alert-info alert-soft` banner at the top, disables all saved fields via `<fieldset disabled={!isAdmin}>`, and hides the save bar. All controls visible to cashiers on this page belong to Save, so nothing usable without Save was disabled. Rust `settings_save` remains owner-only (already pinned by `a_cashier_cannot_change_any_shop_setting` in `tests/staff_and_security.rs`).
+- `frontend/src/i18n/types.ts`, `frontend/src/i18n/en.ts`, `frontend/src/i18n/ar.ts`: added `auth.passwordWaitSeconds`, `register.openMovementsHidden`, and `settingsPage.ownerOnly`, and updated generic `errors.too_many_attempts` in English and UTF-8 Arabic while keeping `auth.waitSeconds` unchanged.
+- `frontend/src-tauri/tests/fixtures/wire-samples.json`: regenerated with `SAFQA_UPDATE_WIRE=1` solely to update `"schema_version": 9` → `10` in `app_status`, `restore_prepare`, and `setup_create` (no other fields changed).
+- Existing test updates for migration 10 and blind-drawer enforcement: updated schema-rollback helpers in `tests/common/mod.rs`, `tests/backups.rs`, and `tests/full_checks.rs` to drop `password_attempts` when building v1/v7/v8 fixtures (and replaced hardcoded `9` with `SCHEMA_VERSION` in the v8 upgrade test), and updated cashier open-drawer summary/receipt expectations in `tests/drawer.rs`, `tests/debts.rs`, and `tests/selling.rs`.
+- `docs/level-understanding.md`: documented the sign-in/lock-screen password wait rule, that cashiers cannot see the open drawer's running cash or movements until close, and that Settings is read-only for cashiers.
+
+New tests:
+- `frontend/src-tauri/tests/staff_and_security.rs` (+6 tests): `wrong_passwords_at_login_wait_after_five_tries_double_after_the_wait_and_clear_on_success`, `password_wait_survives_reopening_the_app`, `unknown_and_inactive_usernames_are_never_counted_in_password_attempts`, `lock_screen_unlock_shares_the_password_wait_counter_with_login`, `password_reset_and_owner_recovery_clear_the_password_wait_counter`, `counting_wrong_passwords_does_not_depend_on_the_daily_copy`.
+- `frontend/src-tauri/tests/drawer.rs` (+3 tests): `register_current_always_hides_summary_from_a_cashier_even_with_blind_false`, `register_movements_hides_open_drawer_rows_from_a_cashier_until_closed`, `register_sessions_and_open_drawer_documents_do_not_reveal_running_cash_to_a_cashier`.
+- `frontend/src-tauri/tests/backups.rs` (+1 test): `a_version_9_shop_upgrades_to_10_with_password_attempts_and_a_pre_upgrade_copy`.
+- `frontend/src/utils/loginProblem.test.ts` (+1 test): `formats too_many_attempts wait text for sign-in and lock screen in English and Arabic`.
+- `frontend/src/api/client.test.ts` (+1 test): `auth_login and auth_unlock accept too_many_attempts with retry_after_seconds and generic text does not say codes`.
+
+Checks:
+- `cargo test -j 2 --all-targets`: 325 passed, 0 failed, 3 ignored (+10 new tests).
+- `cargo clippy -j 2 --all-targets`: 17 warnings (16 lib + 1 in `tests/receipts_and_printing.rs`, 0 new).
+- `npx vitest run`: 47 files, 224 passed (+2 new tests), including `noRawKeys.test.ts`.
+- `npx tsc -b`: clean.
+- `npx eslint .`: 0 errors, 1 warning (`AuthContext.tsx:185`, baseline).
+
+Left open: `LoginPage.tsx`, `LockScreen.tsx`, `RegisterPage.tsx`, and `SettingsPage.tsx` were not exercised interactively in the desktop app because the frontend setup has no React DOM test library and this run did not launch Tauri. Nothing else left open for 10.4.

@@ -2207,3 +2207,283 @@ fn a_log_row_carries_what_it_always_did_and_an_old_row_is_found_on_a_later_page(
     assert!(!last_page["rows"].as_array().unwrap().is_empty());
     assert!(last_page["rows"].as_array().unwrap().iter().all(|row| row["action"] != "probe"));
 }
+
+// ---------------------------------------------------------------- password guess limits (10.4)
+
+fn attempt_row(shop: &Shop, username: &str) -> Option<(i64, Option<i64>)> {
+    use rusqlite::OptionalExtension;
+    Connection::open(&shop.paths.database)
+        .expect("open shop database")
+        .query_row(
+            "SELECT pa.failed_attempts, pa.retry_at
+             FROM password_attempts pa JOIN users u ON u.id = pa.user_id
+             WHERE u.username = ?1",
+            [username],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .expect("query password_attempts")
+}
+
+fn attempt_count(shop: &Shop) -> i64 {
+    Connection::open(&shop.paths.database)
+        .expect("open shop database")
+        .query_row("SELECT count(*) FROM password_attempts", [], |row| row.get(0))
+        .expect("count password_attempts")
+}
+
+#[test]
+fn wrong_passwords_at_login_wait_after_five_tries_double_after_the_wait_and_clear_on_success() {
+    let mut shop = Shop::new();
+    shop.add_cashier("sara");
+    shop.logout();
+
+    let try_login = |shop: &mut Shop, password: &str| {
+        shop.run("auth_login", json!({"username": "sara", "password": password}))
+    };
+
+    // 1st to 4th wrong passwords: invalid_credentials, counter 1..=4, no wait.
+    for expected_count in 1..=4 {
+        let err = try_login(&mut shop, "wrong").unwrap_err();
+        assert_eq!(err.code, "invalid_credentials");
+        assert_eq!(attempt_row(&shop, "sara"), Some((expected_count, None)));
+    }
+
+    // 5th wrong password: invalid_credentials, counter 5, 30-second wait starts.
+    let fifth = try_login(&mut shop, "wrong").unwrap_err();
+    assert_eq!(fifth.code, "invalid_credentials");
+    let (failed, retry_at) = attempt_row(&shop, "sara").expect("attempt row after 5th wrong");
+    assert_eq!(failed, 5);
+    assert!(retry_at.is_some());
+
+    // During the wait, even the right password returns too_many_attempts (1..=30) and creates no session.
+    let waiting = try_login(&mut shop, "password2").unwrap_err();
+    assert_eq!(waiting.code, "too_many_attempts");
+    assert_eq!(
+        waiting.message,
+        "Too many wrong passwords. Wait before trying again."
+    );
+    let secs = waiting
+        .details
+        .as_ref()
+        .and_then(|d| d["retry_after_seconds"].as_i64())
+        .expect("retry_after_seconds");
+    assert!((1..=30).contains(&secs), "expected 1..=30, got {secs}");
+    assert_eq!(
+        shop.call("auth_me", json!({})),
+        Err("unauthenticated".into())
+    );
+
+    // Move retry_at into the past so the first wait has ended, then give another wrong password.
+    sql(&shop, "UPDATE password_attempts SET retry_at = retry_at - 60000000");
+    let sixth = try_login(&mut shop, "wrong").unwrap_err();
+    assert_eq!(sixth.code, "invalid_credentials");
+    let doubled = try_login(&mut shop, "password2").unwrap_err();
+    assert_eq!(doubled.code, "too_many_attempts");
+    let secs2 = doubled
+        .details
+        .as_ref()
+        .and_then(|d| d["retry_after_seconds"].as_i64())
+        .expect("retry_after_seconds");
+    assert!((31..=60).contains(&secs2), "expected 31..=60, got {secs2}");
+
+    // Move retry_at into the past again: the right password signs in and clears the counter row.
+    sql(&shop, "UPDATE password_attempts SET retry_at = retry_at - 120000000");
+    let session = try_login(&mut shop, "password2").expect("right password signs in after wait");
+    assert_eq!(session["user"]["username"], "sara");
+    assert_eq!(attempt_row(&shop, "sara"), None);
+}
+
+#[test]
+fn password_wait_survives_reopening_the_app() {
+    let mut shop = Shop::new();
+    shop.add_cashier("sara");
+    shop.logout();
+
+    for _ in 0..5 {
+        let err = shop
+            .run("auth_login", json!({"username": "sara", "password": "wrong"}))
+            .unwrap_err();
+        assert_eq!(err.code, "invalid_credentials");
+    }
+
+    shop.restart();
+
+    let err = shop
+        .run("auth_login", json!({"username": "sara", "password": "password2"}))
+        .unwrap_err();
+    assert_eq!(err.code, "too_many_attempts");
+    let secs = err
+        .details
+        .as_ref()
+        .and_then(|d| d["retry_after_seconds"].as_i64())
+        .expect("retry_after_seconds");
+    assert!((1..=30).contains(&secs), "expected 1..=30, got {secs}");
+}
+
+#[test]
+fn unknown_and_inactive_usernames_are_never_counted_in_password_attempts() {
+    let mut shop = Shop::new();
+    shop.add_cashier("sara");
+    let sara_id = shop
+        .call("users_list", json!({}))
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|u| u["username"] == "sara")
+        .unwrap()["id"]
+        .clone();
+    shop.call("user_update", json!({"id": sara_id, "is_active": false}))
+        .unwrap();
+    shop.logout();
+
+    for _ in 0..10 {
+        let err = shop
+            .run("auth_login", json!({"username": "nobody", "password": "wrong"}))
+            .unwrap_err();
+        assert_eq!(err.code, "invalid_credentials");
+    }
+    for _ in 0..6 {
+        let err = shop
+            .run("auth_login", json!({"username": "sara", "password": "wrong"}))
+            .unwrap_err();
+        assert_eq!(err.code, "invalid_credentials");
+    }
+    assert_eq!(attempt_count(&shop), 0);
+}
+
+#[test]
+fn lock_screen_unlock_shares_the_password_wait_counter_with_login() {
+    let mut shop = Shop::new();
+    shop.call("auth_lock", json!({})).unwrap();
+
+    for _ in 0..5 {
+        let err = shop
+            .run("auth_unlock", json!({"password": "wrong"}))
+            .unwrap_err();
+        assert_eq!(err.code, "invalid_credentials");
+    }
+
+    // The right password on the lock screen gets too_many_attempts and leaves the session locked.
+    let blocked = shop
+        .run("auth_unlock", json!({"password": OWNER_PASSWORD}))
+        .unwrap_err();
+    assert_eq!(blocked.code, "too_many_attempts");
+    let secs = blocked
+        .details
+        .as_ref()
+        .and_then(|d| d["retry_after_seconds"].as_i64())
+        .expect("retry_after_seconds");
+    assert!((1..=30).contains(&secs), "expected 1..=30, got {secs}");
+    assert_eq!(shop.call("auth_me", json!({})).unwrap()["locked"], true);
+
+    // Signing out and trying to log in as the owner shares the same counter and wait.
+    shop.logout();
+    let login_blocked = shop
+        .run("auth_login", json!({"username": OWNER, "password": OWNER_PASSWORD}))
+        .unwrap_err();
+    assert_eq!(login_blocked.code, "too_many_attempts");
+}
+
+#[test]
+fn password_reset_and_owner_recovery_clear_the_password_wait_counter() {
+    let mut shop = Shop::new();
+    let recovery_code = shop.recovery_code().to_string();
+    shop.add_cashier("sara");
+    let sara_id = shop
+        .call("users_list", json!({}))
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|u| u["username"] == "sara")
+        .unwrap()["id"]
+        .clone();
+    shop.logout();
+
+    // Put sara into a wait.
+    for _ in 0..5 {
+        assert_eq!(
+            shop.run("auth_login", json!({"username": "sara", "password": "wrong"}))
+                .unwrap_err()
+                .code,
+            "invalid_credentials"
+        );
+    }
+    assert_eq!(
+        shop.run("auth_login", json!({"username": "sara", "password": "password2"}))
+            .unwrap_err()
+            .code,
+        "too_many_attempts"
+    );
+
+    // Owner resets sara's password -> sara's counter is cleared and she can sign in at once.
+    shop.login(OWNER, OWNER_PASSWORD);
+    shop.call(
+        "auth_reset_password",
+        json!({"user_id": sara_id, "new_password": "newpass99"}),
+    )
+    .expect("reset sara password");
+    assert_eq!(attempt_row(&shop, "sara"), None);
+    shop.logout();
+    let sara_session = shop
+        .call("auth_login", json!({"username": "sara", "password": "newpass99"}))
+        .expect("sara can sign in at once after reset");
+    assert_eq!(sara_session["user"]["username"], "sara");
+    shop.set_session(Some(
+        sara_session["session_id"].as_str().expect("session_id").to_owned(),
+    ));
+    shop.logout();
+
+    // Put the owner into a wait, then recover with the recovery code -> owner's counter is cleared.
+    for _ in 0..5 {
+        assert_eq!(
+            shop.run("auth_login", json!({"username": OWNER, "password": "wrong"}))
+                .unwrap_err()
+                .code,
+            "invalid_credentials"
+        );
+    }
+    assert_eq!(
+        shop.run("auth_login", json!({"username": OWNER, "password": OWNER_PASSWORD}))
+            .unwrap_err()
+            .code,
+        "too_many_attempts"
+    );
+    shop.call(
+        "auth_recover",
+        json!({"recovery_code": recovery_code, "new_password": "recovered9"}),
+    )
+    .expect("recover owner password");
+    assert_eq!(attempt_row(&shop, OWNER), None);
+    let owner_session = shop
+        .call("auth_login", json!({"username": OWNER, "password": "recovered9"}))
+        .expect("owner can sign in at once after recovery");
+    assert_eq!(owner_session["user"]["username"], OWNER);
+}
+
+#[test]
+fn counting_wrong_passwords_does_not_depend_on_the_daily_copy() {
+    let mut shop = Shop::new();
+    shop.logout();
+    // Block the daily backup folder by placing a regular file where `backups/daily` belongs.
+    std::fs::create_dir_all(&shop.paths.backups).expect("backups dir");
+    let daily = shop.paths.backups.join("daily");
+    if daily.is_dir() {
+        std::fs::remove_dir_all(&daily).expect("clear daily dir");
+    }
+    std::fs::write(&daily, b"not a directory").expect("block daily dir");
+
+    for _ in 0..5 {
+        let err = shop
+            .run("auth_login", json!({"username": OWNER, "password": "wrong"}))
+            .unwrap_err();
+        assert_eq!(err.code, "invalid_credentials");
+    }
+    let blocked = shop
+        .run("auth_login", json!({"username": OWNER, "password": OWNER_PASSWORD}))
+        .unwrap_err();
+    assert_eq!(blocked.code, "too_many_attempts");
+    assert_eq!(attempt_row(&shop, OWNER).map(|(n, _)| n), Some(5));
+}

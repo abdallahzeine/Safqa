@@ -49,7 +49,7 @@ function whoText(username: string | null): string {
 export default function RegisterPage({ openPrinterSettings }: PrinterSettingsLink) {
   const { t, lang, currency } = useLanguage();
   const { settings } = useShopSettings();
-  const { recorder } = useAuth();
+  const { recorder, isAdmin } = useAuth();
   const { showError, clearError } = useBanner();
   const printing = useDocumentPrint();
   const printWarning = <PrintWarning printing={printing} openPrinterSettings={openPrinterSettings} />;
@@ -70,10 +70,14 @@ export default function RegisterPage({ openPrinterSettings }: PrinterSettingsLin
   // Depends on data, so every register refresh also refreshes movements.
   const [pickedId, setPickedId] = useState<number | null>(null);
   const movementsId = pickedId ?? session?.id ?? lastSession?.id ?? null;
+  const openMovementsHidden = !isAdmin && session?.status === 'open' && movementsId === session.id;
   const fetchMovements = useCallback(() => {
     const id = pickedId ?? data.session?.id ?? data.history[0]?.id ?? null;
-    return id === null ? Promise.resolve([]) : api.allRegisterMovements(id);
-  }, [pickedId, data]);
+    if (id === null || (!isAdmin && data.session?.status === 'open' && id === data.session.id)) {
+      return Promise.resolve([]);
+    }
+    return api.allRegisterMovements(id);
+  }, [pickedId, data, isAdmin]);
   const movements = useLoad<RegisterMovement[]>(fetchMovements, []);
 
   const [movKind, setMovKind] = useState<MovementKind | null>(null);
@@ -313,42 +317,46 @@ export default function RegisterPage({ openPrinterSettings }: PrinterSettingsLin
         )}
 
         <Panel title={`${t.register.movements}${movementsId !== null ? ` — #${movementsId}` : ''}`}>
-          <Async
-            loading={movements.loading}
-            error={movements.error}
-            onRetry={() => void movements.reload()}
-            empty={movements.data.length === 0}
-            emptyText={emptyMessage('registerMovements', false)}
-            rows={3}
-          >
-            <TableBox>
-              <table className="table table-zebra">
-                <thead>
-                  <tr>
-                    <th>{t.tables.date}</th>
-                    <th>{t.register.kind}</th>
-                    <th>{t.tables.amount}</th>
-                    <th>{t.register.reason}</th>
-                    <th>{t.payments.related}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {movements.data.map((m) => (
-                    <tr key={m.id}>
-                      <td className="text-xs"><bdi dir="ltr">{formatDateTime(m.occurred_at, settings.timeZone)}</bdi></td>
-                      <td>
-                        <Badge code={m.kind}>{movementKindLabel(m.kind)}</Badge>
-                      </td>
-                      <td className="font-bold">{money(m.amount)}</td>
-                      {/* "#20" is isolated left-to-right, or the Arabic words before it draw it as "20#". */}
-                      <td className="text-xs">{m.reason.replace(/#\d+/g, '⁦$&⁩') || '—'}</td>
-                      <td className="font-mono text-xs">{m.sale !== null ? `#${m.sale}` : '—'}</td>
+          {openMovementsHidden ? (
+            <EmptyBox message={t.register.openMovementsHidden} />
+          ) : (
+            <Async
+              loading={movements.loading}
+              error={movements.error}
+              onRetry={() => void movements.reload()}
+              empty={movements.data.length === 0}
+              emptyText={emptyMessage('registerMovements', false)}
+              rows={3}
+            >
+              <TableBox>
+                <table className="table table-zebra">
+                  <thead>
+                    <tr>
+                      <th>{t.tables.date}</th>
+                      <th>{t.register.kind}</th>
+                      <th>{t.tables.amount}</th>
+                      <th>{t.register.reason}</th>
+                      <th>{t.payments.related}</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </TableBox>
-          </Async>
+                  </thead>
+                  <tbody>
+                    {movements.data.map((m) => (
+                      <tr key={m.id}>
+                        <td className="text-xs"><bdi dir="ltr">{formatDateTime(m.occurred_at, settings.timeZone)}</bdi></td>
+                        <td>
+                          <Badge code={m.kind}>{movementKindLabel(m.kind)}</Badge>
+                        </td>
+                        <td className="font-bold">{money(m.amount)}</td>
+                        {/* "#20" is isolated left-to-right, or the Arabic words before it draw it as "20#". */}
+                        <td className="text-xs">{m.reason.replace(/#\d+/g, '⁦$&⁩') || '—'}</td>
+                        <td className="font-mono text-xs">{m.sale !== null ? `#${m.sale}` : '—'}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </TableBox>
+            </Async>
+          )}
         </Panel>
 
         <Panel title={t.register.history}>

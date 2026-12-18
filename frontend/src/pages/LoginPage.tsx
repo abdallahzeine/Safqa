@@ -9,7 +9,7 @@ import { Button, Field } from '../components/ui';
 import { useLanguage } from '../i18n/useLanguage';
 import { DEFAULT_TIME_ZONE } from '../settings/shopSettings';
 import { formatDateTime } from '../utils/dates';
-import { loginProblem } from '../utils/loginProblem';
+import { loginProblem, passwordErrorMessage } from '../utils/loginProblem';
 import { newPasswordProblem, recoveryFormProblem } from '../utils/passwordRules';
 import { takeRestored } from '../utils/restoredNotice';
 
@@ -203,7 +203,7 @@ export default function LoginPage({ forceChange = false }: { forceChange?: boole
       // (with its notice); the password just typed is the current one.
       if (user.must_change_password) setCurrent(password);
     } catch (err) {
-      setLoginError(errorMessage(err, t));
+      setLoginError(passwordErrorMessage(err, t));
     } finally {
       setBusy(false);
     }

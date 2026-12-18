@@ -446,6 +446,7 @@ fn validate_bootstrap(
         "register_sessions",
         "register_movements",
         "operation_receipts",
+        "password_attempts",
     ] {
         let count: i64 = db.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
             row.get(0)

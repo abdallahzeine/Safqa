@@ -219,12 +219,12 @@ fn a_cashier_recovers_a_lost_checkout_after_restart_and_the_owner_refunds_it_onc
     assert_eq!(shop.call("sale_create", input.clone()).unwrap(), replay);
     input["cash_received"] = json!("12.00");
     assert_eq!(shop.call_err("sale_create", input).0, "reference_conflict");
+
+    shop.login(OWNER, OWNER_PASSWORD);
     assert_eq!(
         shop.call("register_current", json!({})).unwrap()["summary"]["expected"],
         "22.05"
     );
-
-    shop.login(OWNER, OWNER_PASSWORD);
     let sale = created["sale"]["id"].clone();
     let cancelled = shop.cancel(&json!(sale)).unwrap();
     assert_eq!(cancelled["sale"]["is_cancelled"], true);
@@ -280,11 +280,13 @@ fn a_busy_database_leaves_no_partial_sale_and_the_cashier_can_retry_the_same_ref
         json!({"state": "absent"})
     );
     assert_eq!(sales_count(&mut shop), 0);
+    shop.login(OWNER, OWNER_PASSWORD);
     assert_eq!(
         shop.call("register_current", json!({})).unwrap()["summary"]["expected"],
         "10.00"
     );
 
+    shop.login("sara", "password2");
     let saved = shop.call("sale_create", request).unwrap();
     assert_eq!(saved["duplicate"], false);
     assert_eq!(saved["sale"]["order_number"], 1);
@@ -295,6 +297,7 @@ fn a_busy_database_leaves_no_partial_sale_and_the_cashier_can_retry_the_same_ref
         shop.rows("sales_list", json!({})).unwrap(),
         json!([saved["sale"]])
     );
+    shop.login(OWNER, OWNER_PASSWORD);
     assert_eq!(
         shop.call("register_current", json!({})).unwrap()["summary"]["expected"],
         "14.10"
@@ -333,12 +336,14 @@ fn a_price_changed_while_in_the_cart_is_refused_and_then_sells_once_at_the_new_p
         json!({"state": "absent"})
     );
     assert_eq!(sales_count(&mut shop), 0);
+    shop.login(OWNER, OWNER_PASSWORD);
     assert_eq!(
         shop.call("register_current", json!({})).unwrap()["summary"]["expected"],
         "10.00"
     );
 
     // The next Pay press: a new reference, the new price. Pressed twice.
+    shop.login("sara", "password2");
     let reference = Uuid::new_v4().to_string();
     let request = sale_input(&reference, &[(size, 3, "1.75")], "5.25", "cash", None);
     let sold = shop.call("sale_create", request.clone()).unwrap();
@@ -356,6 +361,7 @@ fn a_price_changed_while_in_the_cart_is_refused_and_then_sells_once_at_the_new_p
     assert_eq!(history, json!([sold["sale"]]));
     assert_eq!(history[0]["items"][0]["unit_price"], "1.75");
     assert_eq!(history[0]["items"][0]["quantity"], 3);
+    shop.login(OWNER, OWNER_PASSWORD);
     assert_eq!(
         shop.call("register_current", json!({})).unwrap()["summary"]["expected"],
         "15.25"

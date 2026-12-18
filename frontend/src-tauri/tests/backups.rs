@@ -1342,7 +1342,8 @@ fn stopped_v7_shop() -> Shop {
     let connection = Connection::open(&shop.paths.database).expect("open the test shop");
     connection
         .execute_batch(
-            "DROP INDEX debts_created;
+            "DROP TABLE password_attempts;
+             DROP INDEX debts_created;
              DELETE FROM schema_migrations WHERE version > 7;
              PRAGMA user_version = 7;",
         )
@@ -1403,7 +1404,8 @@ fn restoring_a_version_7_backup_upgrades_it_to_8_and_keeps_its_debts() {
     let connection = Connection::open(&backup).expect("open backup fixture");
     connection
         .execute_batch(
-            "DROP INDEX debts_created;
+            "DROP TABLE password_attempts;
+             DROP INDEX debts_created;
              DELETE FROM schema_migrations WHERE version > 7;
              PRAGMA user_version = 7;",
         )
@@ -1515,7 +1517,8 @@ fn a_version_8_shop_upgrades_to_9_and_fixes_sale_status_after_returns() {
     let connection = Connection::open(&shop.paths.database).expect("open test shop");
     connection
         .execute_batch(&format!(
-            "UPDATE sales SET status = 'partial' WHERE id IN ({s1_id}, {s2_id});
+            "DROP TABLE password_attempts;
+             UPDATE sales SET status = 'partial' WHERE id IN ({s1_id}, {s2_id});
              DELETE FROM schema_migrations WHERE version > 8;
              PRAGMA user_version = 8;"
         ))
@@ -1530,7 +1533,7 @@ fn a_version_8_shop_upgrades_to_9_and_fixes_sale_status_after_returns() {
 
     let status = shop.call("app_status", json!({})).expect("app_status");
     assert_eq!(status["state"], "ready");
-    assert_eq!(status["schema_version"], 9);
+    assert_eq!(status["schema_version"], SCHEMA_VERSION);
 
     let sales = shop.rows("sales_list", json!({})).expect("sales_list");
     let status_of = |id: i64| {
@@ -1606,4 +1609,43 @@ fn refused_second_backup_folder_makes_no_daily_copy_and_keeps_saved_location() {
         shop.call("backup_location_get", json!({})).unwrap(),
         json!(external.path())
     );
+}
+
+#[test]
+fn a_version_9_shop_upgrades_to_10_with_password_attempts_and_a_pre_upgrade_copy() {
+    let mut shop = Shop::new();
+    shop.add_cashier("sara");
+    shop.stop();
+
+    let connection = Connection::open(&shop.paths.database).expect("open test shop");
+    connection
+        .execute_batch(
+            "DROP TABLE IF EXISTS password_attempts;
+             DELETE FROM schema_migrations WHERE version > 9;
+             PRAGMA user_version = 9;",
+        )
+        .expect("recreate v9 shop");
+    drop(connection);
+    fs::remove_dir_all(&shop.paths.recovery).expect("remove setup records");
+
+    assert_eq!(
+        db::inspect(&shop.paths.database)
+            .expect("a v9 shop")
+            .schema_version,
+        9
+    );
+
+    shop.start();
+    shop.login(OWNER, OWNER_PASSWORD);
+    let status = shop.call("app_status", json!({})).expect("app_status");
+    assert_eq!(status["state"], "ready");
+    assert_eq!(status["schema_version"], 10);
+
+    let copies: Vec<_> = fs::read_dir(shop.paths.backups.join("pre-upgrade"))
+        .expect("pre-upgrade folder")
+        .map(|entry| entry.expect("entry").path())
+        .filter(|path| path.extension().is_some_and(|extension| extension == "sqlite3"))
+        .collect();
+    assert_eq!(copies.len(), 1, "{copies:?}");
+    assert_eq!(db::inspect(&copies[0]).expect("valid copy").schema_version, 9);
 }

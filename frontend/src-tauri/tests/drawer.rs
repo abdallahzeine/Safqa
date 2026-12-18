@@ -250,8 +250,13 @@ fn a_full_shift_with_every_way_of_paying_closes_to_the_same_money_the_report_sho
         "debt_cash_total": "5.00", "debt_cash_count": 1, "cash_in_total": "0.00",
         "cash_out_total": "43.00", "expected": "129.50", "counted": null, "difference": null
     });
+    // A cashier always gets the blind form while the drawer is open; only the owner sees the running summary.
+    let cashier_current = shop.call("register_current", json!({})).unwrap();
+    assert_eq!(cashier_current["summary"], Value::Null);
+    shop.login(OWNER, OWNER_PASSWORD);
     let current = shop.call("register_current", json!({})).unwrap();
     assert_eq!(current["summary"], summary);
+    shop.login("sara", "password2");
 
     shop.freeze_clock("2026-11-22T15:00:00.000000Z"); // 18:00 in the shop
     let closed = shop
@@ -1339,6 +1344,11 @@ fn the_plain_text_drawer_receipt_prints_the_closers_username_and_dash_when_open(
     assert_eq!(value_of(&closed_text, "Closed by:"), "sara", "{closed_text}");
 
     let s2 = shop.open_drawer("30.00");
+    assert_eq!(
+        shop.call_err("register_receipt", json!({"id": s2})).0,
+        "forbidden"
+    );
+    shop.login(OWNER, OWNER_PASSWORD);
     let open_text = shop
         .call("register_receipt", json!({"id": s2}))
         .expect("register_receipt")["receipt"]
@@ -1347,4 +1357,151 @@ fn the_plain_text_drawer_receipt_prints_the_closers_username_and_dash_when_open(
         .to_owned();
     assert_eq!(value_of(&open_text, "Opened by:"), "sara", "{open_text}");
     assert_eq!(value_of(&open_text, "Closed by:"), "-", "{open_text}");
+}
+
+// ---------------------------------------------------------------- blind drawer enforcement (10.4)
+
+#[test]
+fn register_current_always_hides_summary_from_a_cashier_even_with_blind_false() {
+    let mut shop = Shop::new();
+    let tea = shop.product("Tea", &[("Cup", "4.00")])[0];
+    shop.add_cashier("sara");
+    let drawer = shop.open_drawer("50.00");
+    shop.sell(&[(tea, 2, "4.00")], "8.00", "cash", None);
+
+    // Owner with blind:false gets the running summary.
+    let owner_view = shop
+        .call("register_current", json!({"blind": false}))
+        .expect("owner register_current");
+    assert_eq!(owner_view["session"]["id"], drawer);
+    assert_eq!(owner_view["summary"]["expected"], "58.00");
+
+    // Cashier gets summary:null even when asking for blind:false or omitting blind.
+    shop.login("sara", "password2");
+    for input in [json!({"blind": false}), json!({}), json!({"blind": true})] {
+        let cashier_view = shop
+            .call("register_current", input)
+            .expect("cashier register_current");
+        assert_eq!(cashier_view["session"]["id"], drawer);
+        assert_eq!(cashier_view["summary"], Value::Null);
+    }
+}
+
+#[test]
+fn register_movements_hides_open_drawer_rows_from_a_cashier_until_closed() {
+    let mut shop = Shop::new();
+    let tea = shop.product("Tea", &[("Cup", "5.00")])[0];
+    shop.add_cashier("sara");
+
+    // First shift: opened, has a movement, then closed.
+    let closed_drawer = shop.open_drawer("20.00");
+    shop.sell(&[(tea, 1, "5.00")], "5.00", "cash", None);
+    shop.call(
+        "register_close",
+        json!({"id": closed_drawer, "counted_total": "25.00"}),
+    )
+    .expect("close first drawer");
+
+    // Second shift: opened and still open, with a sale and a cash_in.
+    let open_drawer = shop.open_drawer("25.00");
+    shop.sell(&[(tea, 2, "5.00")], "10.00", "cash", None);
+    move_cash(&mut shop, open_drawer, "cash_in", "3.00", "Coins");
+
+    // Owner sees open drawer's movements.
+    let owner_open = shop
+        .call("register_movements", json!({"session": open_drawer}))
+        .expect("owner open movements");
+    assert_eq!(owner_open.as_array().unwrap().len(), 2);
+
+    // Cashier: open drawer filter -> [], no filter -> only closed drawer's rows, closed filter -> its rows.
+    shop.login("sara", "password2");
+    assert_eq!(
+        shop.call("register_movements", json!({"session": open_drawer}))
+            .expect("cashier open movements"),
+        json!([])
+    );
+    let cashier_all = shop
+        .call("register_movements", json!({}))
+        .expect("cashier all movements");
+    let cashier_all_rows = cashier_all.as_array().unwrap();
+    assert_eq!(cashier_all_rows.len(), 1);
+    assert!(cashier_all_rows.iter().all(|row| row["session"] == closed_drawer));
+    let cashier_closed = shop
+        .call("register_movements", json!({"session": closed_drawer}))
+        .expect("cashier closed movements");
+    assert_eq!(cashier_closed.as_array().unwrap().len(), 1);
+
+    // Once the open drawer is closed, the cashier sees its movements.
+    shop.call(
+        "register_close",
+        json!({"id": open_drawer, "counted_total": "38.00"}),
+    )
+    .expect("close second drawer");
+    let after_close = shop
+        .call("register_movements", json!({"session": open_drawer}))
+        .expect("cashier movements after close");
+    assert_eq!(after_close.as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn register_sessions_and_open_drawer_documents_do_not_reveal_running_cash_to_a_cashier() {
+    let mut shop = Shop::new();
+    let tea = shop.product("Tea", &[("Cup", "6.00")])[0];
+    shop.add_cashier("sara");
+
+    let closed_drawer = shop.open_drawer("10.00");
+    shop.sell(&[(tea, 1, "6.00")], "6.00", "cash", None);
+    shop.call(
+        "register_close",
+        json!({"id": closed_drawer, "counted_total": "16.00"}),
+    )
+    .expect("close first drawer");
+
+    let open_drawer = shop.open_drawer("16.00");
+    shop.sell(&[(tea, 3, "6.00")], "18.00", "cash", None);
+
+    // Cashier checks register_sessions: open session carries no expected total or running totals.
+    shop.login("sara", "password2");
+    let sessions = shop
+        .call("register_sessions", json!({}))
+        .expect("cashier register_sessions");
+    let open_row = sessions
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == open_drawer)
+        .expect("open session in list");
+    assert_eq!(open_row["status"], "open");
+    assert_eq!(open_row["expected_total"], Value::Null);
+    assert_eq!(open_row["closing_count"], Value::Null);
+    assert_eq!(open_row["difference"], Value::Null);
+
+    // Cashier cannot read or print a closeout document or plain receipt of an OPEN drawer.
+    assert_eq!(
+        shop.call_err("register_receipt", json!({"id": open_drawer})).0,
+        "forbidden"
+    );
+    assert_eq!(
+        shop.call_err("document_get", json!({"kind": "closeout", "id": open_drawer}))
+            .0,
+        "forbidden"
+    );
+    assert_eq!(
+        shop.call_err("print_document", json!({"kind": "closeout", "id": open_drawer}))
+            .0,
+        "forbidden"
+    );
+
+    // Cashier can still read the closed drawer's receipt and closeout document.
+    shop.call("register_receipt", json!({"id": closed_drawer}))
+        .expect("cashier closed register_receipt");
+    shop.call("document_get", json!({"kind": "closeout", "id": closed_drawer}))
+        .expect("cashier closed closeout");
+
+    // Owner can still read the open drawer's receipt and closeout document.
+    shop.login(OWNER, OWNER_PASSWORD);
+    shop.call("register_receipt", json!({"id": open_drawer}))
+        .expect("owner open register_receipt");
+    shop.call("document_get", json!({"kind": "closeout", "id": open_drawer}))
+        .expect("owner open closeout");
 }

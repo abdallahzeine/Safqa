@@ -164,6 +164,7 @@ pub fn recover(store: &mut Store, input: &Recover) -> Result<Recovered> {
         return Err(ApiError::new("storage_error", "Storage is unavailable."));
     }
     store_code(&transaction, owner, &fresh_hash, now)?;
+    crate::auth::clear_password_attempts(&transaction, owner)?;
     transaction.execute(
         "INSERT INTO audit_log(user_id,action,entity_type,entity_id,occurred_at,details_json) \
          VALUES(?1,'update','user',?1,?2,?3)",

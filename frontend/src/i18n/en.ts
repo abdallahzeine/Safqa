@@ -328,6 +328,7 @@ export const en: Strings = {
     needCode: 'Type the recovery code',
     recoverDone: 'The password of {username} was changed. Sign in with the new password.',
     waitSeconds: 'Too many wrong codes. Try again in {seconds} seconds.',
+    passwordWaitSeconds: 'Too many wrong passwords. Try again in {seconds} seconds.',
     lockedTitle: 'The till is locked',
     lockedHint: '{username}, type your password to continue.',
     unlock: 'Unlock',
@@ -437,6 +438,7 @@ export const en: Strings = {
     formatAmount: (wire) => formatAmount(wire, 'en'),
   },
   settingsPage: {
+    ownerOnly: 'Only the owner can change these settings.',
     languageLabel: 'App language',
     loadFailed: 'Could not load the settings.',
     unsaved: 'You have changes that are not saved.',
@@ -603,6 +605,7 @@ export const en: Strings = {
     printClose: 'Print Z-report',
     history: 'Session history',
     movements: 'Cash movements',
+    openMovementsHidden: "The open drawer's movements show here after it is closed.",
     openNote: 'Opening note',
     closeNote: 'Closing note',
     confirmClose: 'Confirm close',
@@ -743,7 +746,7 @@ export const en: Strings = {
     same_password: 'The new password must be different from the current one.',
     recovery_unavailable: 'This shop has no recovery code for an active owner.',
     invalid_recovery_code: 'The recovery code is not right.',
-    too_many_attempts: 'Too many wrong codes. Wait a moment and try again.',
+    too_many_attempts: 'Too many wrong tries. Wait a moment and try again.',
   },
   recovery: {
     missing_database: 'The shop data file is missing. Restore a backup.',

@@ -175,7 +175,8 @@ fn stopped_v7_shop() -> Shop {
     let connection = Connection::open(&shop.paths.database).expect("open the test shop");
     connection
         .execute_batch(
-            "DROP INDEX debts_created;
+            "DROP TABLE password_attempts;
+             DROP INDEX debts_created;
              DELETE FROM schema_migrations WHERE version > 7;
              PRAGMA user_version = 7;",
         )

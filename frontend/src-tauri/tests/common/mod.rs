@@ -49,7 +49,8 @@ pub fn remove_return_schema(connection: &rusqlite::Connection) {
     let table = migration[start..].split_once("STRICT;").unwrap().0;
     connection
         .execute_batch(&format!(
-            "DROP TABLE return_receipt_texts;
+            "DROP TABLE password_attempts;
+         DROP TABLE return_receipt_texts;
          DROP TABLE sale_receipt_texts;
          DROP TABLE recovery_codes;
          DROP TRIGGER assign_legacy_debt_customer;

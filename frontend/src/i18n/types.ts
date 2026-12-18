@@ -299,6 +299,8 @@ export interface Strings {
     recoverDone: string;
     /** Placeholder: {seconds}. */
     waitSeconds: string;
+    /** Placeholder: {seconds}. */
+    passwordWaitSeconds: string;
     lockedTitle: string;
     /** Placeholder: {username}. */
     lockedHint: string;
@@ -422,6 +424,7 @@ export interface Strings {
     formatAmount: (wire: string) => string;
   };
   settingsPage: {
+    ownerOnly: string;
     languageLabel: string;
     loadFailed: string;
     /** In the Save bar while something is changed and not saved. */
@@ -592,6 +595,7 @@ export interface Strings {
     printClose: string;
     history: string;
     movements: string;
+    openMovementsHidden: string;
     openNote: string;
     closeNote: string;
     confirmClose: string;

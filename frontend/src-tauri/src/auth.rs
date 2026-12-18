@@ -15,8 +15,75 @@ use crate::{
     time::UtcMicros,
 };
 
+const FREE_TRIES: i64 = 5;
+const FIRST_WAIT_MICROS: i64 = 30 * 1_000_000;
+const LONGEST_WAIT_MICROS: i64 = 15 * 60 * 1_000_000;
+
 fn invalid_credentials() -> ApiError {
     ApiError::new("invalid_credentials", "Invalid username or password.")
+}
+
+fn password_wait(retry_at: i64, now: i64) -> ApiError {
+    let mut error = ApiError::new(
+        "too_many_attempts",
+        "Too many wrong passwords. Wait before trying again.",
+    );
+    let seconds = (retry_at.saturating_sub(now).saturating_add(999_999) / 1_000_000).max(1);
+    error.details = Some(serde_json::json!({ "retry_after_seconds": seconds }));
+    error
+}
+
+fn record_wrong_password(store: &Store, user_id: i64) -> Result<()> {
+    let database = store.database.as_ref().ok_or_else(ApiError::internal)?;
+    if !database.connection.is_autocommit() {
+        return Err(ApiError::new("storage_error", "Storage is unavailable."));
+    }
+    let transaction =
+        Transaction::new_unchecked(&database.connection, TransactionBehavior::Immediate)?;
+    let failed: i64 = transaction
+        .query_row(
+            "SELECT failed_attempts FROM password_attempts WHERE user_id=?1",
+            [user_id],
+            |row| row.get(0),
+        )
+        .optional()?
+        .unwrap_or(0)
+        + 1;
+    let now = UtcMicros::now().value();
+    let retry_at = (failed >= FREE_TRIES).then(|| {
+        let doublings = u32::try_from(failed - FREE_TRIES)
+            .unwrap_or(u32::MAX)
+            .min(10);
+        now + (FIRST_WAIT_MICROS << doublings).min(LONGEST_WAIT_MICROS)
+    });
+    transaction.execute(
+        "INSERT INTO password_attempts(user_id,failed_attempts,retry_at) VALUES(?1,?2,?3) \
+         ON CONFLICT(user_id) DO UPDATE SET failed_attempts=excluded.failed_attempts, \
+         retry_at=excluded.retry_at",
+        params![user_id, failed, retry_at],
+    )?;
+    transaction.commit()?;
+    Ok(())
+}
+
+pub(crate) fn clear_password_attempts(
+    transaction: &Transaction<'_>,
+    user_id: i64,
+) -> Result<()> {
+    transaction.execute("DELETE FROM password_attempts WHERE user_id=?1", [user_id])?;
+    Ok(())
+}
+
+fn clear_password_attempts_standalone(store: &Store, user_id: i64) -> Result<()> {
+    let database = store.database.as_ref().ok_or_else(ApiError::internal)?;
+    if !database.connection.is_autocommit() {
+        return Err(ApiError::new("storage_error", "Storage is unavailable."));
+    }
+    let transaction =
+        Transaction::new_unchecked(&database.connection, TransactionBehavior::Immediate)?;
+    clear_password_attempts(&transaction, user_id)?;
+    transaction.commit()?;
+    Ok(())
 }
 
 pub(crate) fn ready(store: &Store) -> Result<()> {
@@ -95,8 +162,23 @@ pub fn login(store: &mut Store, input: &Login) -> Result<AuthSession> {
         "user" => Role::User,
         _ => return Err(invalid_credentials()),
     };
+    let attempt: Option<Option<i64>> = transaction
+        .query_row(
+            "SELECT retry_at FROM password_attempts WHERE user_id=?1",
+            [row.0],
+            |r| r.get(0),
+        )
+        .optional()?;
+    transaction.commit()?;
+    let now = UtcMicros::now().value();
+    if let Some(Some(retry_at)) = attempt
+        && retry_at > now
+    {
+        return Err(password_wait(retry_at, now));
+    }
     let verification = password::verify_password(&input.password, &row.2);
     if !verification.verified {
+        record_wrong_password(store, row.0)?;
         return Err(invalid_credentials());
     }
     let user = PosUser {
@@ -107,7 +189,9 @@ pub fn login(store: &mut Store, input: &Login) -> Result<AuthSession> {
         must_change_password: row.4,
         is_admin: row.5 || role == Role::Admin,
     };
-    transaction.commit()?;
+    if attempt.is_some() {
+        clear_password_attempts_standalone(store, user.id.value())?;
+    }
     // Upgrading an old hash is optional. Without today's verified copy, sign in without it (the
     // failure is logged and shown) so the owner can still reach the failure log and restore.
     #[cfg(windows)]
@@ -115,6 +199,7 @@ pub fn login(store: &mut Store, input: &Login) -> Result<AuthSession> {
     #[cfg(not(windows))]
     let may_write = true;
     if verification.needs_rehash && may_write {
+        let database = store.database.as_ref().ok_or_else(ApiError::internal)?;
         let transaction =
             Transaction::new_unchecked(&database.connection, TransactionBehavior::Immediate)?;
         let replacement = password::rehash_verified_password(&input.password, &row.2)?;
@@ -181,14 +266,39 @@ pub fn unlock(store: &mut Store, session_id: &str, input: &OwnPassword) -> Resul
     ready(store)?;
     let expected = store.generation(session_id)?;
     let user = store.authorize_ignoring_lock(&expected, Gate::SelfUser)?;
-    let database = store.database.as_ref().ok_or_else(ApiError::internal)?;
-    let hash: String = database.connection.query_row(
-        "SELECT password_hash FROM users WHERE id=?1",
-        [user.id.value()],
-        |row| row.get(0),
-    )?;
+    let (hash, attempt) = {
+        let database = store.database.as_ref().ok_or_else(ApiError::internal)?;
+        if !database.connection.is_autocommit() {
+            return Err(ApiError::new("storage_error", "Storage is unavailable."));
+        }
+        let transaction = database.connection.unchecked_transaction()?;
+        let hash: String = transaction.query_row(
+            "SELECT password_hash FROM users WHERE id=?1",
+            [user.id.value()],
+            |row| row.get(0),
+        )?;
+        let attempt: Option<Option<i64>> = transaction
+            .query_row(
+                "SELECT retry_at FROM password_attempts WHERE user_id=?1",
+                [user.id.value()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        transaction.commit()?;
+        (hash, attempt)
+    };
+    let now = UtcMicros::now().value();
+    if let Some(Some(retry_at)) = attempt
+        && retry_at > now
+    {
+        return Err(password_wait(retry_at, now));
+    }
     if !password::verify_password(&input.password, &hash).verified {
+        record_wrong_password(store, user.id.value())?;
         return Err(invalid_credentials());
+    }
+    if attempt.is_some() {
+        clear_password_attempts_standalone(store, user.id.value())?;
     }
     let session = store.session.get().ok_or_else(ApiError::internal)?;
     store.session.set(Some(Session {
@@ -337,6 +447,7 @@ pub fn reset_password(
     {
         return Err(ApiError::new("storage_error", "Storage is unavailable."));
     }
+    clear_password_attempts(&transaction, user.id.value())?;
     if transaction.execute(
         "INSERT INTO audit_log(user_id,action,entity_type,entity_id,occurred_at,details_json) \
          VALUES(?1,'update','user',?2,?3,?4)",

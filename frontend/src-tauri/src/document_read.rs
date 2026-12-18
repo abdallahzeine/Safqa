@@ -7,7 +7,7 @@ use crate::{
     debts::project_customer_ledger,
     document_texts::language_of,
     documents::{self, Doc, ReceiptSale, ReturnReceipt, ShopText},
-    dto::{DocumentGet, DocumentKind, Id, Language, ReportInput, Sale},
+    dto::{DocumentGet, DocumentKind, Id, Language, RegisterStatus, ReportInput, Sale},
     error::{ApiError, Result},
     money::Money,
     register::{receipt_settings, session_with_summary, shop_language},
@@ -51,7 +51,7 @@ pub fn document_with<T>(
     now: UtcMicros,
     also: impl FnOnce(&Transaction<'_>, Language) -> Result<T>,
 ) -> Result<(Doc, T)> {
-    let (transaction, _) = store.authorized_transaction(
+    let (transaction, actor) = store.authorized_transaction_with_actor(
         session_id,
         TransactionBehavior::Deferred,
         gate(input.kind),
@@ -128,6 +128,9 @@ pub fn document_with<T>(
         DocumentKind::Closeout => {
             let (session, summary) = session_with_summary(&transaction, required_id(input)?)?
                 .ok_or_else(|| ApiError::new("not_found", "Cash session was not found."))?;
+            if matches!(session.status, RegisterStatus::Open) && !actor.is_admin {
+                return Err(ApiError::new("forbidden", "Owner permission is required."));
+            }
             documents::closeout_doc(&session, &summary, &today, language, zone)?
         }
         DocumentKind::Statement => {

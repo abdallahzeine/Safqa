@@ -328,6 +328,7 @@ export const ar: Strings = {
     needCode: 'اكتب رمز الاسترداد',
     recoverDone: 'تم تغيير كلمة مرور {username}. سجّل الدخول بكلمة المرور الجديدة.',
     waitSeconds: 'رموز خاطئة كثيرة. حاول مرة أخرى بعد {seconds} ثانية.',
+    passwordWaitSeconds: 'كلمات مرور خاطئة كثيرة. حاول مرة أخرى بعد {seconds} ثانية.',
     lockedTitle: 'الصندوق مقفل',
     lockedHint: '{username}، اكتب كلمة المرور للمتابعة.',
     unlock: 'فتح القفل',
@@ -437,6 +438,7 @@ export const ar: Strings = {
     formatAmount: (wire) => formatAmount(wire, 'ar'),
   },
   settingsPage: {
+    ownerOnly: 'صاحب المحل فقط يستطيع تغيير هذه الإعدادات.',
     languageLabel: 'لغة التطبيق',
     loadFailed: 'تعذّر تحميل الإعدادات.',
     unsaved: 'لديك تغييرات غير محفوظة.',
@@ -603,6 +605,7 @@ export const ar: Strings = {
     printClose: 'طباعة تقرير الإغلاق',
     history: 'سجل الجلسات',
     movements: 'الحركات النقدية',
+    openMovementsHidden: 'تظهر حركات الدرج المفتوح هنا بعد إغلاقه.',
     openNote: 'ملاحظة الفتح',
     closeNote: 'ملاحظة الإغلاق',
     confirmClose: 'تأكيد الإغلاق',
@@ -743,7 +746,7 @@ export const ar: Strings = {
     same_password: 'يجب أن تختلف كلمة المرور الجديدة عن الحالية.',
     recovery_unavailable: 'لا يوجد رمز استرداد لمالك نشط في هذا المتجر.',
     invalid_recovery_code: 'رمز الاسترداد غير صحيح.',
-    too_many_attempts: 'رموز خاطئة كثيرة. انتظر قليلاً ثم حاول مرة أخرى.',
+    too_many_attempts: 'محاولات خاطئة كثيرة. انتظر قليلاً ثم حاول مرة أخرى.',
   },
   recovery: {
     missing_database: 'ملف بيانات المحل غير موجود. استعد نسخة احتياطية.',

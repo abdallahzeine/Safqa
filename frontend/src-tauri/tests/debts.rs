@@ -274,6 +274,12 @@ fn a_cashier_can_collect_cash_on_a_manual_debt_and_it_counts_in_the_drawer() {
     let saved = debt_now(&mut shop, debt);
     assert_eq!(saved["remaining_balance"], "30.00");
     assert_eq!(saved["payments"], json!([received["payment"]]));
+    assert_eq!(
+        shop.call("register_current", json!({}))
+            .expect("register_current")["summary"],
+        Value::Null
+    );
+    shop.login(OWNER, OWNER_PASSWORD);
     let drawer = shop
         .call("register_current", json!({}))
         .expect("register_current");

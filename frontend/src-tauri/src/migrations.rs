@@ -61,7 +61,13 @@ pub const MIGRATIONS: &[Migration] = &[
         sha256: "34dc4aa8c7507efe99bcebdb564dc22761aeb3c48bf8e0cd4bb15ddde37551ab",
         sql: include_str!("../migrations/0009_sale_status.sql"),
     },
+    Migration {
+        version: 10,
+        name: "0010_password_attempts.sql",
+        sha256: "ce18817a7b6285804e39596e43cae9163df7349138b5b6f8c14a0a9281451467",
+        sql: include_str!("../migrations/0010_password_attempts.sql"),
+    },
 ];
 
-pub const SCHEMA_VERSION: u32 = 9;
+pub const SCHEMA_VERSION: u32 = 10;
 pub const APPLICATION_ID: i64 = 0x53465141;

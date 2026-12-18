@@ -240,3 +240,23 @@ test('known refusals name the amount or the name from the details', async () => 
   const plain = await refusal({ code: 'validation' })
   expect(errorMessage(plain, en)).toBe(en.errors.validation)
 })
+
+test('auth_login and auth_unlock accept too_many_attempts with retry_after_seconds and generic text does not say codes', async () => {
+  const waitPayload = {
+    code: 'too_many_attempts',
+    message: 'Too many wrong passwords. Wait before trying again.',
+    details: { retry_after_seconds: 30 },
+  }
+  fake.fail('auth_login', waitPayload)
+  const loginErr = await api.login('owner', 'password1').catch((reason: unknown) => reason)
+  expect(apiErrorCode(loginErr)).toBe('too_many_attempts')
+  expect(retryAfterSeconds(loginErr)).toBe(30)
+  expect(errorMessage(loginErr, en)).toBe('Too many wrong tries. Wait a moment and try again.')
+  expect(errorMessage(loginErr, ar)).toBe('محاولات خاطئة كثيرة. انتظر قليلاً ثم حاول مرة أخرى.')
+
+  setSession(OWNER_SESSION)
+  fake.fail('auth_unlock', waitPayload)
+  const unlockErr = await api.unlock('password1').catch((reason: unknown) => reason)
+  expect(apiErrorCode(unlockErr)).toBe('too_many_attempts')
+  expect(retryAfterSeconds(unlockErr)).toBe(30)
+})
