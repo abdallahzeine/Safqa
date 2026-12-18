@@ -1417,7 +1417,6 @@ fn a_cashier_cannot_change_any_shop_setting() {
 
 // docs/level-understanding.md — "What the owner does -> 4. See sales" (Who: owner)
 #[test]
-#[ignore = "spec mismatch: spec says only owner sees/prints sales reports, but backend allows cashiers"]
 fn a_cashier_cannot_view_or_print_sales_reports() {
     let mut shop = Shop::new();
     shop.add_cashier("mona");
@@ -1445,7 +1444,6 @@ fn a_cashier_cannot_view_or_print_sales_reports() {
 
 // docs/level-understanding.md — "What the owner does -> 2. See who owes money" ("The owner can also add a debt by hand ... and print a statement for the customer.")
 #[test]
-#[ignore = "spec mismatch: spec says owner prints customer statements, but backend allows cashiers"]
 fn a_cashier_cannot_print_a_customer_statement() {
     let mut shop = Shop::new();
     let cust_id = shop

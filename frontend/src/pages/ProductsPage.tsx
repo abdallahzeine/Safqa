@@ -9,8 +9,9 @@ import { useEmptyText } from '../components/useEmptyText';
 import { Async, Badge, Button, Field, Modal, TableBox } from '../components/ui';
 import { useDebounced, useLoad } from '../hooks';
 import { useLanguage } from '../i18n/useLanguage';
+import { useShopSettings } from '../settings/ShopSettingsProvider';
 import type { Language } from '../i18n/types';
-import { formatDay, localOffsetMinutes } from '../utils/dates';
+import { formatDay } from '../utils/dates';
 import { formatCents, formatMoney } from '../utils/format';
 import { wireToCents } from '../utils/money';
 import {
@@ -79,7 +80,7 @@ function variantNamesText(product: Product): string {
 
 export default function ProductsPage() {
   const { t, lang, currency } = useLanguage();
-  const offsetMinutes = localOffsetMinutes();
+  const { settings } = useShopSettings();
   const { isAdmin } = useAuth();
   const { showError, showWarning, clearError } = useBanner();
   const emptyMessage = useEmptyText();
@@ -332,7 +333,7 @@ export default function ProductsPage() {
                       {product.is_active ? t.status.active : t.status.inactive}
                     </Badge>
                   </td>
-                  <td className="whitespace-nowrap text-xs opacity-70"><bdi dir="ltr">{formatDay(product.created_at, offsetMinutes)}</bdi></td>
+                  <td className="whitespace-nowrap text-xs opacity-70"><bdi dir="ltr">{formatDay(product.created_at, settings.timeZone)}</bdi></td>
                   {isAdmin && (
                     <td>
                       <div className="flex justify-end gap-2">

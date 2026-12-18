@@ -13,7 +13,8 @@ import { useEmptyText } from '../components/useEmptyText';
 import { Async, Badge, Button, EmptyBox, Field, Modal, PageHeader, Panel, Stat, Stats, TableBox } from '../components/ui';
 import { useLoad } from '../hooks';
 import { useLanguage } from '../i18n/useLanguage';
-import { formatDateTime, localOffsetMinutes } from '../utils/dates';
+import { useShopSettings } from '../settings/ShopSettingsProvider';
+import { formatDateTime } from '../utils/dates';
 import { formatMoney } from '../utils/format';
 import { formatWire, parseMoney, wireToCents } from '../utils/money';
 
@@ -26,8 +27,8 @@ interface RegisterData {
   history: RegisterSession[];
 }
 
-function closeoutRequest(id: RegisterSession['id'], offsetMinutes: number) {
-  return { kind: 'closeout', id, utc_offset_minutes: offsetMinutes } satisfies DocumentRequest;
+function closeoutRequest(id: RegisterSession['id']) {
+  return { kind: 'closeout', id } satisfies DocumentRequest;
 }
 
 function toneOfCents(cents: number): Tone {
@@ -47,7 +48,7 @@ function whoText(username: string | null): string {
 
 export default function RegisterPage({ openPrinterSettings }: PrinterSettingsLink) {
   const { t, lang, currency } = useLanguage();
-  const offsetMinutes = localOffsetMinutes();
+  const { settings } = useShopSettings();
   const { recorder } = useAuth();
   const { showError, clearError } = useBanner();
   const printing = useDocumentPrint();
@@ -92,8 +93,8 @@ export default function RegisterPage({ openPrinterSettings }: PrinterSettingsLin
   const [receiptSessionId, setReceiptSessionId] = useState<RegisterSession['id'] | null>(null);
   const closeout = useMemo(() => {
     const id = receiptSessionId ?? data.history.find((entry) => entry.status === 'closed')?.id;
-    return id === undefined ? null : closeoutRequest(id, offsetMinutes);
-  }, [receiptSessionId, data, offsetMinutes]);
+    return id === undefined ? null : closeoutRequest(id);
+  }, [receiptSessionId, data]);
 
   // Typed text → cents. A movement must be above zero.
   const movCents = parseMoney(movAmount);
@@ -177,7 +178,7 @@ export default function RegisterPage({ openPrinterSettings }: PrinterSettingsLin
       const reply = await api.closeRegister(session.id, formatWire(countedCents), closeNote.trim() || undefined);
       // The close-out summary that opens next is the confirmation.
       setCloseDialog(false);
-      setClosed(closeoutRequest(reply.session.id, offsetMinutes));
+      setClosed(closeoutRequest(reply.session.id));
       setReceiptSessionId(null);
       await reload();
     } catch (err) {
@@ -238,14 +239,14 @@ export default function RegisterPage({ openPrinterSettings }: PrinterSettingsLin
                 </h3>
                 <div className="flex flex-wrap gap-x-6 gap-y-1 pt-2 text-sm">
                   <span className="opacity-70">
-                    {t.register.openedAt}: <bdi dir="ltr">{formatDateTime(lastSession.opened_at, offsetMinutes)}</bdi>
+                    {t.register.openedAt}: <bdi dir="ltr">{formatDateTime(lastSession.opened_at, settings.timeZone)}</bdi>
                   </span>
                   <span className="opacity-70">
                     {t.register.openedBy}: {whoText(lastSession.opened_by_username)}
                   </span>
                   {lastSession.closed_at !== null && (
                     <span className="opacity-70">
-                      {t.register.closedAt}: <bdi dir="ltr">{formatDateTime(lastSession.closed_at, offsetMinutes)}</bdi>
+                      {t.register.closedAt}: <bdi dir="ltr">{formatDateTime(lastSession.closed_at, settings.timeZone)}</bdi>
                     </span>
                   )}
                   {lastSession.closed_at !== null && (
@@ -286,7 +287,7 @@ export default function RegisterPage({ openPrinterSettings }: PrinterSettingsLin
             actions={<Badge code="open">{t.status.open}</Badge>}
           >
             <p className="text-xs opacity-70">
-              {t.register.openedAt}: <bdi dir="ltr">{formatDateTime(session.opened_at, offsetMinutes)}</bdi> · {t.register.openedBy}: {whoText(session.opened_by_username)}
+              {t.register.openedAt}: <bdi dir="ltr">{formatDateTime(session.opened_at, settings.timeZone)}</bdi> · {t.register.openedBy}: {whoText(session.opened_by_username)}
             </p>
             <Stats>
               <Stat title={t.register.opening} value={money(session.opening_float)} />
@@ -334,7 +335,7 @@ export default function RegisterPage({ openPrinterSettings }: PrinterSettingsLin
                 <tbody>
                   {movements.data.map((m) => (
                     <tr key={m.id}>
-                      <td className="text-xs"><bdi dir="ltr">{formatDateTime(m.occurred_at, offsetMinutes)}</bdi></td>
+                      <td className="text-xs"><bdi dir="ltr">{formatDateTime(m.occurred_at, settings.timeZone)}</bdi></td>
                       <td>
                         <Badge code={m.kind}>{movementKindLabel(m.kind)}</Badge>
                       </td>
@@ -372,18 +373,18 @@ export default function RegisterPage({ openPrinterSettings }: PrinterSettingsLin
                 <tbody>
                   {history.map((s) => {
                     const tone = diffTone(s.difference);
-                    const input = closeoutRequest(s.id, offsetMinutes);
+                    const input = closeoutRequest(s.id);
                     return (
                       <tr key={s.id} className={s.id === movementsId ? 'bg-base-200' : ''}>
                         <td className="font-mono">#{s.id}</td>
                         <td className="text-xs">
-                          <bdi dir="ltr">{formatDateTime(s.opened_at, offsetMinutes)}</bdi>
+                          <bdi dir="ltr">{formatDateTime(s.opened_at, settings.timeZone)}</bdi>
                           <div className="opacity-70">
                             {t.register.openedBy}: {whoText(s.opened_by_username)}
                           </div>
                         </td>
                         <td className="text-xs">
-                          {s.closed_at ? <bdi dir="ltr">{formatDateTime(s.closed_at, offsetMinutes)}</bdi> : '—'}
+                          {s.closed_at ? <bdi dir="ltr">{formatDateTime(s.closed_at, settings.timeZone)}</bdi> : '—'}
                           {s.closed_at && (
                             <div className="opacity-70">
                               {t.register.closedBy}: {whoText(s.closed_by_username)}

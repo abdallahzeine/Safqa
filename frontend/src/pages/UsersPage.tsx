@@ -6,14 +6,15 @@ import { useEmptyText } from '../components/useEmptyText';
 import { Async, Badge, Button, EmptyBox, Modal, Panel, TableBox } from '../components/ui';
 import { useLoad } from '../hooks';
 import { useLanguage } from '../i18n/useLanguage';
+import { useShopSettings } from '../settings/ShopSettingsProvider';
 import { auditSentence } from '../utils/auditSentence';
-import { formatDateTime, localOffsetMinutes } from '../utils/dates';
+import { formatDateTime } from '../utils/dates';
 
 type Role = PosUser['role'];
 
 export default function UsersPage() {
   const { t } = useLanguage();
-  const offsetMinutes = localOffsetMinutes();
+  const { settings } = useShopSettings();
   const { isAdmin, user, logout } = useAuth();
   const { showError, showWarning, clearError } = useBanner();
   const emptyMessage = useEmptyText();
@@ -240,7 +241,7 @@ export default function UsersPage() {
               <tbody>
                 {audit.data.map((a) => (
                   <tr key={a.id}>
-                    <td className="text-xs whitespace-nowrap"><bdi dir="ltr">{formatDateTime(a.occurred_at, offsetMinutes)}</bdi></td>
+                    <td className="text-xs whitespace-nowrap"><bdi dir="ltr">{formatDateTime(a.occurred_at, settings.timeZone)}</bdi></td>
                     <td><bdi>{a.username ?? '—'}</bdi></td>
                     <td>{auditSentence(a, t)}</td>
                   </tr>

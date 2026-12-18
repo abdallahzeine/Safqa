@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { pickLanguage, readShopSettings, settingsChanges } from './shopSettings'
+import { DEFAULT_TIME_ZONE, dayEndChoices, pickLanguage, readShopSettings, settingsChanges, timeZoneChoices } from './shopSettings'
 
 test('legacy settings with missing or invalid values use the shop defaults', () => {
   expect(readShopSettings([
@@ -19,6 +19,8 @@ test('legacy settings with missing or invalid values use the shop defaults', () 
     paperWidth: '80',
     autoPrint: false,
     idleLockMinutes: 10,
+    timeZone: 'Asia/Damascus',
+    dayEndsAt: '00:00',
   })
 })
 
@@ -41,6 +43,8 @@ test('switching receipt printer and language sends only the changed shop setting
     paperWidth: '58',
     autoPrint: true,
     idleLockMinutes: 10,
+    timeZone: 'Asia/Damascus',
+    dayEndsAt: '00:00',
   })
   expect(settingsChanges(before, {
     ...before,
@@ -67,4 +71,48 @@ test('the idle lock time is whole minutes from 1 to 60, 10 by default, and is sa
   for (const bad of ['0', '61', '1.5', 'ten', '']) expect(read(bad)).toBe(10)
   const before = readShopSettings([])
   expect(settingsChanges(before, { ...before, idleLockMinutes: 15 })).toEqual({ idle_lock_minutes: '15' })
+})
+
+test('the shop time zone is a zone name the browser knows, Asia/Damascus when missing or unknown', () => {
+  const read = (value: string) => readShopSettings([{ key: 'time_zone', value }]).timeZone
+  expect(DEFAULT_TIME_ZONE).toBe('Asia/Damascus')
+  expect(readShopSettings([]).timeZone).toBe(DEFAULT_TIME_ZONE)
+  expect(read('America/New_York')).toBe('America/New_York')
+  expect(read('UTC')).toBe('UTC')
+  for (const bad of ['Mars/Base', '', 'not a zone']) expect(read(bad)).toBe(DEFAULT_TIME_ZONE)
+  const before = readShopSettings([])
+  expect(settingsChanges(before, { ...before, timeZone: 'Europe/Paris' })).toEqual({ time_zone: 'Europe/Paris' })
+})
+
+test('the day end is HH:MM from 00:00 to 06:00, 00:00 when missing or invalid', () => {
+  const read = (value: string) => readShopSettings([{ key: 'day_ends_at', value }]).dayEndsAt
+  expect(readShopSettings([]).dayEndsAt).toBe('00:00')
+  for (const good of ['00:00', '01:30', '01:15', '05:59', '06:00']) expect(read(good)).toBe(good)
+  for (const bad of ['06:01', '07:00', '6:00', '24:00', '01:60', '0100', '01:5', '١٠:٠٠', '']) expect(read(bad)).toBe('00:00')
+  const before = readShopSettings([])
+  expect(settingsChanges(before, { ...before, dayEndsAt: '02:00' })).toEqual({ day_ends_at: '02:00' })
+})
+
+test('unchanged time zone and day end are not sent', () => {
+  const before = readShopSettings([
+    { key: 'time_zone', value: 'Asia/Beirut' },
+    { key: 'day_ends_at', value: '03:30' },
+  ])
+  expect(settingsChanges(before, before)).toEqual({})
+  expect(settingsChanges(before, { ...before, shopName: 'Corner' })).toEqual({ shop_name: 'Corner' })
+})
+
+test('the time zone list is the browser list, with a saved zone it does not list kept at the top', () => {
+  const zones = timeZoneChoices('Asia/Damascus')
+  expect(zones).toContain('Asia/Damascus')
+  expect(zones).toContain('America/New_York')
+  expect(timeZoneChoices('Etc/Saved')).toEqual(['Etc/Saved', ...Intl.supportedValuesOf('timeZone')])
+})
+
+test('the day end list runs every half hour from 00:00 to 06:00, with a saved odd time kept in place', () => {
+  const standard = dayEndChoices('00:00')
+  expect(standard).toHaveLength(13)
+  expect(standard.slice(0, 4)).toEqual(['00:00', '00:30', '01:00', '01:30'])
+  expect(standard.at(-1)).toBe('06:00')
+  expect(dayEndChoices('01:15')).toEqual([...standard.slice(0, 3), '01:15', ...standard.slice(3)])
 })

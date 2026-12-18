@@ -116,7 +116,7 @@ export function Field({
   );
 }
 
-/** Single-choice button group: native radios styled as joined daisyUI buttons. */
+/** Single-choice button group: native radios styled as joined daisyUI buttons. A null `value` leaves every button unchosen. */
 export function Choice<T extends string>({
   value,
   options,
@@ -124,7 +124,7 @@ export function Choice<T extends string>({
   className = '',
   itemClass = 'btn-sm',
 }: {
-  value: T;
+  value: T | null;
   options: { id: T; label: string }[];
   onChange: (id: T) => void;
   className?: string;

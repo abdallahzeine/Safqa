@@ -30,7 +30,6 @@ import {
 } from '../utils/checkout';
 import CustomerPicker from '../components/CustomerPicker';
 import type { CustomerAccount } from '../utils/customerNames';
-import { localOffsetMinutes } from '../utils/dates';
 import { drawerNotice } from '../utils/drawerNotice';
 import { formatAmount, formatCents, formatMoney } from '../utils/format';
 import { formatWire, lineTotal, wireToCents } from '../utils/money';
@@ -383,7 +382,7 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
 
   // The sale is saved (or was found saved): show it, empty the cart, print if the shop wants that.
   function finishSale(result: CheckoutResult) {
-    const receipt: DocumentRequest = { kind: 'receipt', id: result.sale.id, utc_offset_minutes: localOffsetMinutes() };
+    const receipt: DocumentRequest = { kind: 'receipt', id: result.sale.id };
     setLastSale({ orderNumber: result.sale.order_number, receipt });
     clear();
     if (result.note === 'outside_shift') showWarning(t.sales.outsideShift);
@@ -426,14 +425,8 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
       setServerShortCents(wireToCents(err.failure.error.details.short_by));
       return;
     }
-    if (err instanceof DesktopInvokeError && err.failure.kind === 'backend' && err.failure.error.code === 'credit_limit') {
-      const { limit, balance } = err.failure.error.details;
-      setServerError(t.accounts.creditRefused.replace('{limit}', formatMoney(limit, lang, currency))
-        .replace('{balance}', formatMoney(balance, lang, currency)));
-      return;
-    }
     // The Pay panel is still open, so the refusal is said there.
-    setServerError(errorMessage(err, t));
+    setServerError(errorMessage(err, t, money));
   }
 
   async function savePayment(payment: SalePayment) {

@@ -10,9 +10,8 @@ import { Async, Button, ErrorAlert, Field, Modal, Panel } from '../components/ui
 import { useLoad } from '../hooks';
 import { useLanguage } from '../i18n/useLanguage';
 import { useShopSettings } from '../settings/ShopSettingsProvider';
-import { settingsChanges, type ShopSettings } from '../settings/shopSettings';
+import { dayEndChoices, settingsChanges, timeZoneChoices, type ShopSettings } from '../settings/shopSettings';
 import { currencyNeedsConfirm } from '../utils/currencyNeedsConfirm';
-import { localOffsetMinutes } from '../utils/dates';
 
 // The Save button sits in the bar at the bottom of the page, outside the form element, and points at it by this id.
 const FORM_ID = 'settings-form';
@@ -46,7 +45,7 @@ export default function SettingsPage({ openPrinterSettings }: PrinterSettingsLin
   const printing = useDocumentPrint();
   const fetchPrinters = useCallback(() => isAdmin ? api.printersList() : Promise.resolve([]), [isAdmin]);
   const printers = useLoad(fetchPrinters, []);
-  const testInput: DocumentRequest = { kind: 'test', utc_offset_minutes: localOffsetMinutes() };
+  const testInput: DocumentRequest = { kind: 'test' };
   // What the owner changed since the last load. The form is the saved settings plus these.
   const [edits, setEdits] = useState<Partial<ShopSettings>>({});
   const [saving, setSaving] = useState(false);
@@ -188,6 +187,27 @@ export default function SettingsPage({ openPrinterSettings }: PrinterSettingsLin
                   aria-invalid={emptyFields.idleLockMinutes === true}
                 />
               </Field>
+            </Panel>
+          )}
+
+          {isAdmin && (
+            <Panel title={t.settingsPage.timeTitle}>
+              <div className="grid gap-4 sm:grid-cols-2">
+                <Field label={t.settingsPage.timeZoneLabel}>
+                  <select className="select w-full" dir="ltr" aria-label={t.settingsPage.timeZoneLabel}
+                    value={form.timeZone} onChange={(e) => edit({ timeZone: e.target.value })}>
+                    {timeZoneChoices(form.timeZone).map((zone) => <option key={zone} value={zone}>{zone}</option>)}
+                  </select>
+                  <p className="text-sm text-base-content/70">{t.settingsPage.timeZoneHint}</p>
+                </Field>
+                <Field label={t.settingsPage.dayEndsLabel}>
+                  <select className="select w-full" dir="ltr" aria-label={t.settingsPage.dayEndsLabel}
+                    value={form.dayEndsAt} onChange={(e) => edit({ dayEndsAt: e.target.value })}>
+                    {dayEndChoices(form.dayEndsAt).map((time) => <option key={time} value={time}>{time}</option>)}
+                  </select>
+                  <p className="text-sm text-base-content/70">{t.settingsPage.dayEndsHint}</p>
+                </Field>
+              </div>
             </Panel>
           )}
 

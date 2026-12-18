@@ -7,7 +7,8 @@ import { useBanner } from '../components/useBanner';
 import RecoveryCodeNotice from '../components/RecoveryCodeNotice';
 import { Button, Field } from '../components/ui';
 import { useLanguage } from '../i18n/useLanguage';
-import { formatDateTime, localOffsetMinutes } from '../utils/dates';
+import { DEFAULT_TIME_ZONE } from '../settings/shopSettings';
+import { formatDateTime } from '../utils/dates';
 import { loginProblem } from '../utils/loginProblem';
 import { newPasswordProblem, recoveryFormProblem } from '../utils/passwordRules';
 import { takeRestored } from '../utils/restoredNotice';
@@ -297,7 +298,7 @@ export default function LoginPage({ forceChange = false }: { forceChange?: boole
   return (
     <AuthCard
       title={t.auth.login}
-      notice={restoredDate === null ? null : t.auth.restoredTo.replace('{date}', () => formatDateTime(restoredDate, localOffsetMinutes()))}
+      notice={restoredDate === null ? null : t.auth.restoredTo.replace('{date}', () => formatDateTime(restoredDate, DEFAULT_TIME_ZONE))}
       onSubmit={handleLogin}
       busy={busy}
       footer={

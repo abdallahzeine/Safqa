@@ -213,3 +213,30 @@ test('the cashier sees a warning when the daily backup fails and can open the fa
     vi.unstubAllGlobals()
   }
 })
+
+test('known refusals name the amount or the name from the details', async () => {
+  setSession(OWNER_SESSION)
+  const refusal = async (error: Record<string, unknown>) => {
+    fake.fail('products_list', { message: 'Refused.', ...error })
+    return api.allProducts().catch((reason: unknown) => reason)
+  }
+  const money = (wire: string) => `$${wire}`
+
+  const short = await refusal({ code: 'cash_short', details: { short_by: '5.00' } })
+  expect(errorMessage(short, en)).toBe('Not enough cash. 5.00 more is needed.')
+  expect(errorMessage(short, en, money)).toBe('Not enough cash. $5.00 more is needed.')
+
+  const duplicate = await refusal({ code: 'duplicate_name', details: { name: 'شاي' } })
+  expect(errorMessage(duplicate, en)).toBe('The name "شاي" is already used.')
+  expect(errorMessage(duplicate, ar)).toBe('الاسم «شاي» مستخدم من قبل.')
+
+  const tooLong = await refusal({ code: 'name_too_long', details: { max: 80 } })
+  expect(errorMessage(tooLong, en)).toBe('The name is too long. Use at most 80 characters.')
+
+  const limit = await refusal({ code: 'credit_limit', details: { limit: '100.00', balance: '90.00' } })
+  expect(errorMessage(limit, en, money))
+    .toBe('The sale would go over the credit limit. Limit $100.00, current balance $90.00.')
+
+  const plain = await refusal({ code: 'validation' })
+  expect(errorMessage(plain, en)).toBe(en.errors.validation)
+})

@@ -58,3 +58,10 @@ test('describes settings changes in plain words', () => {
   expect(sentence('update', 'setting', { key: 'mystery', from: 'a', to: 'b' }))
     .toBe('changed a setting');
 });
+
+test('describes the time zone and day end settings by name', () => {
+  expect(sentence('update', 'setting', { key: 'time_zone', from: 'Asia/Damascus', to: 'Europe/London' }))
+    .toBe('changed the shop time zone from Asia/Damascus to Europe/London');
+  expect(sentence('update', 'setting', { key: 'day_ends_at', from: '00:00', to: '02:00' }))
+    .toBe('changed the day end time from 00:00 to 02:00');
+});

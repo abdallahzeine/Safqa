@@ -1,7 +1,8 @@
 import { api } from '../api/client';
 import { useLoad } from '../hooks';
 import { useLanguage } from '../i18n/useLanguage';
-import { formatDateTime, localOffsetMinutes } from '../utils/dates';
+import { useShopSettings } from '../settings/ShopSettingsProvider';
+import { formatDateTime } from '../utils/dates';
 import { useEmptyText } from './useEmptyText';
 import { Async } from './ui';
 
@@ -13,7 +14,7 @@ const NO_COPIES: Copies = [];
 /** The daily copies the app keeps by itself, newest first (date and time of each). One tap picks one by its name. */
 export default function DailyCopiesList({ disabled, onPick }: { disabled: boolean; onPick: (name: string) => void }) {
   const { t } = useLanguage();
-  const offsetMinutes = localOffsetMinutes();
+  const { settings } = useShopSettings();
   const emptyMessage = useEmptyText();
   const { data, loading, error, reload } = useLoad(loadCopies, NO_COPIES);
 
@@ -29,7 +30,7 @@ export default function DailyCopiesList({ disabled, onPick }: { disabled: boolea
             {data.map((copy) => (
               <li key={copy.name}>
                 <button type="button" className="btn btn-block min-h-11 justify-start" disabled={disabled} onClick={() => onPick(copy.name)}>
-                  <bdi dir="ltr">{formatDateTime(copy.created_at, offsetMinutes)}</bdi>
+                  <bdi dir="ltr">{formatDateTime(copy.created_at, settings.timeZone)}</bdi>
                 </button>
               </li>
             ))}

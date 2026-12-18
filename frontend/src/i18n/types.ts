@@ -194,6 +194,23 @@ export interface Strings {
     payLater: string;
     collectedFromDebts: string;
     manualDebts: string;
+    cashier: string;
+    allCashiers: string;
+    shift: string;
+    noShift: string;
+    shiftOpen: string;
+    forCashier: string;
+    forShift: string;
+    forShiftNoUser: string;
+    byCashier: string;
+    orders: string;
+    sales: string;
+    returnCount: string;
+    returnsValue: string;
+    cashTaken: string;
+    cardTaken: string;
+    cashRefunded: string;
+    cardRefunded: string;
   };
   forms: {
     name: string;
@@ -376,6 +393,8 @@ export interface Strings {
       printer_name: string;
       paper_width: string;
       idle_lock_minutes: string;
+      time_zone: string;
+      day_ends_at: string;
     };
     arabic: string;
     english: string;
@@ -414,6 +433,11 @@ export interface Strings {
     idleTitle: string;
     idleLabel: string;
     idleHint: string;
+    timeTitle: string;
+    timeZoneLabel: string;
+    timeZoneHint: string;
+    dayEndsLabel: string;
+    dayEndsHint: string;
   };
   printing: {
     printer: string;
@@ -496,7 +520,6 @@ export interface Strings {
     reversed: string;
     destination: string;
     reason: string;
-    creditRefused: string;
     confirmReverse: string;
     confirmMerge: string;
   };
@@ -722,6 +745,9 @@ export const PAGE_IDS: PageId[] = [
   'failureLog',
 ];
 
+// Staff and reports are the owner's (spec: "See sales", "Add or change staff").
+const OWNER_ONLY_PAGES: PageId[] = ['users', 'reports'];
+
 export function canOpenPage(page: PageId, role: PosUser['role']): boolean {
-  return page !== 'users' || role === 'admin';
+  return role === 'admin' || !OWNER_ONLY_PAGES.includes(page);
 }

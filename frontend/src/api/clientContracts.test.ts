@@ -148,7 +148,7 @@ test('client contract: settings, receipt preview and printing send the owner ses
   const printer = { name: 'Till 80 mm', is_default: true }
   const settings = [{ key: 'printer_name', value: printer.name, updated_at: time }]
   const savedFooter = [{ key: 'receipt_footer', value: 'شكراً لزيارتكم', updated_at: time }]
-  const receipt = { kind: 'receipt', id: 41, utc_offset_minutes: 180 } satisfies Parameters<typeof api.getDocument>[0]
+  const receipt = { kind: 'receipt', id: 41 } satisfies Parameters<typeof api.getDocument>[0]
   const doc = { lines: [
     { type: 'text', text: 'بقالة الياسمين', align: 'center', size: 'large', bold: true },
     { type: 'row', label: 'الإجمالي', value: '7.05', bold: true },
@@ -350,6 +350,10 @@ test('client contract: history cancellation and the day report send the order an
     by_status: {},
     collections: { debt_payments: '0.00', sale_payments: '0.00', total: '0.00' },
     manual_debts: { count: 0, total: '0.00' },
+    cashier: null,
+    shift: null,
+    by_cashier: [],
+    cashiers: [{ id: 7, username: 'ali' }],
   }
   const date = { from_date: '2026-11-22', to_date: '2026-11-22' }
   const cancelInput = { id: 41, reason: 'Wrong size', client_reference: reference }
@@ -383,4 +387,100 @@ test('client contract: every payment history row says whether its sale or debt i
   expect(history.parse(rows.map((row, index) => ({ ...row, cancelled: index === 0 }))))
     .toMatchObject([{ cancelled: true }, { cancelled: false }])
   for (const row of rows) expect(history.safeParse([row]).success).toBe(false)
+})
+
+test('client contract: payment history sends the period and method and returns the rows', async () => {
+  setSession(sessionId)
+  const rows = [{
+    amount: '3.00', method: 'cash', occurred_at: time, recorded_by: 1,
+    id: 'sale-1', kind: 'sale', sale_id: 1, debt_id: null, customer_name: '', order_number: 1, cancelled: false,
+  }]
+  const input = { preset: 'today', method: 'cash' } as const
+  fake.reply('payments_history', rows)
+
+  await expect(api.paymentsHistory(input)).resolves.toEqual(rows)
+  expectOwnerRequest('payments_history', input)
+})
+
+test('document requests carry no caller time offset', () => {
+  const documentInput = commandSchemas.document_get.input
+
+  expect(documentInput.safeParse({ kind: 'receipt', id: 1, utc_offset_minutes: 180 }).success).toBe(false)
+  expect(documentInput.safeParse({ kind: 'receipt', id: 1 }).success).toBe(true)
+  expect(documentInput.safeParse({ kind: 'test' }).success).toBe(true)
+})
+
+test('client contract: the day end is 00:00 to 06:00 and the time zone is text', () => {
+  const input = commandSchemas.settings_save.input
+  const values = (change: Record<string, string>) => ({ values: change })
+
+  for (const good of ['00:00', '00:30', '05:59', '06:00']) {
+    expect(input.safeParse(values({ day_ends_at: good })).success, good).toBe(true)
+  }
+  for (const bad of ['06:01', '06:30', '07:00', '6:00', '24:00', '01:60', '']) {
+    expect(input.safeParse(values({ day_ends_at: bad })).success, bad).toBe(false)
+  }
+  expect(input.safeParse(values({ time_zone: 'Asia/Damascus', day_ends_at: '02:00' })).success).toBe(true)
+})
+
+test('client contract: a report is for a period or one shift, and may name one cashier', () => {
+  const input = commandSchemas.sales_report.input
+  const accepted = [{}, { preset: 'today' }, { shift_id: 3 }, { preset: 'today', cashier_id: 2 }, { shift_id: 3, cashier_id: 2 }]
+  const refused = [
+    { shift_id: 3, preset: 'today' },
+    { shift_id: 3, from_date: '2026-12-01' },
+    { shift_id: 3, to_date: '2026-12-01' },
+    { shift_id: 0 },
+    { cashier_id: 'mo' },
+  ]
+
+  for (const value of accepted) expect(input.safeParse(value).success, JSON.stringify(value)).toBe(true)
+  for (const value of refused) expect(input.safeParse(value).success, JSON.stringify(value)).toBe(false)
+})
+
+test('client contract: a shift report reply names the shift and counts each cashier', () => {
+  const output = commandSchemas.sales_report.output
+  const shift = { id: 3, opened_at: time, closed_at: null, opened_by_username: 'mo' }
+  const person = { id: 2, username: 'mo' }
+  const row = {
+    user_id: 2, username: 'mo', order_count: 2, total_sales: '20.00', return_count: 1, returns_total: '5.00',
+    cash_taken: '15.00', card_taken: '5.00', cash_refunded: '5.00', card_refunded: '0.00',
+  }
+  const reply = {
+    period_label: 'shift',
+    from_date: time,
+    to_date: '',
+    summary: {
+      total_sales: '20.00', order_count: 2, average_order: '10.00', total_items_sold: 2,
+      total_paid: '20.00', total_remaining: '0.00',
+    },
+    cancelled: { count: 0, total: '0.00' },
+    returns: { count: 1, total: '5.00', debt_reduced: '0.00', cash: '5.00', card: '0.00', other: '0.00' },
+    net_sales: '15.00',
+    best_sellers: [],
+    split: { cash: '15.00', card: '5.00', other: '0.00', pay_later: '0.00' },
+    by_status: { paid: '20.00' },
+    collections: { debt_payments: '0.00', sale_payments: '0.00', total: '0.00' },
+    manual_debts: { count: 0, total: '0.00' },
+    cashier: person,
+    shift,
+    // A person who was removed has no name and no id, but still has a row.
+    by_cashier: [row, { ...row, user_id: null, username: null }],
+    cashiers: [person, { id: 1, username: 'owner' }],
+  }
+
+  expect(output.parse(reply)).toEqual(reply)
+  expect(output.safeParse({ ...reply, shift: null, cashier: null, period_label: 'today' }).success).toBe(true)
+  expect(output.safeParse({ ...reply, period_label: 'someday' }).success).toBe(false)
+  expect(output.safeParse({ ...reply, by_cashier: [{ ...row, extra: 1 }] }).success).toBe(false)
+  expect(output.safeParse({ ...reply, by_cashier: [{ ...row, cash_taken: '15' }] }).success).toBe(false)
+  expect(output.safeParse({ ...reply, shift: { ...shift, opened_by_username: undefined } }).success).toBe(false)
+})
+
+test('client contract: a printed report can name a cashier or a shift', () => {
+  const documentInput = commandSchemas.document_get.input
+
+  expect(documentInput.safeParse({ kind: 'report', preset: 'today', cashier_id: 2 }).success).toBe(true)
+  expect(documentInput.safeParse({ kind: 'report', shift_id: 3 }).success).toBe(true)
+  expect(documentInput.safeParse({ kind: 'report', shift_id: 0 }).success).toBe(false)
 })

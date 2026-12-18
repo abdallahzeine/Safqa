@@ -43,7 +43,7 @@ function change(value: unknown): Change | null {
 
 const SETTING_KEYS = [
   'shop_name', 'language', 'currency', 'receipt_header', 'receipt_footer',
-  'auto_print', 'printer_name', 'paper_width', 'idle_lock_minutes',
+  'auto_print', 'printer_name', 'paper_width', 'idle_lock_minutes', 'time_zone', 'day_ends_at',
 ] as const;
 type SettingKey = (typeof SETTING_KEYS)[number];
 

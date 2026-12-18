@@ -15,6 +15,7 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { useLanguage } from '../i18n/useLanguage';
+import { useShopSettings } from '../settings/ShopSettingsProvider';
 import { BannerStack } from './Banner';
 import PendingBanner from './PendingBanner';
 import { useBanner } from './useBanner';
@@ -49,14 +50,14 @@ function PageIcon({ page }: { page: PageId }) {
 
 export default function Layout({ activePage, onNavigate, shopName, username, role, children }: LayoutProps) {
   const { t } = useLanguage();
+  const { settings } = useShopSettings();
   const { logout } = useAuth();
   const { clear: clearBanners } = useBanner();
   const [menuOpen, setMenuOpen] = useState(false);
   const menuButton = useRef<HTMLButtonElement>(null);
   const activeMenuItem = useRef<HTMLButtonElement>(null);
   const isSalesPage = activePage === 'sales';
-  const now = new Date();
-  const today = formatDay(now.toISOString(), -now.getTimezoneOffset());
+  const today = formatDay(new Date().toISOString(), settings.timeZone);
   const brandInitial = shopName.trim().charAt(0) || t.appName.charAt(0);
   const pages = PAGE_IDS.filter((page) => canOpenPage(page, role));
 

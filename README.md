@@ -93,12 +93,13 @@ cargo test
 
 ## Status
 
-Phases 1 to 5 of `ESSENTIALS-PLAN.md` are done:
+Phases 1 to 6 of `ESSENTIALS-PLAN.md` are done:
 
 1. Cash drawer
 2. Returns
 3. Customer accounts
 4. Backups
 5. Security
+6. Receipts and reports
 
-Phase 6, receipts and reports, is partly done. The app core is finished. The screens still need updating to show reports by cashier and shift and to use the shop time zone. Until then, one screen test fails.
+Phase 7 (speed) and Phase 8 (docs refresh) are next.

@@ -14,8 +14,9 @@ import { useEmptyText } from '../components/useEmptyText';
 import { Async, Badge, Button, Field, Modal, PageHeader, Panel, Row, Stat, Stats, TableBox } from '../components/ui';
 import { useDebounced, useLoad } from '../hooks';
 import { useLanguage } from '../i18n/useLanguage';
+import { useShopSettings } from '../settings/ShopSettingsProvider';
 import { remainingItems } from '../utils/returnAmounts';
-import { formatDateTime, localOffsetMinutes } from '../utils/dates';
+import { formatDateTime } from '../utils/dates';
 import { formatCents, formatMoney } from '../utils/format';
 import { sumCents, wireToCents } from '../utils/money';
 import { DEFAULT_PERIOD, periodParams } from '../utils/period';
@@ -35,7 +36,7 @@ const FILTER_PARAMS: Record<Exclude<SaleFilter, 'all'>, Pick<SaleParams, 'status
 
 export default function HistoryPage({ openPrinterSettings }: PrinterSettingsLink) {
   const { t, lang, currency } = useLanguage();
-  const offsetMinutes = localOffsetMinutes();
+  const { settings } = useShopSettings();
   const { isAdmin, recorder } = useAuth();
   const { ready, waiting, check } = usePending();
   const { clearError } = useBanner();
@@ -55,7 +56,7 @@ export default function HistoryPage({ openPrinterSettings }: PrinterSettingsLink
   function openReceipt(sale: Sale) {
     setReceipt({
       orderNumber: sale.order_number,
-      input: { kind: 'receipt', id: sale.id, utc_offset_minutes: offsetMinutes },
+      input: { kind: 'receipt', id: sale.id },
     });
   }
 
@@ -203,7 +204,7 @@ export default function HistoryPage({ openPrinterSettings }: PrinterSettingsLink
                   <td className="font-mono font-bold">
                     <span className={sale.is_cancelled ? 'text-error line-through' : ''}>#{sale.order_number}</span>
                   </td>
-                  <td className="text-xs"><bdi dir="ltr">{formatDateTime(sale.occurred_at, offsetMinutes)}</bdi></td>
+                  <td className="text-xs"><bdi dir="ltr">{formatDateTime(sale.occurred_at, settings.timeZone)}</bdi></td>
                   <td>{sale.items.length}</td>
                   <td className="font-bold">{money(sale.total)}</td>
                   <td>
@@ -279,7 +280,7 @@ export default function HistoryPage({ openPrinterSettings }: PrinterSettingsLink
             </div>
           )}
           <p className="mt-2 text-xs opacity-70">
-            <bdi dir="ltr">{formatDateTime(selectedSale.occurred_at, offsetMinutes)}</bdi> · {t.historyPage.cashier}: {cashierOf(selectedSale)}
+            <bdi dir="ltr">{formatDateTime(selectedSale.occurred_at, settings.timeZone)}</bdi> · {t.historyPage.cashier}: {cashierOf(selectedSale)}
           </p>
 
           <div className="divider" />
@@ -326,7 +327,7 @@ export default function HistoryPage({ openPrinterSettings }: PrinterSettingsLink
           {selectedSale.returns.map((entry) => (
             <div key={entry.id} className="mt-3 space-y-2 rounded-box bg-base-200 p-3 text-sm">
               <Row label={entry.is_cancel ? t.status.cancelled : t.returns.title}>
-                <bdi dir="ltr">{formatDateTime(entry.occurred_at, offsetMinutes)}</bdi>
+                <bdi dir="ltr">{formatDateTime(entry.occurred_at, settings.timeZone)}</bdi>
               </Row>
               <Row label={t.returns.reason}><bdi>{entry.reason}</bdi></Row>
               {entry.lines.map((line) => {
@@ -338,7 +339,7 @@ export default function HistoryPage({ openPrinterSettings }: PrinterSettingsLink
               <Row label={t.returns.value}>{money(entry.total)}</Row>
               <Button className="btn-xs" onClick={() => setReceipt({
                 orderNumber: selectedSale.order_number,
-                input: { kind: 'return_receipt', id: entry.id, utc_offset_minutes: offsetMinutes },
+                input: { kind: 'return_receipt', id: entry.id },
               })}>{t.returns.receipt}</Button>
             </div>
           ))}

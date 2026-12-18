@@ -335,8 +335,29 @@ const receipt = z.strictObject({ receipt: text, width: z.literal(32), printed: z
 const preset = z.enum(['today', 'this_week', 'this_month', 'allTime'])
 const reportDate = utcMicrosSchema.or(z.literal(''))
 const countAndTotal = z.strictObject({ count, total: wireMoneySchema })
+const reportPerson = z.strictObject({ id: idSchema, username: text })
+const reportShift = z.strictObject({
+  id: idSchema,
+  opened_at: utcMicrosSchema,
+  closed_at: utcMicrosSchema.nullable(),
+  opened_by_username: nullableText,
+})
+// What one person did in the report's bounds. A removed person has no id and no name.
+// Every figure is a sum of stored amounts that cannot be negative.
+const cashierTotals = z.strictObject({
+  user_id: nullableId,
+  username: nullableText,
+  order_count: count,
+  total_sales: wireMoneySchema,
+  return_count: count,
+  returns_total: wireMoneySchema,
+  cash_taken: wireMoneySchema,
+  card_taken: wireMoneySchema,
+  cash_refunded: wireMoneySchema,
+  card_refunded: wireMoneySchema,
+})
 const salesReport = z.strictObject({
-  period_label: preset.or(z.literal('custom')),
+  period_label: preset.or(z.enum(['custom', 'shift'])),
   from_date: reportDate,
   to_date: reportDate,
   summary: z.strictObject({
@@ -376,6 +397,12 @@ const salesReport = z.strictObject({
     total: wireMoneySchema,
   }),
   manual_debts: countAndTotal,
+  // The person the report is limited to, and the drawer session it covers (null for a period).
+  cashier: reportPerson.nullable(),
+  shift: reportShift.nullable(),
+  by_cashier: cashierTotals.array(),
+  // Every user, for the cashier filter.
+  cashiers: reportPerson.array(),
 })
 
 // A document is a list of lines that Rust builds; the screen and the printer draw the same list.
@@ -543,6 +570,8 @@ const productSave = z.strictObject({
 const setActive = byId.extend({ is_active: flag })
 const forceDelete = byId.extend({ force: flag.optional() })
 const setupValues = z.strictObject({ shop_name: text, language, currency: text })
+// The shop's business day ends at "HH:MM" from "00:00" to "06:00". Rust checks the same rule.
+export const dayEndPattern = /^(?:0[0-5]:[0-5]\d|06:00)$/
 const settingsSave = z.strictObject({
   values: setupValues.partial().extend({
     receipt_header: text.optional(),
@@ -553,6 +582,9 @@ const settingsSave = z.strictObject({
     paper_width: z.enum(['58', '80']).optional(),
     // Whole minutes, 1 to 60.
     idle_lock_minutes: text.regex(/^(?:[1-9]|[1-5]\d|60)$/).optional(),
+    // An IANA zone name, such as "Asia/Damascus". Rust checks the name against its own list.
+    time_zone: text.optional(),
+    day_ends_at: text.regex(dayEndPattern).optional(),
   }),
 })
 const auditFilter = z.strictObject({
@@ -573,8 +605,18 @@ const period = z.strictObject({
     || (value.from_date === undefined && value.to_date === undefined),
   { message: 'Use a preset or explicit bounds.' },
 )
+// A report covers a period or one drawer session (`shift_id`), optionally for one cashier.
+const reportInput = period.safeExtend({
+  cashier_id: idSchema.optional(),
+  shift_id: idSchema.optional(),
+}).refine(
+  value => value.shift_id === undefined
+    || (value.preset === undefined && value.from_date === undefined && value.to_date === undefined),
+  { message: 'Use a shift or a period.' },
+)
 // A receipt takes a sale `id`, a close-out a drawer `id`, a statement the `customer`, and a
-// report a period. A test print only needs `utc_offset_minutes`, the PC clock's distance east of UTC.
+// report a period or a shift, and optionally a cashier. A test print needs only the kind.
+// Times use the shop's time zone.
 const documentGet = z.strictObject({
   customer_id: idSchema.optional(),
   kind: z.enum(['receipt', 'return_receipt', 'closeout', 'statement', 'report', 'test']),
@@ -583,7 +625,8 @@ const documentGet = z.strictObject({
   preset: preset.optional(),
   from_date: text.optional(),
   to_date: text.optional(),
-  utc_offset_minutes: z.int().min(-840).max(840),
+  cashier_id: idSchema.optional(),
+  shift_id: idSchema.optional(),
 })
 const saleFilter = period.safeExtend({
   search: text.optional(),
@@ -782,7 +825,7 @@ export const commandSchemas = {
   cash_movement_create: authenticatedCommand(cashMovementCreate, cashMovementCreated),
   register_receipt: authenticatedCommand(byId, receipt),
   payments_history: authenticatedCommand(paymentFilter, unifiedPayment.array()),
-  sales_report: authenticatedCommand(period, salesReport),
+  sales_report: authenticatedCommand(reportInput, salesReport),
   document_get: authenticatedCommand(documentGet, doc),
   printers_list: authenticatedCommand(empty, printerInfo.array()),
   print_document: authenticatedCommand(documentGet, printed),

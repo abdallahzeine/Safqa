@@ -40,9 +40,7 @@ export type ProductVariant = Variant
 
 /** Every code a screen can get from `apiErrorCode`. */
 export type ErrorCode = ApiError['code'] | 'invalid_response' | 'invalid_request' | 'stale_recorder'
-type FormErrorCode = 'cash_short' | 'duplicate_name' | 'name_too_long'
-export type ErrorMessages = Record<Exclude<ErrorCode, FormErrorCode>, string>
-  & Partial<Record<FormErrorCode, string>>
+export type ErrorMessages = Record<ErrorCode, string>
 
 // ---------------------------------------------------------------- errors
 
@@ -55,13 +53,37 @@ export function apiErrorCode(err: unknown): ErrorCode {
   return 'internal'
 }
 
-/** The message to show for an error, in the user's language. */
-export function errorMessage(err: unknown, t: { errors: ErrorMessages }): string {
-  const code = apiErrorCode(err)
-  if (code === 'cash_short' || code === 'duplicate_name' || code === 'name_too_long') {
-    return t.errors[code] ?? t.errors.validation
+/**
+ * The message to show for an error, in the user's language. Known refusals name the
+ * amount or the name Rust sent. `money` writes an amount the screen's way; without it
+ * the plain amount (for example "5.00") is shown.
+ */
+export function errorMessage(
+  err: unknown,
+  t: { errors: ErrorMessages },
+  money: (wire: string) => string = (wire) => wire,
+): string {
+  if (err instanceof DesktopInvokeError && err.failure.kind === 'backend') {
+    const { error } = err.failure
+    switch (error.code) {
+      case 'cash_short':
+        return fillText(t.errors.cash_short, { short_by: money(error.details.short_by) })
+      case 'duplicate_name':
+        return fillText(t.errors.duplicate_name, { name: error.details.name })
+      case 'name_too_long':
+        return fillText(t.errors.name_too_long, { max: String(error.details.max) })
+      case 'credit_limit':
+        return fillText(t.errors.credit_limit, {
+          limit: money(error.details.limit),
+          balance: money(error.details.balance),
+        })
+    }
   }
-  return t.errors[code] ?? t.errors.internal
+  return t.errors[apiErrorCode(err)] ?? t.errors.internal
+}
+
+function fillText(template: string, fields: Record<string, string>): string {
+  return template.replace(/\{(\w+)\}/g, (match, key: string) => fields[key] ?? match)
 }
 
 /** How long Rust asked to wait before the next recovery try, or null for any other error. */
@@ -278,6 +300,7 @@ export const api = {
 
   // Debts and customer payments (creating them goes through the recorder)
   allDebts: (params: CommandInput<'debts_list'> = {}) => authed('debts_list', params),
+  paymentsHistory: (input: CommandInput<'payments_history'> = {}) => authed('payments_history', input),
   getDebt: (id: number) => authed('debt_get', { id }),
   updateDebt: (id: number, data: Omit<CommandInput<'debt_update'>, 'id'>) =>
     authed('debt_update', { id, ...data }),
@@ -298,7 +321,7 @@ export const api = {
     authed('register_close', note ? { id, counted_total: countedTotal, note } : { id, counted_total: countedTotal }),
 
   // Reports
-  getSalesReport: (period: CommandInput<'sales_report'> = {}) => authed('sales_report', period),
+  getSalesReport: (input: CommandInput<'sales_report'> = {}) => authed('sales_report', input),
 
   // Documents (receipt, close-out, statement, report), built by Rust
   getDocument: (input: CommandInput<'document_get'>) => authed('document_get', input),

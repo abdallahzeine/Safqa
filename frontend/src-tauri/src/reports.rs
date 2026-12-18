@@ -122,7 +122,7 @@ pub fn sales_report(
     now: UtcMicros,
 ) -> Result<SalesReport> {
     let (transaction, _) =
-        store.authorized_transaction(session_id, TransactionBehavior::Deferred, Gate::Staff)?;
+        store.authorized_transaction(session_id, TransactionBehavior::Deferred, Gate::Admin)?;
     let clock = settings::shop_clock(&transaction)?;
     let report = report_for(&transaction, input, now, clock)?;
     transaction.commit()?;

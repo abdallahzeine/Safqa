@@ -1,6 +1,7 @@
 import { useId } from 'react';
 import { useLanguage } from '../i18n/useLanguage';
-import type { DatePick } from '../utils/dates';
+import { useShopSettings } from '../settings/ShopSettingsProvider';
+import { yearInZone, type DatePick } from '../utils/dates';
 import { pickedRange, type Period, type Preset } from '../utils/period';
 import { Choice, Field } from './ui';
 
@@ -48,14 +49,27 @@ function DateFields({
   );
 }
 
-/** Period presets and a custom date range, shared by History and Reports. */
-export function PeriodFilter({ value, onChange }: { value: Period; onChange: (next: Period) => void }) {
+/**
+ * Period presets and a custom date range, shared by History and Reports. With `unset`, no period
+ * applies right now (Reports is showing one shift): no button looks chosen and the dates are hidden,
+ * and choosing a button brings the period back.
+ */
+export function PeriodFilter({
+  value,
+  onChange,
+  unset = false,
+}: {
+  value: Period;
+  onChange: (next: Period) => void;
+  unset?: boolean;
+}) {
   const { t } = useLanguage();
+  const { settings } = useShopSettings();
   const messageId = useId();
-  const isCustom = value.preset === 'custom';
+  const isCustom = !unset && value.preset === 'custom';
   const range = isCustom ? pickedRange(value.from, value.to) : null;
   const error = range && 'error' in range ? t.dateRange[range.error] : null;
-  const currentYear = new Date().getFullYear();
+  const currentYear = yearInZone(new Date(), settings.timeZone);
   const firstYear = Math.min(2020, currentYear);
   const years = Array.from({ length: currentYear + 2 - firstYear }, (_, index) => {
     const year = firstYear + index;
@@ -66,7 +80,7 @@ export function PeriodFilter({ value, onChange }: { value: Period; onChange: (ne
     <div className="flex flex-wrap items-start gap-4">
       <Field label={t.reports.period}>
         <Choice
-          value={value.preset}
+          value={unset ? null : value.preset}
           options={PRESETS.map((id) => ({ id, label: t.presets[id] }))}
           onChange={(preset) => onChange({ ...value, preset })}
           className="flex-wrap"

@@ -1,7 +1,8 @@
 import type { CommandOutput } from '../api/contracts';
 import { useLanguage } from '../i18n/useLanguage';
+import { useShopSettings } from '../settings/ShopSettingsProvider';
 import { groupWarnings, labelFor } from '../utils/candidate';
-import { formatDateTime, localOffsetMinutes } from '../utils/dates';
+import { formatDateTime } from '../utils/dates';
 import { Row } from './ui';
 
 /** A file the owner picked (an old shop database or a Safqa backup) that Rust has read but not applied yet. */
@@ -28,6 +29,7 @@ function CandidateCounts({ counts, labels }: { counts: [string, number][]; label
 /** What a picked file contains: its name, the backup date, what is inside, and the known problems. */
 export default function CandidateSummary({ candidate }: { candidate: Candidate }) {
   const { t } = useLanguage();
+  const { settings } = useShopSettings();
   const importing = candidate.kind === 'legacy_import';
   const counts = Object.entries(candidate.counts);
   const summaryCounts = importing
@@ -48,7 +50,7 @@ export default function CandidateSummary({ candidate }: { candidate: Candidate }
         <Row label={t.backup.madeOn}>
           {candidate.backup_created_at === null
             ? t.backup.unknownDate
-            : <bdi dir="ltr">{formatDateTime(candidate.backup_created_at, localOffsetMinutes())}</bdi>}
+            : <bdi dir="ltr">{formatDateTime(candidate.backup_created_at, settings.timeZone)}</bdi>}
         </Row>
       )}
       {summaryCounts.length > 0 && (

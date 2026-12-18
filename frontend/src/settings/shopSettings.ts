@@ -1,5 +1,8 @@
-import type { CommandInput, CommandOutput } from '../api/contracts.ts'
+import { dayEndPattern, type CommandInput, type CommandOutput } from '../api/contracts.ts'
 import type { Language } from '../i18n/types.ts'
+
+/** The zone a shop uses until the owner picks another one. The same as Rust's default. */
+export const DEFAULT_TIME_ZONE = 'Asia/Damascus'
 
 /** The shop settings the screens use, already cleaned up. */
 export interface ShopSettings {
@@ -13,6 +16,10 @@ export interface ShopSettings {
   autoPrint: boolean
   /** Minutes without activity before the till locks: 1 to 60. */
   idleLockMinutes: number
+  /** The one IANA zone every screen, receipt and report uses, such as "Asia/Damascus". */
+  timeZone: string
+  /** When the business day ends, "HH:MM" from "00:00" to "06:00". Sales before it count as the day before. */
+  dayEndsAt: string
 }
 
 /** The keys `settings_save` accepts, with Rust's names. */
@@ -27,6 +34,22 @@ function isLanguage(value: string | null | undefined): value is Language {
 // The same rule as Rust: whole minutes from 1 to 60 without a leading zero, else 10.
 function readIdleMinutes(value: string | undefined): number {
   return value !== undefined && /^(?:[1-9]|[1-5]\d|60)$/.test(value) ? Number(value) : 10
+}
+
+// A zone name this browser can format with. Rust has already checked it against its own list.
+function readTimeZone(value: string | undefined): string {
+  if (value === undefined) return DEFAULT_TIME_ZONE
+  try {
+    new Intl.DateTimeFormat('en', { timeZone: value })
+    return value
+  } catch {
+    return DEFAULT_TIME_ZONE
+  }
+}
+
+// The same rule as Rust: "HH:MM" from "00:00" to "06:00", else "00:00".
+function readDayEnd(value: string | undefined): string {
+  return value !== undefined && dayEndPattern.test(value) ? value : '00:00'
 }
 
 /** `settings_get` rows to ShopSettings. A missing or invalid key gets its default. */
@@ -46,6 +69,8 @@ export function readShopSettings(list: SettingRows): ShopSettings {
     paperWidth: stored.get('paper_width') === '58' ? '58' : '80',
     autoPrint: stored.get('auto_print') === '1',
     idleLockMinutes: readIdleMinutes(stored.get('idle_lock_minutes')),
+    timeZone: readTimeZone(stored.get('time_zone')),
+    dayEndsAt: readDayEnd(stored.get('day_ends_at')),
   }
 }
 
@@ -61,7 +86,21 @@ export function settingsChanges(before: ShopSettings, form: ShopSettings): Setti
   if (form.paperWidth !== before.paperWidth) changes.paper_width = form.paperWidth
   if (form.autoPrint !== before.autoPrint) changes.auto_print = form.autoPrint ? '1' : '0'
   if (form.idleLockMinutes !== before.idleLockMinutes) changes.idle_lock_minutes = String(form.idleLockMinutes)
+  if (form.timeZone !== before.timeZone) changes.time_zone = form.timeZone
+  if (form.dayEndsAt !== before.dayEndsAt) changes.day_ends_at = form.dayEndsAt
   return changes
+}
+
+/** The zones to pick from, as the browser lists them. A saved zone the browser does not list stays at the top. */
+export function timeZoneChoices(current: string): string[] {
+  const zones = Intl.supportedValuesOf('timeZone')
+  return zones.includes(current) ? zones : [current, ...zones]
+}
+
+/** "00:00", "00:30" ... "06:00". A saved time between them, such as "01:15", is kept in its place. */
+export function dayEndChoices(current: string): string[] {
+  const halfHours = Array.from({ length: 13 }, (_, step) => `${String(Math.floor(step / 2)).padStart(2, '0')}:${step % 2 === 0 ? '00' : '30'}`)
+  return halfHours.includes(current) ? halfHours : [...halfHours, current].sort()
 }
 
 /** The language to show: the cashier's saved local choice, then the shop setting, then Arabic. */

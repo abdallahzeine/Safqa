@@ -2,7 +2,8 @@ import { useSyncExternalStore, type ReactNode } from 'react';
 import { variantLabel } from '../api/client';
 import type { CustomerLedger, LedgerEntry, Sale } from '../api/contracts';
 import { useLanguage } from '../i18n/useLanguage';
-import { formatDateTime, localOffsetMinutes } from '../utils/dates';
+import { useShopSettings } from '../settings/ShopSettingsProvider';
+import { formatDateTime } from '../utils/dates';
 import { formatMoney } from '../utils/format';
 import { wireToCents } from '../utils/money';
 import type { DebtEditAction } from './DebtEditor';
@@ -31,7 +32,7 @@ type CustomerDebtPanelProps = {
   onClose: () => void;
   onReload: () => void;
   onReceive: () => void;
-  onStatement: () => void;
+  onStatement?: () => void;
   statement: ReactNode;
   onEdit?: (action: DebtEditAction) => void;
   editing: boolean;
@@ -43,7 +44,7 @@ export default function CustomerDebtPanel({
   customer, accountActions, onCorrect, history, saleItems, loading, error, busy, canWrite, onClose, onReload, onReceive, onStatement, statement, onEdit, editing, notices, payment,
 }: CustomerDebtPanelProps) {
   const { t, lang, currency } = useLanguage();
-  const offsetMinutes = localOffsetMinutes();
+  const { settings } = useShopSettings();
   const emptyMessage = useEmptyText();
   const wide = useSyncExternalStore(onWidthChange, isWide);
   if (!wide && editing) return null;
@@ -63,9 +64,11 @@ export default function CustomerDebtPanel({
               <Button className="btn-primary btn-sm" disabled={!canWrite || wireToCents(history.total_remaining) <= 0 || !!payment} onClick={onReceive}>
                 {t.debts.recordPayment}
               </Button>
-              <Button className="btn-outline btn-sm" aria-expanded={!!statement} disabled={busy || history.entries.length === 0} onClick={onStatement}>
-                {t.debts.statement}
-              </Button>
+              {onStatement && (
+                <Button className="btn-outline btn-sm" aria-expanded={!!statement} disabled={busy || history.entries.length === 0} onClick={onStatement}>
+                  {t.debts.statement}
+                </Button>
+              )}
               {onEdit && (
                 <Button className="btn-sm" disabled={!canWrite} onClick={() => onEdit({ kind: 'add', customer: history.customer_name, customerId: history.customer_id ?? undefined })}>
                   {t.debts.addDebt}
@@ -87,7 +90,7 @@ export default function CustomerDebtPanel({
                               <>{t.debts.saleLink} <bdi className="font-mono">#{entry.order_number}</bdi></>
                             )}
                           </p>
-                          <p className="text-xs opacity-70"><bdi dir="ltr">{formatDateTime(entry.occurred_at, offsetMinutes)}</bdi></p>
+                          <p className="text-xs opacity-70"><bdi dir="ltr">{formatDateTime(entry.occurred_at, settings.timeZone)}</bdi></p>
                         </div>
                         <div className="flex flex-wrap items-center gap-2">
                           <Badge code={entry.status}>{debtStatusLabel(entry.status, t.status)}</Badge>
@@ -123,7 +126,7 @@ export default function CustomerDebtPanel({
                   {history.entries.filter((entry) => entry.kind === 'payment').map((entry) => (
                     <li key={entry.id} className="list-row items-center py-2 text-sm">
                       <Badge code={entry.method} className="badge-xs">{t.status[entry.method]}</Badge>
-                      <bdi dir="ltr" className="text-xs opacity-70">{formatDateTime(entry.occurred_at, offsetMinutes)}</bdi>
+                      <bdi dir="ltr" className="text-xs opacity-70">{formatDateTime(entry.occurred_at, settings.timeZone)}</bdi>
                       <bdi className="font-bold tabular-nums">{money(entry.amount)}</bdi>
                       {entry.reversed_at ? <span>{t.accounts.reversed}</span> : onCorrect && (
                         <div className="list-col-span-full flex flex-wrap gap-1">

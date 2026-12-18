@@ -1,25 +1,57 @@
 import { useCallback, useMemo, useState } from 'react';
-import { api, variantLabel, type SalesReport } from '../api/client';
-import type { DocumentRequest } from '../api/contracts';
+import { api, variantLabel, type RegisterSession, type SalesReport } from '../api/client';
+import type { Id } from '../api/contracts';
 import { DocumentPreview } from '../components/DocView';
 import { PeriodFilter } from '../components/PeriodFilter';
 import PrintWarning from '../components/PrintWarning';
 import { useDocumentPrint, type PrinterSettingsLink } from '../components/useDocumentPrint';
 import { useEmptyText } from '../components/useEmptyText';
-import { Async, Button, PageHeader, Panel, Row, Stat, Stats } from '../components/ui';
+import { Async, Button, Field, PageHeader, Panel, Row, Stat, Stats } from '../components/ui';
 import { useLoad } from '../hooks';
+import type { Strings } from '../i18n/types';
 import { useLanguage } from '../i18n/useLanguage';
-import { localOffsetMinutes } from '../utils/dates';
+import { useShopSettings } from '../settings/ShopSettingsProvider';
+import { formatDateTime } from '../utils/dates';
 import { formatCents, formatMoney } from '../utils/format';
 import { wireToCents } from '../utils/money';
-import { DEFAULT_PERIOD, periodParams } from '../utils/period';
+import { DEFAULT_PERIOD, type Period } from '../utils/period';
 import { reportLines } from '../utils/reportLines';
+import { reportRequests } from '../utils/reportRequest';
 
 const RANK_TONE = ['badge-primary', 'badge-secondary'];
 
+/** What the report is limited to, in words: the shift and the cashier, when it has them. */
+function scopeLines(report: SalesReport, t: Strings, timeZone: string): string[] {
+  const lines: string[] = [];
+  const { shift, cashier } = report;
+  if (shift) {
+    const time = formatDateTime(shift.opened_at, timeZone);
+    const opener = shift.opened_by_username;
+    lines.push(opener === null
+      ? t.reports.forShiftNoUser.replace('{time}', () => time)
+      : t.reports.forShift.replace('{time}', () => time).replace('{user}', () => opener));
+  }
+  if (cashier) lines.push(t.reports.forCashier.replace('{user}', () => cashier.username));
+  return lines;
+}
+
+// Unicode isolates (LRI, FSI, PDI): inside an Arabic menu the time and the name keep their own direction.
+const TIME_START = String.fromCharCode(0x2066);
+const NAME_START = String.fromCharCode(0x2068);
+const ISOLATE_END = String.fromCharCode(0x2069);
+
+/** A shift in the menu: "18/12/2026 01:50 · mo – open". */
+function shiftLabel(shift: RegisterSession, timeZone: string, openText: string): string {
+  const time = `${TIME_START}${formatDateTime(shift.opened_at, timeZone)}${ISOLATE_END}`;
+  const opener = shift.opened_by_username === null ? '' : ` · ${NAME_START}${shift.opened_by_username}${ISOLATE_END}`;
+  return `${time}${opener}${shift.closed_at === null ? ` – ${openText}` : ''}`;
+}
+
 function ReportBody({ report }: { report: SalesReport }) {
   const { t, lang, currency } = useLanguage();
+  const { settings } = useShopSettings();
   const emptyMessage = useEmptyText();
+  const limits = scopeLines(report, t, settings.timeZone);
   const money = (v: string) => formatMoney(v, lang, currency);
   const lineLabels = {
     cash: t.status.cash,
@@ -30,8 +62,18 @@ function ReportBody({ report }: { report: SalesReport }) {
   };
   return (
     <div className="flex flex-col gap-6">
+      {limits.length > 0 && (
+        <div className="text-sm font-semibold">
+          {limits.map((line) => <p key={line}>{line}</p>)}
+        </div>
+      )}
       <Stats>
-        <Stat title={t.reports.totalRevenue} value={money(report.summary.total_sales)} desc={t.presets[report.period_label]} tone="text-primary" />
+        <Stat
+          title={t.reports.totalRevenue}
+          value={money(report.summary.total_sales)}
+          desc={report.period_label === 'shift' ? t.reports.shift : t.presets[report.period_label]}
+          tone="text-primary"
+        />
         <Stat title={t.reports.totalOrders} value={report.summary.order_count} desc={`${t.reports.itemsSold}: ${report.summary.total_items_sold}`} />
         <Stat title={t.reports.averageOrder} value={money(report.summary.average_order)} tone="text-secondary" />
       </Stats>
@@ -96,6 +138,43 @@ function ReportBody({ report }: { report: SalesReport }) {
           {report.manual_debts.count} ({money(report.manual_debts.total)})
         </Row>
       </Panel>
+
+      {report.by_cashier.length > 0 && (
+        <Panel title={t.reports.byCashier}>
+          <div className="overflow-x-auto">
+            <table className="table table-zebra table-sm">
+              <thead>
+                <tr>
+                  <th>{t.reports.cashier}</th>
+                  <th className="text-center">{t.reports.orders}</th>
+                  <th className="text-end">{t.reports.sales}</th>
+                  <th className="text-center">{t.reports.returnCount}</th>
+                  <th className="text-end">{t.reports.returnsValue}</th>
+                  <th className="text-end">{t.reports.cashTaken}</th>
+                  <th className="text-end">{t.reports.cardTaken}</th>
+                  <th className="text-end">{t.reports.cashRefunded}</th>
+                  <th className="text-end">{t.reports.cardRefunded}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {report.by_cashier.map((row, index) => (
+                  <tr key={row.user_id ?? `removed-${index}`}>
+                    <td className="font-semibold">{row.username ?? '—'}</td>
+                    <td className="text-center font-mono">{row.order_count}</td>
+                    <td className="text-end font-bold whitespace-nowrap">{money(row.total_sales)}</td>
+                    <td className="text-center font-mono">{row.return_count}</td>
+                    <td className="text-end whitespace-nowrap">{money(row.returns_total)}</td>
+                    <td className="text-end whitespace-nowrap">{money(row.cash_taken)}</td>
+                    <td className="text-end whitespace-nowrap">{money(row.card_taken)}</td>
+                    <td className="text-end whitespace-nowrap">{money(row.cash_refunded)}</td>
+                    <td className="text-end whitespace-nowrap">{money(row.card_refunded)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </Panel>
+      )}
     </div>
   );
 }
@@ -103,23 +182,33 @@ function ReportBody({ report }: { report: SalesReport }) {
 export default function ReportsPage({ openPrinterSettings }: PrinterSettingsLink) {
   const { t } = useLanguage();
   const printing = useDocumentPrint();
+  const { settings } = useShopSettings();
   const [period, setPeriod] = useState(DEFAULT_PERIOD);
-  const offsetMinutes = localOffsetMinutes();
+  const [cashierId, setCashierId] = useState<Id | null>(null);
+  const [shiftId, setShiftId] = useState<Id | null>(null);
 
-  const dateParams = useMemo(() => periodParams(period), [period]);
-  const reportInput = useMemo((): DocumentRequest | null => (
-    dateParams && { kind: 'report', ...dateParams, utc_offset_minutes: offsetMinutes }
-  ), [dateParams, offsetMinutes]);
+  // One request for the figures and the paper, so they always cover the same thing.
+  const requests = useMemo(() => reportRequests({ period, cashierId, shiftId }), [period, cashierId, shiftId]);
   const fetchReport = useCallback(async () => (
-    dateParams && { dateParams, report: await api.getSalesReport(dateParams) }
-  ), [dateParams]);
+    requests && { requests, report: await api.getSalesReport(requests.params) }
+  ), [requests]);
   const { data, loading, error, reload } = useLoad(fetchReport, null);
-  const report = data?.dateParams === dateParams ? data.report : null;
+  const report = data?.requests === requests ? data.report : null;
+  // The menus keep the last answer while a new report loads, so they do not blink.
+  const cashiers = data?.report.cashiers ?? [];
+  const fetchShifts = useCallback(() => api.allRegisterSessions(), []);
+  const { data: shifts } = useLoad<RegisterSession[]>(fetchShifts, []);
   // A day with only debt payments or hand-made debts still has something to show.
   const hasData =
     !!report &&
     (report.summary.order_count > 0 || report.returns.count > 0 || report.cancelled.count > 0 ||
       wireToCents(report.collections.total) > 0 || report.manual_debts.count > 0);
+
+  // A shift replaces the period, so choosing a period lets go of the shift.
+  function choosePeriod(next: Period) {
+    setPeriod(next);
+    setShiftId(null);
+  }
 
   return (
     <div className="flex flex-col gap-6">
@@ -128,8 +217,8 @@ export default function ReportsPage({ openPrinterSettings }: PrinterSettingsLink
         title={t.nav.reports}
         desc={t.pageDescription.reports}
         actions={
-          reportInput && !loading && !error && hasData && (
-            <Button className="btn-primary btn-sm" loading={printing.isPrinting(reportInput)} onClick={() => void printing.print(reportInput)}>
+          requests && !loading && !error && hasData && (
+            <Button className="btn-primary btn-sm" loading={printing.isPrinting(requests.document)} onClick={() => void printing.print(requests.document)}>
               {t.reports.printReport}
             </Button>
           )
@@ -137,18 +226,42 @@ export default function ReportsPage({ openPrinterSettings }: PrinterSettingsLink
       />
 
       <Panel>
-        <PeriodFilter value={period} onChange={setPeriod} />
+        <PeriodFilter value={period} onChange={choosePeriod} unset={shiftId !== null} />
+        <div className="grid grid-cols-1 items-end gap-4 border-t border-base-300 pt-2 sm:grid-cols-2">
+          <Field label={t.reports.cashier}>
+            <select
+              className="select select-sm w-full"
+              value={cashierId ?? ''}
+              onChange={(e) => setCashierId(cashiers.find((person) => String(person.id) === e.target.value)?.id ?? null)}
+            >
+              <option value="">{t.reports.allCashiers}</option>
+              {cashiers.map((person) => <option key={person.id} value={person.id}>{person.username}</option>)}
+            </select>
+          </Field>
+          <Field label={t.reports.shift}>
+            <select
+              className="select select-sm w-full"
+              value={shiftId ?? ''}
+              onChange={(e) => setShiftId(shifts.find((shift) => String(shift.id) === e.target.value)?.id ?? null)}
+            >
+              <option value="">{t.reports.noShift}</option>
+              {shifts.map((shift) => (
+                <option key={shift.id} value={shift.id}>{shiftLabel(shift, settings.timeZone, t.reports.shiftOpen)}</option>
+              ))}
+            </select>
+          </Field>
+        </div>
       </Panel>
 
-      {dateParams && (
+      {requests && (
         <Async loading={loading} error={error} onRetry={() => void reload()} empty={!hasData} emptyText={t.reports.noData} rows={6}>
           {report && <ReportBody report={report} />}
         </Async>
       )}
 
-      {reportInput && !loading && !error && hasData && (
+      {requests && !loading && !error && hasData && (
         <Panel title={t.printing.preview}>
-          <DocumentPreview input={reportInput} />
+          <DocumentPreview input={requests.document} />
         </Panel>
       )}
     </div>

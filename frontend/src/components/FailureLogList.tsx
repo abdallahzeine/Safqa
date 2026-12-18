@@ -1,6 +1,7 @@
 import { api } from '../api/client';
 import { useLoad } from '../hooks';
 import { useLanguage } from '../i18n/useLanguage';
+import { useShopSettings } from '../settings/ShopSettingsProvider';
 import { formatDateTime } from '../utils/dates';
 import { failureLogSentence } from '../utils/failureLogSentence';
 import { Async, Button, TableBox } from './ui';
@@ -9,6 +10,7 @@ const EMPTY: Awaited<ReturnType<typeof api.failureLogList>> = [];
 
 export default function FailureLogList() {
   const { t } = useLanguage();
+  const { settings } = useShopSettings();
   const { data, loading, error, reload } = useLoad(api.failureLogList, EMPTY);
 
   return (
@@ -33,7 +35,7 @@ export default function FailureLogList() {
                   <tr key={`${entry.at_utc}:${index}`} className="align-top">
                     <td className="whitespace-nowrap">
                       <time dateTime={entry.at_utc} dir="ltr">
-                        {formatDateTime(entry.at_utc, -new Date(entry.at_utc).getTimezoneOffset())}
+                        {formatDateTime(entry.at_utc, settings.timeZone)}
                       </time>
                     </td>
                     <td>

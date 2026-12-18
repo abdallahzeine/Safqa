@@ -17,7 +17,6 @@ import { useEmptyText } from '../components/useEmptyText';
 import { Async, Button, Field, PageHeader, Panel, Stat, Stats } from '../components/ui';
 import { useLoad } from '../hooks';
 import { useLanguage } from '../i18n/useLanguage';
-import { localOffsetMinutes } from '../utils/dates';
 import { formatCents, formatMoney } from '../utils/format';
 import { formatWire, sumCents, wireToCents } from '../utils/money';
 
@@ -29,7 +28,6 @@ export default function DebtsPage({ openPrinterSettings }: PrinterSettingsLink) 
   const { isAdmin, recorder } = useAuth();
   const { ready, waiting, check } = usePending();
   const printing = useDocumentPrint();
-  const offsetMinutes = localOffsetMinutes();
   const emptyMessage = useEmptyText();
   const list = useLoad(api.customers, []);
   const [search, setSearch] = useState('');
@@ -62,10 +60,10 @@ export default function DebtsPage({ openPrinterSettings }: PrinterSettingsLink) 
   const { reload: reloadLedger } = ledger;
   const customerData = ledger.data?.customer === customer ? ledger.data : null;
   const statement = useMemo((): DocumentRequest | null => (
-    showStatement && customerData
-      ? { kind: 'statement', customer_id: customerData.customer, utc_offset_minutes: offsetMinutes }
+    isAdmin && showStatement && customerData
+      ? { kind: 'statement', customer_id: customerData.customer }
       : null
-  ), [showStatement, customerData, offsetMinutes]);
+  ), [isAdmin, showStatement, customerData]);
   const query = search.trim().toLowerCase();
   const customers = matchingAccounts(query, list.data);
   const account = list.data.find(row => row.id === customer);
@@ -357,7 +355,7 @@ export default function DebtsPage({ openPrinterSettings }: PrinterSettingsLink) 
             onClose={closeCustomer}
             onReload={() => void reloadLedger()}
             onReceive={() => { setActionError(null); setPaying(true); }}
-            onStatement={() => setShowStatement((shown) => !shown)}
+            onStatement={isAdmin ? () => setShowStatement((shown) => !shown) : undefined}
             statement={statement && (
               <div className="flex flex-col items-start gap-2">
                 <DocumentPreview input={statement} />

@@ -19,17 +19,17 @@ use crate::{
     time::UtcMicros,
 };
 
-// Each document is as open as the read command it mirrors: sale details (`sales_list`), the
-// drawer close-out (`register_receipt`), the statement (`debt_statement`) and `sales_report`.
-// A test print belongs to the owner's printer settings.
+// Receipts, return receipts and the drawer close-out are open to cashiers, like the sale
+// details (`sales_list`) and the drawer close-out (`register_receipt`) they mirror. The spec
+// gives the owner the sales reports and the customer statements, so those two and the test
+// print (the owner's printer settings) are owner-only. `debt_statement` and `sales_report`
+// follow the same rule.
 fn gate(kind: DocumentKind) -> Gate {
     match kind {
-        DocumentKind::Receipt
-        | DocumentKind::ReturnReceipt
-        | DocumentKind::Closeout
-        | DocumentKind::Statement
-        | DocumentKind::Report => Gate::Staff,
-        DocumentKind::Test => Gate::Admin,
+        DocumentKind::Receipt | DocumentKind::ReturnReceipt | DocumentKind::Closeout => {
+            Gate::Staff
+        }
+        DocumentKind::Statement | DocumentKind::Report | DocumentKind::Test => Gate::Admin,
     }
 }
 

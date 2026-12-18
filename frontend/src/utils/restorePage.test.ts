@@ -7,3 +7,8 @@ test('restores allowed pages and falls back to sales for restricted, unknown, or
   expect(restorePage('payments', 'admin')).toBe('sales');
   expect(restorePage(null, 'admin')).toBe('sales');
 });
+
+test('a cashier never lands on the reports page, even if it was the saved page', () => {
+  expect(restorePage('reports', 'user')).toBe('sales');
+  expect(restorePage('reports', 'admin')).toBe('reports');
+});

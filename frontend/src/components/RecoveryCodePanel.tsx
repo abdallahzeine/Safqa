@@ -2,13 +2,15 @@ import { useCallback, useState } from 'react';
 import { api, apiErrorCode, errorMessage } from '../api/client';
 import { useLoad } from '../hooks';
 import { useLanguage } from '../i18n/useLanguage';
-import { formatDateTime, localOffsetMinutes } from '../utils/dates';
+import { useShopSettings } from '../settings/ShopSettingsProvider';
+import { formatDateTime } from '../utils/dates';
 import RecoveryCodeNotice from './RecoveryCodeNotice';
 import { Button, ErrorAlert, Field, Modal, Panel } from './ui';
 
 /** Settings: when the owner recovery code was made, and making a new one that replaces it. */
 export default function RecoveryCodePanel() {
   const { t } = useLanguage();
+  const { settings } = useShopSettings();
   const status = useLoad(useCallback(() => api.recoveryCodeGet(), []), { created_at: null, username: null });
   const [open, setOpen] = useState(false);
   const [password, setPassword] = useState('');
@@ -52,7 +54,7 @@ export default function RecoveryCodePanel() {
           {createdAt !== null && username !== null
             ? t.recoveryCode.madeOn
               .replace('{username}', () => username)
-              .replace('{date}', () => formatDateTime(createdAt, localOffsetMinutes()))
+              .replace('{date}', () => formatDateTime(createdAt, settings.timeZone))
             : t.recoveryCode.none}
         </p>
       )}

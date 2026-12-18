@@ -1,29 +1,52 @@
 export type DatePick = { d: number | null; m: number | null; y: number | null };
 
-const twoDigits = (value: number) => String(value).padStart(2, '0');
+// One formatter per zone: building one costs far more than using it, and a table shows many times.
+const formatters = new Map<string, Intl.DateTimeFormat>();
 
-export function localOffsetMinutes(): number {
-  return -new Date().getTimezoneOffset();
+function zoneFormat(timeZone: string): Intl.DateTimeFormat {
+  let format = formatters.get(timeZone);
+  if (format === undefined) {
+    format = new Intl.DateTimeFormat('en-GB', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23',
+    });
+    formatters.set(timeZone, format);
+  }
+  return format;
 }
 
-function localDate(isoUtc: string, offsetMinutes: number): Date {
+// The wall-clock pieces of an instant in the shop's IANA zone, as ASCII digits.
+function zoneParts(isoUtc: string, timeZone: string): Record<string, string> {
   const millisecondIso = isoUtc.replace(/(\.\d{3})\d+Z$/, '$1Z');
-  return new Date(Date.parse(millisecondIso) + offsetMinutes * 60_000);
+  const found: Record<string, string> = {};
+  for (const { type, value } of zoneFormat(timeZone).formatToParts(Date.parse(millisecondIso))) found[type] = value;
+  return found;
 }
 
-function displayDay(date: Date): string {
-  const year = date.getUTCFullYear();
-  const yearText = String(Math.abs(year)).padStart(4, '0');
-  return `${twoDigits(date.getUTCDate())}/${twoDigits(date.getUTCMonth() + 1)}/${year < 0 ? '-' : ''}${yearText}`;
+function displayDay(found: Record<string, string>): string {
+  return `${found.day}/${found.month}/${found.year.padStart(4, '0')}`;
 }
 
-export function formatDateTime(isoUtc: string, offsetMinutes: number): string {
-  const date = localDate(isoUtc, offsetMinutes);
-  return `${displayDay(date)} ${twoDigits(date.getUTCHours())}:${twoDigits(date.getUTCMinutes())}`;
+/** "18/12/2026 01:50", the stored UTC time as the shop's clock showed it. */
+export function formatDateTime(isoUtc: string, timeZone: string): string {
+  const found = zoneParts(isoUtc, timeZone);
+  return `${displayDay(found)} ${found.hour}:${found.minute}`;
 }
 
-export function formatDay(isoUtc: string, offsetMinutes: number): string {
-  return displayDay(localDate(isoUtc, offsetMinutes));
+/** The calendar year the shop's clock shows at this moment, whatever zone the PC is set to. */
+export function yearInZone(when: Date, timeZone: string): number {
+  const year = zoneFormat(timeZone).formatToParts(when).find((part) => part.type === 'year');
+  return Number(year?.value);
+}
+
+/** "18/12/2026", the shop's calendar day of the stored UTC time. */
+export function formatDay(isoUtc: string, timeZone: string): string {
+  return displayDay(zoneParts(isoUtc, timeZone));
 }
 
 function dateKey({ d, m, y }: DatePick): string | null {
