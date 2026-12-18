@@ -1,6 +1,7 @@
 import { expect, test } from 'vitest';
+import { ar } from '../i18n/ar';
 import { en } from '../i18n/en';
-import { auditSentence } from './auditSentence';
+import { auditReason, auditSentence } from './auditSentence';
 
 function sentence(action: string, entity_type: string, details: object, entity_label: string | null = null) {
   return auditSentence({ action, entity_type, entity_label, details: JSON.stringify(details) }, en);
@@ -64,4 +65,60 @@ test('describes the time zone and day end settings by name', () => {
     .toBe('changed the shop time zone from Asia/Damascus to Europe/London');
   expect(sentence('update', 'setting', { key: 'day_ends_at', from: '00:00', to: '02:00' }))
     .toBe('changed the day end time from 00:00 to 02:00');
+});
+
+test('describes fixed drawer counts, new customers, and wrong passwords in English and Arabic', () => {
+  expect(
+    sentence('update', 'register_session', { count_fix: true, counted_before: '1500.00', counted: '150.00' }, '#1'),
+  ).toBe('fixed the count of drawer #1 from 1,500.00 to 150.00');
+  expect(sentence('update', 'register_session', { closing_count: '150.00' }, '#1'))
+    .toBe('closed the drawer');
+
+  expect(sentence('create', 'customer', { name: 'أبو عمر' }))
+    .toBe('added customer أبو عمر');
+  expect(
+    auditSentence({ action: 'create', entity_type: 'customer', entity_label: null, details: JSON.stringify({ name: 'أبو عمر' }) }, ar),
+  ).toBe('أضاف الزبون أبو عمر');
+
+  expect(sentence('wrong_password', 'user', { screen: 'login', failed_attempts: 1 }, 'sara'))
+    .toBe('wrong password for sara');
+  expect(sentence('wrong_password', 'user', { screen: 'login', failed_attempts: 5, wait_seconds: 30 }, 'sara'))
+    .toBe('wrong password for sara; sign-in paused for 30 seconds');
+  expect(
+    auditSentence(
+      { action: 'wrong_password', entity_type: 'user', entity_label: 'sara', details: JSON.stringify({ screen: 'login', failed_attempts: 5, wait_seconds: 30 }) },
+      ar,
+    ),
+  ).toBe('كلمة مرور خاطئة لـ sara؛ أُوقف الدخول 30 ثانية');
+  expect(
+    auditSentence(
+      { action: 'wrong_password', entity_type: 'user', entity_label: 'sara', details: JSON.stringify({ screen: 'unlock', failed_attempts: 1 }) },
+      ar,
+    ),
+  ).toBe('كلمة مرور خاطئة لـ sara');
+  expect(
+    auditSentence(
+      { action: 'update', entity_type: 'register_session', entity_label: '#1', details: JSON.stringify({ count_fix: true, counted_before: '1500.00', counted: '150.00' }) },
+      ar,
+    ),
+  ).toBe(`صحّح المبلغ المعدود للصندوق #1 من ${ar.audit.formatAmount('1500.00')} إلى ${ar.audit.formatAmount('150.00')}`);
+});
+
+test('auditReason returns trimmed reason text or null', () => {
+  expect(auditReason(JSON.stringify({ reason: '  wrong key  ' }))).toBe('wrong key');
+  expect(auditReason(JSON.stringify({}))).toBeNull();
+  expect(auditReason(JSON.stringify({ reason: '' }))).toBeNull();
+  expect(auditReason(JSON.stringify({ reason: '   ' }))).toBeNull();
+  expect(auditReason(JSON.stringify({ reason: 123 }))).toBeNull();
+  expect(auditReason(JSON.stringify({ reason: true }))).toBeNull();
+  expect(auditReason(JSON.stringify({ reason: null }))).toBeNull();
+  expect(auditReason(JSON.stringify({ reason: { text: 'no' } }))).toBeNull();
+  expect(auditReason('not json')).toBeNull();
+});
+
+test('the log search box and the reason line have their texts in English and Arabic', () => {
+  expect(en.audit.searchPlaceholder).toBe('Search by name, order number or reason');
+  expect(ar.audit.searchPlaceholder).toBe('ابحث بالاسم أو رقم الطلب أو السبب');
+  expect(en.audit.reason).toBe('Reason: {reason}');
+  expect(ar.audit.reason).toBe('السبب: {reason}');
 });

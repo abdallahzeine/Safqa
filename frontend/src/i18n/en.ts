@@ -435,6 +435,12 @@ export const en: Strings = {
     cashMoved: 'recorded a cash movement',
     cashAdded: 'put {amount} into the drawer',
     cashRemoved: 'took {amount} out of the drawer',
+    searchPlaceholder: 'Search by name, order number or reason',
+    reason: 'Reason: {reason}',
+    customerAdded: 'added customer {label}',
+    drawerCountFixed: 'fixed the count of drawer {label} from {from} to {to}',
+    wrongPassword: 'wrong password for {label}',
+    wrongPasswordWait: 'wrong password for {label}; sign-in paused for {seconds} seconds',
     formatAmount: (wire) => formatAmount(wire, 'en'),
   },
   settingsPage: {

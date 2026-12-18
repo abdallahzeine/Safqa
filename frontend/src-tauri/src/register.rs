@@ -640,6 +640,7 @@ pub fn cash_movement_create(
         "kind": request.kind,
         "amount": request.amount,
         "session_id": request.session,
+        "reason": request.reason,
     })
     .to_string();
     if transaction.execute(

@@ -5,10 +5,10 @@ import { useAuth } from '../auth/AuthContext';
 import { useBanner } from '../components/useBanner';
 import { useEmptyText } from '../components/useEmptyText';
 import { Async, Badge, Button, EmptyBox, Modal, Panel, TableBox } from '../components/ui';
-import { useLoad, usePagedLoad } from '../hooks';
+import { useDebounced, useLoad, usePagedLoad } from '../hooks';
 import { useLanguage } from '../i18n/useLanguage';
 import { useShopSettings } from '../settings/ShopSettingsProvider';
-import { auditSentence } from '../utils/auditSentence';
+import { auditReason, auditSentence } from '../utils/auditSentence';
 import { auditRequest } from '../utils/auditRequest';
 import { formatDateTime } from '../utils/dates';
 
@@ -29,10 +29,15 @@ export default function UsersPage() {
   const [resetError, setResetError] = useState<string | null>(null);
   const [turnOffUser, setTurnOffUser] = useState<PosUser | null>(null);
   const [busy, setBusy] = useState(false);
+  const [auditSearch, setAuditSearch] = useState('');
+  const debouncedAuditSearch = useDebounced(auditSearch.trim());
 
   const users = useLoad<PosUser[]>(useCallback(() => api.listPosUsers(), []), []);
   // The log is read 50 entries at a time, newest first, and Load more goes back through all of it.
-  const audit = usePagedLoad<AuditEntry, Page<AuditEntry>>(useCallback((offset: number) => api.auditPage(auditRequest(offset)), []));
+  // A new search starts again from the first page.
+  const audit = usePagedLoad<AuditEntry, Page<AuditEntry>>(
+    useCallback((offset: number) => api.auditPage(auditRequest(offset, debouncedAuditSearch)), [debouncedAuditSearch]),
+  );
 
   /**
    * Run a change, then refresh the user list and the log: the new row or the new state is the
@@ -224,12 +229,20 @@ export default function UsersPage() {
       </Panel>
 
       <Panel title={t.audit.title}>
+        <input
+          type="search"
+          className="input input-sm w-full"
+          aria-label={t.audit.searchPlaceholder}
+          placeholder={t.audit.searchPlaceholder}
+          value={auditSearch}
+          onChange={(e) => setAuditSearch(e.target.value)}
+        />
         <Async
           loading={audit.loading}
           error={audit.error}
           onRetry={() => void audit.reload()}
           empty={audit.rows.length === 0}
-          emptyText={emptyMessage('audit', false)}
+          emptyText={emptyMessage('audit', debouncedAuditSearch !== '')}
           rows={4}
         >
           <TableBox>
@@ -242,13 +255,19 @@ export default function UsersPage() {
                 </tr>
               </thead>
               <tbody>
-                {audit.rows.map((a) => (
-                  <tr key={a.id}>
-                    <td className="text-xs whitespace-nowrap"><bdi dir="ltr">{formatDateTime(a.occurred_at, settings.timeZone)}</bdi></td>
-                    <td><bdi>{a.username ?? '—'}</bdi></td>
-                    <td>{auditSentence(a, t)}</td>
-                  </tr>
-                ))}
+                {audit.rows.map((a) => {
+                  const reason = auditReason(a.details);
+                  return (
+                    <tr key={a.id}>
+                      <td className="text-xs whitespace-nowrap"><bdi dir="ltr">{formatDateTime(a.occurred_at, settings.timeZone)}</bdi></td>
+                      <td><bdi>{a.username ?? '—'}</bdi></td>
+                      <td>
+                        {auditSentence(a, t)}
+                        {reason !== null && <div className="text-xs opacity-70">{t.audit.reason.replace('{reason}', () => reason)}</div>}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </TableBox>

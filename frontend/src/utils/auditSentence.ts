@@ -121,6 +121,11 @@ function variantSentence(details: Record<string, unknown> | null, t: Strings, fo
   return parts.length === 0 ? null : parts.join(audit.separator);
 }
 
+/** The reason a person typed for an entry, trimmed, or null when its details hold none. */
+export function auditReason(details: string): string | null {
+  return nonEmptyText(parseAuditDetails(details)?.reason);
+}
+
 export function auditSentence(entry: SentenceEntry, t: Strings): string {
   const { audit } = t;
   const details = parseAuditDetails(entry.details);
@@ -183,6 +188,14 @@ export function auditSentence(entry: SentenceEntry, t: Strings): string {
       if (amount && label) return fill(audit.debtPaymentFrom, { amount, label });
       return forCustomer(audit.debtPayment);
     }
+    case 'create/customer':
+      return named(audit.customerAdded);
+    case 'wrong_password/user': {
+      const seconds = details?.wait_seconds;
+      return typeof seconds === 'number' && seconds > 0
+        ? fill(audit.wrongPasswordWait, { label, seconds: String(seconds) })
+        : named(audit.wrongPassword);
+    }
     case 'create/product':
       return named(audit.productAdded);
     case 'update/product':
@@ -215,8 +228,13 @@ export function auditSentence(entry: SentenceEntry, t: Strings): string {
         ? fill(audit.drawerOpenedWithDifference, { amount: audit.formatAmount(difference.data) })
         : audit.drawerOpened;
     }
-    case 'update/register_session':
-      return audit.drawerClosed;
+    case 'update/register_session': {
+      const from = formatAmount(details?.counted_before);
+      const to = formatAmount(details?.counted);
+      return details?.count_fix === true && from && to
+        ? fill(audit.drawerCountFixed, { label, from, to })
+        : audit.drawerClosed;
+    }
     case 'create/register_movement': {
       const amount = formatAmount(details?.amount);
       if (amount && details?.kind === 'cash_in') return fill(audit.cashAdded, { amount });

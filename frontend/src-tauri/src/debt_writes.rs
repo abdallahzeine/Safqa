@@ -102,7 +102,8 @@ pub fn debt_create(
         return Ok(replay);
     }
 
-    let customer_id = crate::customers::resolve(&transaction, customer_id, customer_name)?;
+    let customer_id =
+        crate::customers::resolve(&transaction, actor.id, customer_id, customer_name)?;
     let (customer_name, _) = crate::customers::identity(&transaction, customer_id)?;
     let now = UtcMicros::now();
     let id: i64 = transaction.query_row(
@@ -310,7 +311,8 @@ impl<'a> DebtEdit<'a> {
         let mut assignments = vec!["updated_at = ?6", "customer_id=COALESCE(?8,customer_id)"];
         let mut customer_id = None;
         if let Some(name) = self.customer_name {
-            customer_id = Some(crate::customers::resolve(transaction, None, name)?.value());
+            customer_id =
+                Some(crate::customers::resolve(transaction, actor_id, None, name)?.value());
             assignments.push("customer_name = ?1");
             details.insert(
                 "customer_name".into(),

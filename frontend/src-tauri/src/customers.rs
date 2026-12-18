@@ -305,7 +305,7 @@ pub fn customers_list(store: &Store, body: Value) -> Result<Vec<Account>> {
 
 pub fn customer_create(store: &Store, body: Value) -> Result<Account> {
     let request = dto::decode::<AuthEnvelope<Details>>(body)?.request;
-    let (tx, _) = store.authorized_write(&request.session_id, Gate::Staff)?;
+    let (tx, actor) = store.authorized_write(&request.session_id, Gate::Staff)?;
     let (name, phone, note) = fields(
         &request.input.name,
         request.input.phone.as_deref(),
@@ -316,7 +316,21 @@ pub fn customer_create(store: &Store, body: Value) -> Result<Account> {
         params![name, phone, note],
         |row| row.get(0),
     )?;
-    let result = account(&tx, Id::new(id)?)?;
+    let id = Id::new(id)?;
+    let mut details = json!({"name": name});
+    if let Some(phone) = phone {
+        details["phone"] = json!(phone);
+    }
+    audit(
+        &tx,
+        actor,
+        "create",
+        "customer",
+        id,
+        UtcMicros::now(),
+        details,
+    )?;
+    let result = account(&tx, id)?;
     tx.commit()?;
     Ok(result)
 }
@@ -422,7 +436,12 @@ pub(crate) fn legacy_customer(tx: &Transaction<'_>, name: &str) -> Result<Option
     id.map(Id::new).transpose()
 }
 
-pub(crate) fn resolve(tx: &Transaction<'_>, id: Option<Id>, name: &str) -> Result<Id> {
+pub(crate) fn resolve(
+    tx: &Transaction<'_>,
+    actor: Id,
+    id: Option<Id>,
+    name: &str,
+) -> Result<Id> {
     let existing = match id {
         Some(id) => Some(id),
         None => legacy_customer(tx, name)?,
@@ -431,12 +450,21 @@ pub(crate) fn resolve(tx: &Transaction<'_>, id: Option<Id>, name: &str) -> Resul
         identity(tx, id)?;
         return Ok(id);
     }
-    let id = tx.query_row(
+    let id = Id::new(tx.query_row(
         "INSERT INTO customers(name) VALUES(?1) RETURNING id",
         [name],
         |row| row.get(0),
+    )?)?;
+    audit(
+        tx,
+        actor,
+        "create",
+        "customer",
+        id,
+        UtcMicros::now(),
+        json!({"name": name}),
     )?;
-    Id::new(id)
+    Ok(id)
 }
 
 // A debt counts toward what a customer owes while it is open and its sale, if it has one, is not

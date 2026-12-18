@@ -23,10 +23,12 @@ pub fn list(store: &Store, session_id: &str, input: &AuditFilter) -> Result<Page
 
 // One page of the log, newest first. The `audit_occurred` index gives that order, so the page is
 // read without sorting the log. `LIMIT` is one entry more than the page: it says whether another
-// page follows.
+// page follows. A search also reads the entry's label and the typed text saved in its details
+// (never the details' keys); `fold` is the app's Arabic spelling rule and takes only text.
 const PAGE_SQL: &str = r"SELECT a.id, a.user_id, u.username, a.action, a.entity_type, a.entity_id,
                  a.occurred_at, a.details_json,
-                 COALESCE(target_user.username, product.name, '#' || sale.order_number, customer.name, debt_customer.name)
+                 COALESCE(target_user.username, product.name, '#' || sale.order_number, customer.name, debt_customer.name,
+                          CASE WHEN a.entity_type = 'register_session' THEN '#' || a.entity_id END) AS entity_label
           FROM audit_log a
           LEFT JOIN users u ON u.id = a.user_id
           LEFT JOIN users target_user ON a.entity_type = 'user' AND target_user.id = a.entity_id
@@ -40,7 +42,11 @@ const PAGE_SQL: &str = r"SELECT a.id, a.user_id, u.username, a.action, a.entity_
             AND (?3 IS NULL OR a.user_id = ?3)
             AND (?4 IS NULL OR instr(lower(a.action), lower(?4)) > 0
                  OR instr(lower(a.entity_type), lower(?4)) > 0
-                 OR instr(lower(u.username), lower(?4)) > 0)
+                 OR instr(lower(u.username), lower(?4)) > 0
+                 OR instr(fold(entity_label), fold(?4)) > 0
+                 OR EXISTS (SELECT 1 FROM json_each(a.details_json) detail
+                            WHERE detail.key IN ('reason', 'name', 'product', 'customer_name', 'source_name')
+                              AND instr(fold(CASE WHEN detail.type = 'text' THEN detail.value END), fold(?4)) > 0))
           ORDER BY a.occurred_at DESC, a.id DESC
           LIMIT ?5 OFFSET ?6";
 
@@ -101,6 +107,7 @@ mod tests {
     fn a_page_of_the_log_reads_the_time_index_and_does_not_sort_the_whole_log() {
         use rusqlite::types::Value;
         let connection = rusqlite::Connection::open_in_memory().expect("memory database");
+        crate::search::register_sql_functions(&connection).expect("register fold");
         for migration in MIGRATIONS {
             connection
                 .execute_batch(migration.sql)

@@ -13,3 +13,10 @@ test('a later page keeps the page size and moves only the offset', () => {
   expect(auditRequest(50)).toEqual({ limit: 50, offset: 50 })
   expect(auditRequest(184_150)).toEqual({ limit: 50, offset: 184_150 })
 })
+
+test('a non-blank search is trimmed and sent, while a blank search is omitted', () => {
+  expect(auditRequest(0, 'sara')).toEqual({ limit: 50, offset: 0, search: 'sara' })
+  expect(auditRequest(50, '  #3  ')).toEqual({ limit: 50, offset: 50, search: '#3' })
+  expect(auditRequest(0, '')).toEqual({ limit: 50, offset: 0 })
+  expect(auditRequest(50, '   ')).toEqual({ limit: 50, offset: 50 })
+})

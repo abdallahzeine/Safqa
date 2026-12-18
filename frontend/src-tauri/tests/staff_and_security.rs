@@ -2208,6 +2208,457 @@ fn a_log_row_carries_what_it_always_did_and_an_old_row_is_found_on_a_later_page(
     assert!(last_page["rows"].as_array().unwrap().iter().all(|row| row["action"] != "probe"));
 }
 
+// ---------------------------------------------------------------- activity log search & entries (10.6)
+
+fn user_id_by_name(shop: &mut Shop, username: &str) -> i64 {
+    shop.call("users_list", json!({}))
+        .expect("users_list")
+        .as_array()
+        .expect("users array")
+        .iter()
+        .find(|u| u["username"] == username)
+        .expect("user exists")["id"]
+        .as_i64()
+        .expect("user id")
+}
+
+#[test]
+fn audit_search_finds_renamed_customer_by_saved_name_and_folded_current_name() {
+    let mut shop = Shop::new();
+    let id = shop
+        .call("customer_create", json!({"name": "أحمد"}))
+        .expect("customer_create")["id"]
+        .as_i64()
+        .expect("customer id");
+    shop.call(
+        "customer_update",
+        json!({"id": id, "name": "احمد علي", "credit_limit": null}),
+    )
+    .expect("customer_update");
+
+    let rows = shop
+        .rows("audit_list", json!({"search": "أحمد", "limit": 200}))
+        .expect("audit_list search");
+    let rows = rows.as_array().expect("rows");
+    assert!(
+        rows.iter()
+            .any(|row| row["action"] == "create" && row["entity_type"] == "customer" && row["entity_id"] == id),
+        "expected create/customer entry for saved name in {rows:?}"
+    );
+    assert!(
+        rows.iter().any(|row| {
+            row["action"] == "customer_update" && row["entity_type"] == "customer" && row["entity_id"] == id
+        }),
+        "expected customer_update entry for folded current name in {rows:?}"
+    );
+}
+
+#[test]
+fn audit_search_finds_sale_order_number_and_exact_drawer_label() {
+    let mut shop = Shop::new();
+    let tea = shop.product("Tea", &[("Cup", "10.00")])[0];
+
+    let mut d3 = 0;
+    let mut d13 = 0;
+    for n in 1..=13 {
+        let id = shop.open_drawer("100.00");
+        shop.call("register_close", json!({"id": id, "counted_total": "100.00"}))
+            .expect("close drawer");
+        if n == 3 {
+            d3 = id;
+            shop.call(
+                "register_count_fix",
+                json!({"id": d3, "counted_total": "90.00", "reason": "recount"}),
+            )
+            .expect("fix drawer 3");
+        }
+        if n == 13 {
+            d13 = id;
+        }
+    }
+
+    let drawer3_rows = shop
+        .rows("audit_list", json!({"search": format!("#{d3}"), "limit": 200}))
+        .expect("audit_list drawer #3");
+    let drawer3_rows = drawer3_rows.as_array().expect("rows");
+    assert!(
+        drawer3_rows.iter().any(|row| {
+            row["entity_type"] == "register_session"
+                && row["entity_id"] == d3
+                && row["entity_label"] == format!("#{d3}")
+                && row["action"] == "update"
+                && details(row)["count_fix"].is_null()
+        }),
+        "expected close entry for drawer #{d3} in {drawer3_rows:?}"
+    );
+    assert!(
+        drawer3_rows.iter().any(|row| {
+            row["entity_type"] == "register_session"
+                && row["entity_id"] == d3
+                && row["entity_label"] == format!("#{d3}")
+                && row["action"] == "update"
+                && details(row)["count_fix"] == true
+        }),
+        "expected count-fix entry for drawer #{d3} in {drawer3_rows:?}"
+    );
+    assert!(
+        !drawer3_rows.iter().any(|row| {
+            row["entity_type"] == "register_session" && row["entity_id"] == d13
+        }),
+        "drawer #{d13} must not match #{d3}: {drawer3_rows:?}"
+    );
+
+    shop.open_drawer("100.00");
+    let mut sale12 = Value::Null;
+    for _ in 1..=12 {
+        sale12 = shop.sell(&[(tea, 1, "10.00")], "10.00", "cash", None)["sale"].clone();
+    }
+    assert_eq!(sale12["order_number"], 12);
+    shop.call(
+        "sale_cancel",
+        json!({"id": sale12["id"], "reason": "wrong key pressed", "client_reference": Uuid::new_v4().to_string()}),
+    )
+    .expect("cancel sale 12");
+
+    let sale_rows = shop
+        .rows("audit_list", json!({"search": "12", "limit": 200}))
+        .expect("audit_list 12");
+    assert!(
+        sale_rows.as_array().expect("rows").iter().any(|row| {
+            row["action"] == "cancel"
+                && row["entity_type"] == "sale"
+                && row["entity_id"] == sale12["id"]
+        }),
+        "expected cancel entry for sale #12 in {sale_rows:?}"
+    );
+}
+
+#[test]
+fn audit_search_matches_typed_reason_and_detail_names_but_not_json_keys() {
+    let mut shop = Shop::new();
+    let sizes = shop.product("Tea", &[("Cup", "10.00"), ("Pot", "20.00")]);
+    let tea = sizes[0];
+    shop.open_drawer("100.00");
+    let sale_id = shop.sell(&[(tea, 1, "10.00")], "10.00", "cash", None)["sale"]["id"]
+        .as_i64()
+        .expect("sale id");
+    shop.call(
+        "sale_cancel",
+        json!({"id": sale_id, "reason": "wrong key pressed", "client_reference": Uuid::new_v4().to_string()}),
+    )
+    .expect("cancel sale");
+
+    let by_reason = shop
+        .rows("audit_list", json!({"search": "wrong key", "limit": 200}))
+        .expect("audit_list reason");
+    assert!(
+        by_reason.as_array().expect("rows").iter().any(|row| {
+            row["action"] == "cancel" && row["entity_type"] == "sale" && row["entity_id"] == sale_id
+        }),
+        "expected cancel entry matched by reason in {by_reason:?}"
+    );
+
+    let by_key_name = shop
+        .rows("audit_list", json!({"search": "reason", "limit": 200}))
+        .expect("audit_list key name");
+    assert!(
+        by_key_name.as_array().expect("rows").is_empty(),
+        "searching 'reason' must not match JSON key names: {by_key_name:?}"
+    );
+
+    // Detail names for merged source customer, deleted debt customer, and edited variant product.
+    let src = shop
+        .call("customer_create", json!({"name": "OldDupName"}))
+        .expect("src")["id"]
+        .as_i64()
+        .unwrap();
+    let dst = shop
+        .call("customer_create", json!({"name": "KeptCustomer"}))
+        .expect("dst")["id"]
+        .as_i64()
+        .unwrap();
+    shop.call(
+        "customer_merge",
+        json!({"source": src, "target": dst, "reason": "duplicate", "client_reference": Uuid::new_v4().to_string()}),
+    )
+    .expect("merge");
+    let by_source = shop
+        .rows("audit_list", json!({"search": "olddupname", "limit": 200}))
+        .expect("audit_list source_name");
+    assert!(
+        by_source.as_array().expect("rows").iter().any(|row| {
+            row["action"] == "customer_merge" && row["entity_id"] == dst
+        }),
+        "expected merge entry matched by source_name in {by_source:?}"
+    );
+
+    let debt_id = shop.debt("ManualDebtor", "15.00")["debt"]["id"]
+        .as_i64()
+        .unwrap();
+    shop.call("debt_delete", json!({"id": debt_id}))
+        .expect("debt_delete");
+    let by_customer_name = shop
+        .rows("audit_list", json!({"search": "manualdebtor", "limit": 200}))
+        .expect("audit_list customer_name");
+    assert!(
+        by_customer_name.as_array().expect("rows").iter().any(|row| {
+            row["action"] == "delete" && row["entity_type"] == "debt" && row["entity_id"] == debt_id
+        }),
+        "expected debt delete entry matched by customer_name in {by_customer_name:?}"
+    );
+
+    shop.call("variant_delete", json!({"id": sizes[1]}))
+        .expect("variant_delete of a size with no sales");
+    let by_product = shop
+        .rows("audit_list", json!({"search": "tea", "limit": 200}))
+        .expect("audit_list product");
+    assert!(
+        by_product.as_array().expect("rows").iter().any(|row| {
+            row["action"] == "delete" && row["entity_type"] == "variant"
+        }),
+        "expected variant delete entry matched by details.product in {by_product:?}"
+    );
+}
+
+#[test]
+fn audit_search_finds_entries_by_and_about_a_user_and_unfiltered_returns_all_newest_first() {
+    let mut shop = Shop::new();
+    shop.add_cashier("sara");
+    let sara_id = user_id_by_name(&mut shop, "sara");
+    shop.login("sara", "password2");
+    shop.call("customer_create", json!({"name": "FromSara"}))
+        .expect("customer_create by sara");
+    shop.logout();
+
+    assert_eq!(
+        shop.call_err("auth_login", json!({"username": "sara", "password": "wrong"}))
+            .0,
+        "invalid_credentials"
+    );
+    shop.login(OWNER, OWNER_PASSWORD);
+
+    let by_sara = shop
+        .rows("audit_list", json!({"search": "sara", "limit": 200}))
+        .expect("audit_list sara");
+    let by_sara = by_sara.as_array().expect("rows");
+    assert!(
+        by_sara.iter().any(|row| row["username"] == "sara" && row["action"] == "create" && row["entity_type"] == "customer"),
+        "expected entry done by sara in {by_sara:?}"
+    );
+    assert!(
+        by_sara.iter().any(|row| {
+            row["action"] == "wrong_password"
+                && row["entity_type"] == "user"
+                && row["entity_id"] == sara_id
+        }),
+        "expected wrong_password entry about sara in {by_sara:?}"
+    );
+
+    let whole_log: Vec<i64> = Connection::open(&shop.paths.database)
+        .unwrap()
+        .prepare("SELECT id FROM audit_log ORDER BY occurred_at DESC, id DESC")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    let page = shop.call("audit_list", json!({"limit": 200})).unwrap();
+    assert_eq!(audit_ids(&page["rows"]), whole_log);
+}
+
+#[test]
+fn creating_a_customer_records_an_audit_row_on_every_creation_path_only() {
+    let mut shop = Shop::new();
+    shop.add_cashier("sara");
+    let sara_id = user_id_by_name(&mut shop, "sara");
+    let tea = shop.product("Tea", &[("Cup", "10.00")])[0];
+
+    // 1. customer_create by cashier with phone.
+    shop.login("sara", "password2");
+    let created = shop
+        .call("customer_create", json!({"name": "أبو عمر", "phone": "0790000000"}))
+        .expect("customer_create with phone");
+    let created_id = created["id"].as_i64().unwrap();
+    // 2. customer_create without phone (blank trimmed away).
+    let no_phone_id = shop
+        .call("customer_create", json!({"name": "NoPhone", "phone": "   "}))
+        .expect("customer_create without phone")["id"]
+        .as_i64()
+        .unwrap();
+    // 3. sale_create on tab with a new typed customer name.
+    shop.sell(&[(tea, 1, "10.00")], "0.00", "cash", Some("TabNew"));
+    // 4. sale_create on tab picking an existing customer by customer_id.
+    let mut existing_sale = common::sale_input(
+        &Uuid::new_v4().to_string(),
+        &[(tea, 1, "10.00")],
+        "0.00",
+        "cash",
+        None,
+    );
+    existing_sale["customer_id"] = json!(created_id);
+    shop.call("sale_create", existing_sale)
+        .expect("sale_create existing customer");
+
+    shop.login(OWNER, OWNER_PASSWORD);
+    // 5. debt_create with a new typed customer name.
+    let manual_debt_id = shop.debt("DebtNew", "20.00")["debt"]["id"]
+        .as_i64()
+        .unwrap();
+    // 6. debt_update renaming debt to a brand-new customer name.
+    shop.call(
+        "debt_update",
+        json!({"id": manual_debt_id, "customer_name": "DebtEditedNew"}),
+    )
+    .expect("debt_update new name");
+
+    let rows = audit(&mut shop, "create", "customer");
+    assert_eq!(rows.len(), 5, "expected 5 create/customer rows, got {rows:?}");
+
+    let abu = rows.iter().find(|r| r["entity_id"] == created_id).expect("أبو عمر row");
+    assert_eq!(abu["user"], sara_id);
+    assert_eq!(abu["username"], "sara");
+    assert_eq!(details(abu), json!({"name": "أبو عمر", "phone": "0790000000"}));
+
+    let nophone = rows.iter().find(|r| r["entity_id"] == no_phone_id).expect("NoPhone row");
+    assert_eq!(details(nophone), json!({"name": "NoPhone"}));
+    assert!(details(nophone).as_object().unwrap().get("phone").is_none());
+
+    for name in ["TabNew", "DebtNew", "DebtEditedNew"] {
+        assert_eq!(
+            rows.iter().filter(|r| details(r)["name"] == name).count(),
+            1,
+            "expected one create/customer row for {name} in {rows:?}"
+        );
+    }
+}
+
+#[test]
+fn wrong_passwords_are_audited_with_screen_count_and_wait_seconds_without_logging_waits_or_unknowns() {
+    let mut shop = Shop::new();
+    shop.add_cashier("sara");
+    let sara_id = user_id_by_name(&mut shop, "sara");
+    shop.logout();
+
+    // Unknown username writes no entry.
+    assert_eq!(
+        shop.call_err("auth_login", json!({"username": "ghost", "password": "wrong"}))
+            .0,
+        "invalid_credentials"
+    );
+
+    // 1st to 5th wrong passwords for sara at login.
+    for _ in 1..=5 {
+        assert_eq!(
+            shop.call_err("auth_login", json!({"username": "sara", "password": "wrong"}))
+                .0,
+            "invalid_credentials"
+        );
+    }
+
+    // Any password during the wait writes no entry.
+    assert_eq!(
+        shop.call_err("auth_login", json!({"username": "sara", "password": "password2"}))
+            .0,
+        "too_many_attempts"
+    );
+
+    // Clear the wait and lock sara's session to test unlock.
+    sql(&shop, "UPDATE password_attempts SET retry_at = retry_at - 60000000");
+    shop.login("sara", "password2");
+    shop.call("auth_lock", json!({})).expect("auth_lock");
+    assert_eq!(
+        shop.call_err("auth_unlock", json!({"password": "wrong"})).0,
+        "invalid_credentials"
+    );
+    shop.logout();
+
+    shop.login(OWNER, OWNER_PASSWORD);
+    let rows = audit(&mut shop, "wrong_password", "user");
+    assert_eq!(rows.len(), 6, "expected 5 login + 1 unlock rows, got {rows:?}");
+
+    // Rows come back newest first.
+    assert_eq!(rows[0]["entity_id"], sara_id);
+    assert!(rows[0]["user"].is_null());
+    assert!(rows[0]["username"].is_null());
+    assert_eq!(rows[0]["entity_label"], "sara");
+    assert_eq!(
+        details(&rows[0]),
+        json!({"screen": "unlock", "failed_attempts": 1})
+    );
+
+    let fifth = &rows[1];
+    assert_eq!(fifth["entity_id"], sara_id);
+    assert!(fifth["user"].is_null());
+    assert_eq!(
+        details(fifth),
+        json!({"screen": "login", "failed_attempts": 5, "wait_seconds": 30})
+    );
+
+    let first = &rows[5];
+    assert_eq!(first["entity_id"], sara_id);
+    assert!(first["user"].is_null());
+    assert_eq!(
+        details(first),
+        json!({"screen": "login", "failed_attempts": 1})
+    );
+    assert!(details(first).as_object().unwrap().get("wait_seconds").is_none());
+}
+
+#[test]
+fn cash_movement_create_records_the_trimmed_reason_in_audit_details() {
+    let mut shop = Shop::new();
+    let drawer = shop.open_drawer("50.00");
+    let movement_id = shop
+        .call(
+            "cash_movement_create",
+            json!({
+                "client_reference": Uuid::new_v4().to_string(),
+                "session": drawer,
+                "kind": "cash_out",
+                "amount": "5.00",
+                "reason": "  bread  ",
+            }),
+        )
+        .expect("cash_movement_create")["movement"]["id"]
+        .as_i64()
+        .unwrap();
+
+    let rows = audit(&mut shop, "create", "register_movement");
+    let entry = rows
+        .iter()
+        .find(|row| row["entity_id"] == movement_id)
+        .expect("cash movement audit entry");
+    assert_eq!(details(entry)["reason"], "bread");
+}
+
+#[test]
+fn audit_search_skips_details_values_that_are_not_text_without_failing() {
+    let mut shop = Shop::new();
+    sql(
+        &shop,
+        r#"INSERT INTO audit_log(user_id,action,entity_type,entity_id,occurred_at,details_json) VALUES
+           (NULL,'probe','thing',1,1893456000000000,
+            '{"reason":55,"name":{"from":"Zzold","to":"Zznew"},"product":true,"customer_name":{"from":"Qqfrom","to":"Qqto"},"source_name":null}'),
+           (NULL,'probe','thing',2,1893456000000001,'{"name":"Visible"}')"#,
+    );
+
+    for not_text in ["55", "zznew", "qqto", "true"] {
+        let found = shop
+            .rows("audit_list", json!({"search": not_text, "limit": 200}))
+            .expect("a search never fails on odd stored values");
+        assert!(
+            found.as_array().unwrap().is_empty(),
+            "{not_text:?} must not match a value that is not text: {found:?}"
+        );
+    }
+    let found = shop
+        .rows("audit_list", json!({"search": "visible", "limit": 200}))
+        .expect("audit_list visible");
+    let found = found.as_array().unwrap();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0]["entity_id"], 2);
+}
+
 // ---------------------------------------------------------------- password guess limits (10.4)
 
 fn attempt_row(shop: &Shop, username: &str) -> Option<(i64, Option<i64>)> {

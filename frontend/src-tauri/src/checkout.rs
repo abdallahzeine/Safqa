@@ -421,8 +421,12 @@ fn write_sale(
         None
     };
     let (debt_id, customer): (Option<i64>, Option<i64>) = if remaining > 0 {
-        let customer_id =
-            crate::customers::resolve(transaction, request.customer_id, request.customer_name)?;
+        let customer_id = crate::customers::resolve(
+            transaction,
+            request.actor_id,
+            request.customer_id,
+            request.customer_name,
+        )?;
         let (customer_name, _) = crate::customers::identity(transaction, customer_id)?;
         (
             Some(transaction.query_row(

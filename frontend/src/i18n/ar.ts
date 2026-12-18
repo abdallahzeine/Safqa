@@ -435,6 +435,12 @@ export const ar: Strings = {
     cashMoved: 'سجّل حركة نقدية',
     cashAdded: 'أضاف {amount} إلى الصندوق',
     cashRemoved: 'أخرج {amount} من الصندوق',
+    searchPlaceholder: 'ابحث بالاسم أو رقم الطلب أو السبب',
+    reason: 'السبب: {reason}',
+    customerAdded: 'أضاف الزبون {label}',
+    drawerCountFixed: 'صحّح المبلغ المعدود للصندوق {label} من {from} إلى {to}',
+    wrongPassword: 'كلمة مرور خاطئة لـ {label}',
+    wrongPasswordWait: 'كلمة مرور خاطئة لـ {label}؛ أُوقف الدخول {seconds} ثانية',
     formatAmount: (wire) => formatAmount(wire, 'ar'),
   },
   settingsPage: {

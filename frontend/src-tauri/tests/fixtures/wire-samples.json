@@ -43,7 +43,7 @@
           "entity_id": 3,
           "entity_label": "Other",
           "entity_type": "debt",
-          "id": 15,
+          "id": 19,
           "occurred_at": "2026-11-29T09:30:00.123456Z",
           "user": 1,
           "username": "owner"

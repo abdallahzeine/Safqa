@@ -421,6 +421,15 @@ export interface Strings {
     cashMoved: string;
     cashAdded: string;
     cashRemoved: string;
+    searchPlaceholder: string;
+    /** Placeholder: {reason}. */
+    reason: string;
+    customerAdded: string;
+    /** Placeholders: {label}, {from}, {to}. */
+    drawerCountFixed: string;
+    wrongPassword: string;
+    /** Placeholders: {label}, {seconds}. */
+    wrongPasswordWait: string;
     formatAmount: (wire: string) => string;
   };
   settingsPage: {

@@ -1091,3 +1091,93 @@ Checks:
 - `npx eslint .`: 0 errors, 1 warning (`AuthContext.tsx:185`, baseline).
 
 Left open: `RegisterPage.tsx` was not exercised interactively in the desktop app because the frontend setup has no React DOM test library and this run did not launch Tauri. `docs/level-understanding.md` was not edited because the kickoff scoped changes to the command, screen, and this plan note. Part 10.6 covers showing typed reasons in the activity log.
+
+### Part 10.6: the activity log finds things and says why
+
+The activity log on the Users page (owner only) now pages back through the whole log, with no 200 limit. Four gaps are left. It has no search box. Reasons people typed (cancelling a sale, a return, moving or reversing a debt payment, merging customers, fixing a drawer count, cash in or out) are saved but never shown. A new customer leaves no entry. A wrong password leaves no entry.
+
+Required behavior:
+
+1. **A search box above the log.** It sends the typed text as `search` to `audit_list`, waits until typing stops (the same wait the other search boxes in the app use), and starts again from the first page. Clearing it shows the whole log again. "Load more" keeps the search.
+2. **What the search matches, in Rust.** `audit_list`'s `search` already matches the action, the kind of thing, and the person's username. It now also matches, with the app's Arabic spelling rule (`fold()`, as History and Customers use):
+   - the thing's name as the log shows it: a user's name, a product's name, a customer's name, a sale's order number ("#12", and "12" also finds it), and now a drawer as "#<id>";
+   - the typed reason saved with the entry (`reason` in its details);
+   - names saved in the entry's details, for things since renamed or deleted: `name`, `product`, `customer_name` and `source_name`.
+   Keys and other parts of the details are not searched, so typing "reason" or "name" does not match everything. The log still reads newest first from its time index (the existing query-plan test must still pass).
+3. **Typed reasons show.** Any entry whose details hold a non-empty `reason` text shows a second, smaller line under the sentence: "Reason: {reason}". Cash in and cash out entries now save their reason in the details too (new entries only; old entries stay as they are).
+4. **A fixed drawer count reads right.** Since 10.5, an `update`/`register_session` entry with `count_fix: true` says "Drawer closed", which is wrong. It now says "fixed the count of drawer #{id} from {from} to {to}", with the amounts formatted like the other money in the log. Its reason shows by point 3. A plain close still says "closed the drawer".
+5. **New customers are recorded.** Every way a new customer row is made writes one entry: action `create`, kind `customer`, the new customer's id, the person who did it, and details `{ "name": …, "phone": … }` (phone only when there is one). That is the Customers page (`customer_create`), and a new name typed when selling on tab or adding or editing a debt (`customers::resolve`, called from `checkout.rs` and `debt_writes.rs`). Picking an existing customer writes no such entry. The log says "added customer {name}".
+6. **Wrong passwords are recorded.** Each wrong password that 10.4 counts (an existing, active user, at sign-in or on the lock screen, while not waiting) also writes one entry, in the same short write as the counter (`record_wrong_password` in `auth.rs`, which doesn't run the daily copy): action `wrong_password`, kind `user`, the user whose password was tried, and no person (`user_id` empty, because nobody proved who they are). Details: `{ "screen": "login" | "unlock", "failed_attempts": n }`, plus `"wait_seconds": s` when this try started a wait. Unknown usernames and tries during a wait write nothing, so the log can't be flooded. The log says "wrong password for {name}", or "wrong password for {name}; sign-in paused for {seconds} seconds" when a wait started. The person column shows "—", as for any entry with no person.
+7. **Left as it is.** Old entries keep what they saved. The log's filters by action, kind and person stay in Rust with no screen. Searching by the words of the sentence ("cancelled") is not added, because the sentences are made on the screen in two languages.
+
+Texts (English, Arabic), in the `audit` section:
+
+| Key | English | Arabic |
+|---|---|---|
+| `audit.searchPlaceholder` | Search by name, order number or reason | ابحث بالاسم أو رقم الطلب أو السبب |
+| `audit.reason` | Reason: {reason} | السبب: {reason} |
+| `audit.customerAdded` | added customer {label} | أضاف الزبون {label} |
+| `audit.drawerCountFixed` | fixed the count of drawer {label} from {from} to {to} | صحّح المبلغ المعدود للصندوق {label} من {from} إلى {to} |
+| `audit.wrongPassword` | wrong password for {label} | كلمة مرور خاطئة لـ {label} |
+| `audit.wrongPasswordWait` | wrong password for {label}; sign-in paused for {seconds} seconds | كلمة مرور خاطئة لـ {label}؛ أُوقف الدخول {seconds} ثانية |
+
+### Function contracts (10.6)
+
+| Function / command | Input | Exact output or error |
+|---|---|---|
+| `audit_list` | `search: "أحمد"`, a customer "أحمد" was added and later renamed "احمد علي" | Finds the "added customer" entry (by the saved `name`) and the edit entry (by today's name, folded). |
+| `audit_list` | `search: "12"`, sale #12 was cancelled | Finds the cancel entry of sale #12. |
+| `audit_list` | `search: "#3"` after drawer #3 was closed and its count fixed | Finds the close entry and the count-fix entry of drawer #3. Drawer #13's entries are not found ("#13" doesn't contain "#3"). |
+| `audit_list` | `search: "wrong key"`, a sale cancelled with reason "wrong key pressed" | Finds that entry. |
+| `audit_list` | `search: "reason"` | Doesn't match entries just because their details have a `reason` key. |
+| `audit_list` | `search: "sara"` | Entries done by sara, and entries about the user sara (as today, plus her wrong-password entries). |
+| `audit_list` | No search, after all the above | The whole log, newest first, paged as today. |
+| `customer_create` | The cashier adds "أبو عمر", phone "0790000000" | One entry: `create`, `customer`, the new id, the cashier as person, details name and phone. |
+| `sale_create` on tab | A new typed customer name | One `create`/`customer` entry plus the sale's own entries. |
+| `sale_create` on tab | An existing customer picked | No `create`/`customer` entry. |
+| `debt_create` | A new typed customer name | One `create`/`customer` entry. |
+| `auth_login` | sara's 1st wrong password | One `wrong_password` entry about sara, no person, details `screen: "login"`, `failed_attempts: 1`, no `wait_seconds`. |
+| `auth_login` | sara's 5th wrong password | The entry has `failed_attempts: 5`, `wait_seconds: 30`. |
+| `auth_login` | Any password during the wait | No entry. |
+| `auth_login` | An unknown username | No entry. |
+| `auth_unlock` | A wrong password on the lock screen | One entry, `screen: "unlock"`. |
+| `cash_movement_create` | Cash out 5.00, reason "bread" | The entry's details hold `reason: "bread"`. |
+| `auditSentence` | `update`/`register_session`, details `count_fix: true`, `counted_before "1500.00"`, `counted "150.00"`, label "#1" | "fixed the count of drawer #1 from 1,500.00 to 150.00" (money as the log formats it). |
+| `auditSentence` | `update`/`register_session` without `count_fix` | "closed the drawer", as today. |
+| `auditSentence` | `create`/`customer`, details name "أبو عمر" | "added customer أبو عمر". |
+| `auditSentence` | `wrong_password`/`user`, label "sara", no `wait_seconds` | "wrong password for sara". |
+| `auditSentence` | The same with `wait_seconds: 30` | "wrong password for sara; sign-in paused for 30 seconds". |
+| `auditReason` (new, pure) | Details `{"reason":"  wrong key  "}` | "wrong key". |
+| `auditReason` | Details with no reason, an empty reason, or a non-text reason | `null`. |
+| Users page log | An entry with a reason | The sentence, and under it "Reason: wrong key". |
+| Users page log | Typing in the search box | After the typing wait, the first page of matching entries. "Load more" keeps the search. |
+
+### Done (10.6)
+
+Added the search box, the reason line and the three new log entries, with the failing Rust and Vitest tests written and run before the code changes (the first agent wrote 7 Rust tests and 3 Vitest tests; this run kept them, fixed one, and added 2 more). No schema change and no migration were added.
+
+- `frontend/src-tauri/src/audit.rs`: `PAGE_SQL` now names its label column `entity_label` and adds the drawer label (`CASE WHEN a.entity_type = 'register_session' THEN '#' || a.entity_id END`) as the last `COALESCE` choice. The search keeps its three old matches (action, kind, username) and adds `instr(fold(entity_label), fold(?4)) > 0`, and an `EXISTS` over `json_each(a.details_json)` that looks only at the keys `reason`, `name`, `product`, `customer_name`, `source_name`, and only when the value's JSON type is `text` (a `CASE` guards `fold()`, so a number, `true`, `null` or a `{from,to}` object never reaches it). The query-plan unit test now registers `fold` on its in-memory connection and still passes: `SCAN a USING INDEX audit_occurred`, no temp b-tree.
+- `frontend/src-tauri/src/register.rs`: `cash_movement_create` adds `"reason": request.reason` (trimmed) to its audit details.
+- `frontend/src-tauri/src/customers.rs`: `customer_create` keeps the actor and writes one `create`/`customer` entry with `{ "name", "phone" }` (phone only when there is one). `resolve` takes the actor and writes the same entry (name only) when it inserts a new customer; picking an existing one writes nothing. Callers updated in `checkout.rs` (`request.actor_id`) and `debt_writes.rs` (`debt_create` and the debt edit, both pass the actor).
+- `frontend/src-tauri/src/auth.rs`: `record_wrong_password(store, user_id, screen)` writes one `wrong_password`/`user` entry (no person, `{ "screen", "failed_attempts" }` plus `"wait_seconds"` only when this try started a wait) in the same Immediate transaction as the counter. `login` passes `"login"`, `unlock` passes `"unlock"`. Tries during a wait and unknown or inactive users still return before it.
+- `frontend/src/utils/auditRequest.ts`: `auditRequest(offset, search = '')` sends the trimmed `search` and leaves it out when blank. `contracts.ts` already accepted `search` on `audit_list`.
+- `frontend/src/utils/auditSentence.ts`: new sentences for `create/customer`, `wrong_password/user` (with and without `wait_seconds`) and `update/register_session` with `count_fix: true` (amounts through the log's `formatAmount`); a plain close still says "closed the drawer". New pure `auditReason(details)` returns the trimmed `reason` text or `null`.
+- `frontend/src/i18n/types.ts`, `en.ts`, `ar.ts`: the six `audit.*` keys from the table, Arabic checked against the plan text by a script.
+- `frontend/src/pages/UsersPage.tsx`: a search box above the log, using the same `useDebounced` as History; the log's first page reloads when the settled text changes, "Load more" keeps it, and an empty result says "no match". A second small line "Reason: {reason}" shows under the sentence when `auditReason` is not null.
+- `frontend/src-tauri/tests/fixtures/wire-samples.json`: regenerated with `SAFQA_UPDATE_WIRE=1`. The only change is the `audit_list` sample's entry id, 15 to 19, because the scenario now writes four more log rows before it (new-customer entries).
+
+New tests:
+- `frontend/src-tauri/tests/staff_and_security.rs` (+8 tests): `audit_search_finds_renamed_customer_by_saved_name_and_folded_current_name`, `audit_search_finds_sale_order_number_and_exact_drawer_label`, `audit_search_matches_typed_reason_and_detail_names_but_not_json_keys`, `audit_search_finds_entries_by_and_about_a_user_and_unfiltered_returns_all_newest_first`, `creating_a_customer_records_an_audit_row_on_every_creation_path_only`, `wrong_passwords_are_audited_with_screen_count_and_wait_seconds_without_logging_waits_or_unknowns`, `cash_movement_create_records_the_trimmed_reason_in_audit_details`, `audit_search_skips_details_values_that_are_not_text_without_failing`. The first agent's version of the third test deleted a size that had sales (`protected_history`); it now deletes a second size with no sales. The last one is new in this run.
+- `frontend/src/utils/auditRequest.test.ts` (+1 test): `a non-blank search is trimmed and sent, while a blank search is omitted`.
+- `frontend/src/utils/auditSentence.test.ts` (+3 tests): `describes fixed drawer counts, new customers, and wrong passwords in English and Arabic`, `auditReason returns trimmed reason text or null`, `the log search box and the reason line have their texts in English and Arabic` (the last one is new in this run).
+
+Existing tests changed: the query-plan unit test in `audit.rs` gained one line that registers `fold` (the query now calls it); its assertions are unchanged. The golden file above was regenerated.
+
+Checks:
+- `cargo test -j 2 --all-targets`: 341 passed, 0 failed, 3 ignored (+8 new tests).
+- `cargo clippy -j 2 --all-targets`: 17 warnings (16 lib + 1 in `tests/receipts_and_printing.rs`, 0 new).
+- `npx vitest run`: 48 files, 230 passed (+4 new tests), including `noRawKeys.test.ts`.
+- `npx tsc -b`: clean.
+- `npx eslint .`: 0 errors, 1 warning (`AuthContext.tsx:185`, baseline).
+
+Left open: the Users page log (search box, reason line) was not exercised interactively in the desktop app because the frontend setup has no React DOM test library and this run did not launch Tauri. A search reads the whole log row by row when it has to look past the newest entries (the time index still orders it); this was not timed on a log of 100,000 or more entries. The activity-log row for a wrong password carries no person, so the person column shows "—", as the spec says.

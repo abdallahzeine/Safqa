@@ -33,7 +33,8 @@ fn password_wait(retry_at: i64, now: i64) -> ApiError {
     error
 }
 
-fn record_wrong_password(store: &Store, user_id: i64) -> Result<()> {
+/// Count one wrong password and log it, in one short write. `screen` is "login" or "unlock".
+fn record_wrong_password(store: &Store, user_id: i64, screen: &str) -> Result<()> {
     let database = store.database.as_ref().ok_or_else(ApiError::internal)?;
     if !database.connection.is_autocommit() {
         return Err(ApiError::new("storage_error", "Storage is unavailable."));
@@ -50,17 +51,27 @@ fn record_wrong_password(store: &Store, user_id: i64) -> Result<()> {
         .unwrap_or(0)
         + 1;
     let now = UtcMicros::now().value();
-    let retry_at = (failed >= FREE_TRIES).then(|| {
+    let wait = (failed >= FREE_TRIES).then(|| {
         let doublings = u32::try_from(failed - FREE_TRIES)
             .unwrap_or(u32::MAX)
             .min(10);
-        now + (FIRST_WAIT_MICROS << doublings).min(LONGEST_WAIT_MICROS)
+        (FIRST_WAIT_MICROS << doublings).min(LONGEST_WAIT_MICROS)
     });
+    let retry_at = wait.map(|wait| now + wait);
     transaction.execute(
         "INSERT INTO password_attempts(user_id,failed_attempts,retry_at) VALUES(?1,?2,?3) \
          ON CONFLICT(user_id) DO UPDATE SET failed_attempts=excluded.failed_attempts, \
          retry_at=excluded.retry_at",
         params![user_id, failed, retry_at],
+    )?;
+    let mut details = serde_json::json!({"screen": screen, "failed_attempts": failed});
+    if let Some(wait) = wait {
+        details["wait_seconds"] = serde_json::json!(wait / 1_000_000);
+    }
+    transaction.execute(
+        "INSERT INTO audit_log(user_id,action,entity_type,entity_id,occurred_at,details_json) \
+         VALUES(NULL,'wrong_password','user',?1,?2,?3)",
+        params![user_id, now, details.to_string()],
     )?;
     transaction.commit()?;
     Ok(())
@@ -178,7 +189,7 @@ pub fn login(store: &mut Store, input: &Login) -> Result<AuthSession> {
     }
     let verification = password::verify_password(&input.password, &row.2);
     if !verification.verified {
-        record_wrong_password(store, row.0)?;
+        record_wrong_password(store, row.0, "login")?;
         return Err(invalid_credentials());
     }
     let user = PosUser {
@@ -294,7 +305,7 @@ pub fn unlock(store: &mut Store, session_id: &str, input: &OwnPassword) -> Resul
         return Err(password_wait(retry_at, now));
     }
     if !password::verify_password(&input.password, &hash).verified {
-        record_wrong_password(store, user.id.value())?;
+        record_wrong_password(store, user.id.value(), "unlock")?;
         return Err(invalid_credentials());
     }
     if attempt.is_some() {
