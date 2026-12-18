@@ -52,7 +52,7 @@ fn a_cashier_sale_is_refused_without_a_verified_local_copy_and_the_log_survives_
     );
     sale["cash_received"] = json!("10.00");
     assert_eq!(shop.call("sale_create", sale), Err("invalid_backup".into()));
-    assert_eq!(shop.call("sales_list", json!({})).unwrap(), json!([]));
+    assert_eq!(shop.rows("sales_list", json!({})).unwrap(), json!([]));
     let expected = json!([backup_failure()]);
     assert_eq!(list(&mut shop, json!({})), expected);
 
@@ -170,7 +170,7 @@ fn an_unwritable_logs_directory_preserves_the_primary_backup_error() {
         None,
     );
     assert_eq!(shop.call("sale_create", sale), Err("invalid_backup".into()));
-    assert_eq!(shop.call("sales_list", json!({})).unwrap(), json!([]));
+    assert_eq!(shop.rows("sales_list", json!({})).unwrap(), json!([]));
     assert_eq!(fs::read(&shop.paths.logs).unwrap(), b"not a directory");
 }
 

@@ -50,11 +50,7 @@ export default function DebtsPage({ openPrinterSettings }: PrinterSettingsLink) 
 
   const fetchLedger = useCallback(async () => {
     if (customer === null) return null;
-    const [history, sales] = await Promise.all([
-      api.getCustomerHistory(customer),
-      api.allSales(),
-    ]);
-    return { customer, history, saleItems: new Map(sales.map((sale) => [sale.id, sale.items])) };
+    return { customer, history: await api.getCustomerHistory(customer) };
   }, [customer]);
   const ledger = useLoad(fetchLedger, null);
   const { reload: reloadLedger } = ledger;
@@ -347,7 +343,6 @@ export default function DebtsPage({ openPrinterSettings }: PrinterSettingsLink) 
             )}
             onCorrect={isAdmin ? (kind, payment, debt) => openAccountAction({ kind, payment, debt }) : undefined}
             history={customerData?.history}
-            saleItems={customerData?.saleItems}
             loading={ledger.loading || (!customerData && !ledger.error)}
             error={ledger.error}
             busy={busy}

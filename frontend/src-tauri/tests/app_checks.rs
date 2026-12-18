@@ -82,6 +82,9 @@ fn samples() -> Value {
         )
         .unwrap();
     let sales_report = shop.today_report();
+    let sales_list = shop.call("sales_list", json!({})).unwrap();
+    assert_eq!(sales_list["rows"].as_array().unwrap().len(), 1);
+    assert!(sales_list["summary"].is_object());
     let document_get = shop
         .call(
             "document_get",
@@ -143,12 +146,31 @@ fn samples() -> Value {
             }),
         )
         .unwrap();
+    // A credit sale for the same customer, so the ledger shows a debt with items beside the
+    // hand-written one that has none.
+    let mut credit_sale = sale_input(
+        "c0a8e5b2-71d3-4f6a-9b84-3e5d2f1a7c60",
+        &[(tea, 3, "2.35")],
+        "0.00",
+        "card",
+        None,
+    );
+    credit_sale["customer_id"] = target["debt"]["customer_id"].clone();
+    shop.call("sale_create", credit_sale).unwrap();
     let ledger = shop
         .call(
             "customer_ledger",
             json!({"customer_id":target["debt"]["customer_id"]}),
         )
         .unwrap();
+    let debt_items: Vec<usize> = ledger["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|entry| entry["kind"] == "debt")
+        .map(|entry| entry["items"].as_array().unwrap().len())
+        .collect();
+    assert_eq!(debt_items, [0, 1]);
     let customers_list = shop
         .call("customers_list", json!({"search":"079"}))
         .unwrap();
@@ -222,6 +244,7 @@ fn samples() -> Value {
             "sale_return": sale_return,
             "sale_cancel": sale_cancel,
             "sales_report": sales_report,
+            "sales_list": sales_list,
             "document_get": document_get,
             "register_current": register_current,
             "payments_history": payments_history,

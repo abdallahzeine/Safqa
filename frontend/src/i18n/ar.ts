@@ -80,6 +80,7 @@ export const ar: Strings = {
     loading: 'جارٍ التحميل…',
     noResults: 'لا توجد نتائج مطابقة',
     view: 'عرض',
+    loadMore: 'تحميل المزيد',
   },
   empty: {
     noMatch: 'لا توجد نتائج مطابقة',

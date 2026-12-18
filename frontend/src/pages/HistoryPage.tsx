@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { runWithRecovery } from '../api/runWithRecovery';
-import { api, apiErrorCode, errorMessage, variantLabel, type Sale } from '../api/client';
+import { api, apiErrorCode, errorMessage, variantLabel, type Sale, type SalesPage } from '../api/client';
 import type { CommandInput, DocumentRequest } from '../api/contracts';
 import { useAuth } from '../auth/AuthContext';
 import { usePending } from '../components/PendingBanner';
@@ -12,27 +12,19 @@ import { useBanner } from '../components/useBanner';
 import { useDocumentPrint, type PrinterSettingsLink } from '../components/useDocumentPrint';
 import { useEmptyText } from '../components/useEmptyText';
 import { Async, Badge, Button, Field, Modal, PageHeader, Panel, Row, Stat, Stats, TableBox } from '../components/ui';
-import { useDebounced, useLoad } from '../hooks';
+import { useDebounced, usePagedLoad } from '../hooks';
 import { useLanguage } from '../i18n/useLanguage';
 import { useShopSettings } from '../settings/ShopSettingsProvider';
 import { remainingItems } from '../utils/returnAmounts';
 import { formatDateTime } from '../utils/dates';
-import { formatCents, formatMoney } from '../utils/format';
-import { sumCents, wireToCents } from '../utils/money';
+import { formatMoney } from '../utils/format';
+import { wireToCents } from '../utils/money';
 import { DEFAULT_PERIOD, periodParams } from '../utils/period';
 import { saleKind } from '../utils/saleKind';
+import { salesRequest, type SaleKind } from '../utils/salesRequest';
 
-type SaleParams = CommandInput<'sales_list'>;
-type SaleFilter = 'all' | 'cash' | 'card' | 'later' | 'part' | 'cancelled';
-
-// What each choice of the one filter means to Rust's own filters. Only "Cancelled" shows cancelled sales.
-const FILTER_PARAMS: Record<Exclude<SaleFilter, 'all'>, Pick<SaleParams, 'status' | 'method' | 'is_cancelled'>> = {
-  cash: { status: 'paid', method: 'cash', is_cancelled: false },
-  card: { status: 'paid', method: 'card', is_cancelled: false },
-  later: { status: 'debt', is_cancelled: false },
-  part: { status: 'partial', is_cancelled: false },
-  cancelled: { is_cancelled: true },
-};
+// What a custom range that is not finished yet asks for: nothing.
+const NO_SALES: SalesPage = { rows: [], next_offset: null, summary: null };
 
 export default function HistoryPage({ openPrinterSettings }: PrinterSettingsLink) {
   const { t, lang, currency } = useLanguage();
@@ -46,7 +38,7 @@ export default function HistoryPage({ openPrinterSettings }: PrinterSettingsLink
   const kindLabel = (sale: Sale) => t.historyPage.kind[saleKind(sale)];
 
   const [period, setPeriod] = useState(DEFAULT_PERIOD);
-  const [saleFilter, setSaleFilter] = useState<SaleFilter>('all');
+  const [saleFilter, setSaleFilter] = useState<SaleKind>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const debouncedSearch = useDebounced(searchQuery.trim());
 
@@ -68,13 +60,13 @@ export default function HistoryPage({ openPrinterSettings }: PrinterSettingsLink
   const dateParams = useMemo(() => periodParams(period), [period]);
   // "Today" is where the page starts, not something the person chose. Anything "Clear filters" would undo counts as a filter.
   const filterOn = debouncedSearch !== '' || saleFilter !== 'all' || period.preset !== DEFAULT_PERIOD.preset;
-  const fetchSales = useCallback(() => {
-    if (dateParams === null) return Promise.resolve([]);
-    const params: SaleParams = { ...dateParams, ...(saleFilter === 'all' ? {} : FILTER_PARAMS[saleFilter]) };
-    if (debouncedSearch) params.search = debouncedSearch;
-    return api.allSales(params);
+  const fetchSales = useCallback((offset: number) => {
+    const request = salesRequest(dateParams, saleFilter, debouncedSearch, offset);
+    return request ? api.salesPage(request) : Promise.resolve(NO_SALES);
   }, [dateParams, saleFilter, debouncedSearch]);
-  const { data: sales, loading, error, reload } = useLoad<Sale[]>(fetchSales, []);
+  const { rows: sales, first, nextOffset, loading, loadingMore, error, loadMore, reload } = usePagedLoad<Sale, SalesPage>(fetchSales);
+  // The two figures cover the whole period and filters, so they come with the first page and stay while more rows load.
+  const summary = first?.summary ?? null;
 
   const pendingReturnReferences = waiting
     .filter(({ operation }) => operation.command === 'sale_return' || operation.command === 'sale_cancel')
@@ -86,9 +78,6 @@ export default function HistoryPage({ openPrinterSettings }: PrinterSettingsLink
     // A retry in the shared pending banner can change the returnable quantities.
     if (changed) void reload();
   }, [pendingReturnReferences, reload]);
-
-  const activeSales = useMemo(() => sales.filter((sale) => !sale.is_cancelled || sale.returns.some(entry => entry.is_cancel)), [sales]);
-  const totalRevenue = useMemo(() => sumCents(activeSales.map((s) => wireToCents(s.total))), [activeSales]);
 
   const cashierOf = (sale: Sale) => sale.created_by_username || (sale.created_by != null ? `#${sale.created_by}` : '—');
 
@@ -152,7 +141,7 @@ export default function HistoryPage({ openPrinterSettings }: PrinterSettingsLink
         <PeriodFilter value={period} onChange={setPeriod} />
         <div className="grid grid-cols-1 items-end gap-4 border-t border-base-300 pt-2 sm:grid-cols-2 md:grid-cols-3">
           <Field label={t.forms.method}>
-            <select className="select select-sm w-full" value={saleFilter} onChange={(e) => setSaleFilter(e.target.value as SaleFilter)}>
+            <select className="select select-sm w-full" value={saleFilter} onChange={(e) => setSaleFilter(e.target.value as SaleKind)}>
               <option value="all">{t.historyPage.allKinds}</option>
               <option value="cash">{t.historyPage.kind.cash}</option>
               <option value="card">{t.historyPage.kind.card}</option>
@@ -178,8 +167,8 @@ export default function HistoryPage({ openPrinterSettings }: PrinterSettingsLink
 
       {dateParams && (
         <Stats>
-          <Stat title={t.dashboard.totalOrders} value={activeSales.length} />
-          <Stat title={t.dashboard.totalRevenue} value={formatCents(totalRevenue, lang, currency)} tone="text-primary" />
+          <Stat title={t.dashboard.totalOrders} value={summary ? summary.order_count : '—'} />
+          <Stat title={t.dashboard.totalRevenue} value={summary ? money(summary.total_sales) : '—'} tone="text-primary" />
         </Stats>
       )}
 
@@ -235,6 +224,13 @@ export default function HistoryPage({ openPrinterSettings }: PrinterSettingsLink
           </table>
         </TableBox>
       </Async>}
+      {dateParams && !loading && !error && nextOffset !== null && (
+        <div className="flex justify-center">
+          <Button className="btn-outline btn-sm" loading={loadingMore} onClick={() => void loadMore()}>
+            {t.common.loadMore}
+          </Button>
+        </div>
+      )}
 
       {selectedSale && (
         <Modal

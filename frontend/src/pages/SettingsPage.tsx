@@ -12,6 +12,7 @@ import { useLanguage } from '../i18n/useLanguage';
 import { useShopSettings } from '../settings/ShopSettingsProvider';
 import { dayEndChoices, settingsChanges, timeZoneChoices, type ShopSettings } from '../settings/shopSettings';
 import { currencyNeedsConfirm } from '../utils/currencyNeedsConfirm';
+import { countSales } from '../settings/countSales';
 
 // The Save button sits in the bar at the bottom of the page, outside the form element, and points at it by this id.
 const FORM_ID = 'settings-form';
@@ -24,18 +25,6 @@ function cleanEdits(edits: Partial<ShopSettings>): Partial<ShopSettings> {
   if (clean.receiptHeader !== undefined) clean.receiptHeader = clean.receiptHeader.trim();
   if (clean.receiptFooter !== undefined) clean.receiptFooter = clean.receiptFooter.trim();
   return clean;
-}
-
-// How many sales are on record, cancelled ones too (their receipts show the currency as well):
-// the all-time report's order count plus its cancelled count.
-async function countSales(): Promise<number> {
-  try {
-    const report = await api.getSalesReport({});
-    return report.summary.order_count + report.cancelled.count;
-  } catch {
-    // Cannot tell, so ask anyway: a question nobody needed costs less than relabelled old sales.
-    return 1;
-  }
 }
 
 export default function SettingsPage({ openPrinterSettings }: PrinterSettingsLink) {

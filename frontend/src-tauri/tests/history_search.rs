@@ -2,12 +2,14 @@
 
 mod common;
 
-use common::Shop;
+use common::{OWNER, OWNER_PASSWORD, Shop};
+use rusqlite::Connection;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use uuid::Uuid;
 
 fn order_numbers(shop: &mut Shop, filter: Value) -> Vec<u64> {
-    shop.call("sales_list", filter)
+    shop.rows("sales_list", filter)
         .expect("sales_list")
         .as_array()
         .expect("a list of sales")
@@ -167,21 +169,21 @@ fn history_lists_newest_first_by_default_and_sorts_by_total_and_order_number() {
     shop.freeze_clock("2026-06-15T11:00:00.000000Z");
     shop.sell(&[(item, 12, "1.00")], "12.00", "card", None); // order 3, total 12.00
 
-    assert_eq!(order_numbers_of(&shop.call("sales_list", json!({})).unwrap()), vec![3, 2, 1]);
+    assert_eq!(order_numbers_of(&shop.rows("sales_list", json!({})).unwrap()), vec![3, 2, 1]);
     assert_eq!(
-        order_numbers_of(&shop.call("sales_list", json!({"ordering": "total"})).unwrap()),
+        order_numbers_of(&shop.rows("sales_list", json!({"ordering": "total"})).unwrap()),
         vec![2, 3, 1]
     );
     assert_eq!(
-        order_numbers_of(&shop.call("sales_list", json!({"ordering": "-total"})).unwrap()),
+        order_numbers_of(&shop.rows("sales_list", json!({"ordering": "-total"})).unwrap()),
         vec![1, 3, 2]
     );
     assert_eq!(
-        order_numbers_of(&shop.call("sales_list", json!({"ordering": "order_number"})).unwrap()),
+        order_numbers_of(&shop.rows("sales_list", json!({"ordering": "order_number"})).unwrap()),
         vec![1, 2, 3]
     );
     assert_eq!(
-        order_numbers_of(&shop.call("sales_list", json!({"ordering": "occurred_at"})).unwrap()),
+        order_numbers_of(&shop.rows("sales_list", json!({"ordering": "occurred_at"})).unwrap()),
         vec![1, 2, 3]
     );
 }
@@ -202,17 +204,17 @@ fn history_date_filters_and_presets_separate_days_and_reject_invalid_ranges() {
     shop.sell(&[(item, 20, "1.00")], "20.00", "card", None); // order 3
 
     let june15 = shop
-        .call("sales_list", json!({"from_date": "2026-06-15", "to_date": "2026-06-15"}))
+        .rows("sales_list", json!({"from_date": "2026-06-15", "to_date": "2026-06-15"}))
         .expect("june 15");
     assert_eq!(order_numbers_of(&june15), vec![2]);
 
     let range = shop
-        .call("sales_list", json!({"from_date": "2026-06-10", "to_date": "2026-06-15"}))
+        .rows("sales_list", json!({"from_date": "2026-06-10", "to_date": "2026-06-15"}))
         .expect("june 10-15");
     assert_eq!(order_numbers_of(&range), vec![2, 1]);
 
     let today = shop
-        .call("sales_list", json!({"preset": "today"}))
+        .rows("sales_list", json!({"preset": "today"}))
         .expect("today");
     assert_eq!(order_numbers_of(&today), vec![3]);
 
@@ -288,15 +290,15 @@ fn history_search_finds_arabic_customer_by_name_or_phone_and_combines_with_payme
     .expect("order 3");
 
     assert_eq!(
-        order_numbers_of(&shop.call("sales_list", json!({"search": "أحمد"})).unwrap()),
+        order_numbers_of(&shop.rows("sales_list", json!({"search": "أحمد"})).unwrap()),
         vec![2, 1]
     );
     assert_eq!(
-        order_numbers_of(&shop.call("sales_list", json!({"search": "079555"})).unwrap()),
+        order_numbers_of(&shop.rows("sales_list", json!({"search": "079555"})).unwrap()),
         vec![2, 1]
     );
     assert_eq!(
-        order_numbers_of(&shop.call("sales_list", json!({"search": "أحمد", "method": "card"})).unwrap()),
+        order_numbers_of(&shop.rows("sales_list", json!({"search": "أحمد", "method": "card"})).unwrap()),
         vec![1]
     );
 
@@ -307,7 +309,233 @@ fn history_search_finds_arabic_customer_by_name_or_phone_and_combines_with_payme
     )
     .expect("rename ahmad");
     assert_eq!(
-        order_numbers_of(&shop.call("sales_list", json!({"search": "منصور"})).unwrap()),
+        order_numbers_of(&shop.rows("sales_list", json!({"search": "منصور"})).unwrap()),
         vec![2, 1]
     );
+}
+
+// ---- Paging: `limit`, `offset`, `next_offset` and the first page's `summary` ----------------
+
+/// A shop with `count` card sales of 1.00 each (order numbers 1 to `count`), a minute apart.
+fn shop_with_sales(count: u32) -> Shop {
+    let mut shop = Shop::new();
+    let item = shop.product("Snack", &[("Unit", "1.00")])[0];
+    for number in 1..=count {
+        shop.freeze_clock(&format!("2026-06-15T09:{number:02}:00.000000Z"));
+        shop.sell(&[(item, 1, "1.00")], "1.00", "card", None);
+    }
+    shop
+}
+
+fn refusal(shop: &mut Shop, input: Value) -> (String, BTreeMap<String, Vec<String>>) {
+    let error = shop.run("sales_list", input).unwrap_err();
+    (error.code.to_owned(), error.fields.expect("a field error"))
+}
+
+fn field(name: &str, message: &str) -> BTreeMap<String, Vec<String>> {
+    BTreeMap::from([(name.to_owned(), vec![message.to_owned()])])
+}
+
+#[test]
+fn a_limit_outside_1_to_200_or_an_offset_that_is_not_a_whole_number_is_refused_by_name() {
+    let mut shop = shop_with_sales(1);
+
+    for bad in [json!(0), json!(201), json!(-1), json!(1.5), json!("ten"), json!(null)] {
+        assert_eq!(
+            refusal(&mut shop, json!({"limit": bad})),
+            ("validation".to_owned(), field("limit", "Use a limit from 1 to 200.")),
+            "limit {bad}"
+        );
+    }
+    for bad in [json!(-1), json!(1.5), json!("ten"), json!(null)] {
+        assert_eq!(
+            refusal(&mut shop, json!({"offset": bad})),
+            ("validation".to_owned(), field("offset", "Use a whole number from 0 up.")),
+            "offset {bad}"
+        );
+    }
+    // The edges are fine.
+    for limit in [1, 50, 200] {
+        let page = shop.call("sales_list", json!({"limit": limit, "offset": 0})).unwrap();
+        assert_eq!(page["rows"].as_array().unwrap().len(), 1, "limit {limit}");
+    }
+}
+
+#[test]
+fn pages_walk_the_list_and_the_last_one_has_no_next_offset() {
+    let mut shop = shop_with_sales(7);
+    let page = |shop: &mut Shop, input: Value| shop.call("sales_list", input).unwrap();
+
+    let first = page(&mut shop, json!({"limit": 3}));
+    assert_eq!(order_numbers_of(&first["rows"]), vec![7, 6, 5]);
+    assert_eq!(first["next_offset"], 3);
+
+    let middle = page(&mut shop, json!({"limit": 3, "offset": 3}));
+    assert_eq!(order_numbers_of(&middle["rows"]), vec![4, 3, 2]);
+    assert_eq!(middle["next_offset"], 6);
+
+    let last = page(&mut shop, json!({"limit": 3, "offset": 6}));
+    assert_eq!(order_numbers_of(&last["rows"]), vec![1]);
+    assert!(last["next_offset"].is_null());
+
+    // Exactly the rows that are left: no empty extra page follows.
+    let exact = page(&mut shop, json!({"limit": 3, "offset": 4}));
+    assert_eq!(order_numbers_of(&exact["rows"]), vec![3, 2, 1]);
+    assert!(exact["next_offset"].is_null());
+
+    // The default limit is 50, so seven sales are one page.
+    let all = page(&mut shop, json!({}));
+    assert_eq!(all["rows"].as_array().unwrap().len(), 7);
+    assert!(all["next_offset"].is_null());
+
+    // Past the end: an empty page, with no summary because it is not the first.
+    for offset in [7, 8, 1000] {
+        assert_eq!(
+            page(&mut shop, json!({"limit": 3, "offset": offset})),
+            json!({"rows": [], "next_offset": null, "summary": null}),
+            "offset {offset}"
+        );
+    }
+}
+
+#[test]
+fn a_count_that_is_a_multiple_of_the_limit_ends_on_a_full_page_and_not_an_empty_one() {
+    let mut shop = shop_with_sales(6);
+
+    let second = shop.call("sales_list", json!({"limit": 3, "offset": 3})).unwrap();
+    assert_eq!(order_numbers_of(&second["rows"]), vec![3, 2, 1]);
+    assert!(second["next_offset"].is_null());
+    let whole = shop.call("sales_list", json!({"limit": 6})).unwrap();
+    assert_eq!(whole["rows"].as_array().unwrap().len(), 6);
+    assert!(whole["next_offset"].is_null());
+}
+
+#[test]
+fn every_ordering_gives_the_same_sequence_page_by_page_as_in_one_piece() {
+    let mut shop = Shop::new();
+    let item = shop.product("Snack", &[("Unit", "1.00")])[0];
+    // Nine sales, three to a minute, with repeated totals, so every ordering has ties.
+    for (index, quantity) in [3, 1, 3, 2, 1, 3, 2, 2, 1].into_iter().enumerate() {
+        shop.freeze_clock(&format!("2026-06-15T09:{:02}:00.000000Z", index / 3));
+        shop.sell(&[(item, quantity, "1.00")], &format!("{quantity}.00"), "card", None);
+    }
+
+    let expected = [
+        ("occurred_at", vec![1, 2, 3, 4, 5, 6, 7, 8, 9]),
+        ("-occurred_at", vec![7, 8, 9, 4, 5, 6, 1, 2, 3]),
+        ("order_number", vec![1, 2, 3, 4, 5, 6, 7, 8, 9]),
+        ("-order_number", vec![9, 8, 7, 6, 5, 4, 3, 2, 1]),
+        ("total", vec![2, 5, 9, 4, 7, 8, 1, 3, 6]),
+        ("-total", vec![1, 3, 6, 4, 7, 8, 2, 5, 9]),
+    ];
+    for (ordering, sequence) in expected {
+        let whole = order_numbers(&mut shop, json!({"ordering": ordering, "limit": 200}));
+        assert_eq!(whole, sequence, "{ordering} in one piece");
+
+        let mut walked = Vec::new();
+        let mut offset = 0;
+        loop {
+            let page = shop
+                .call("sales_list", json!({"ordering": ordering, "limit": 2, "offset": offset}))
+                .unwrap();
+            walked.extend(order_numbers_of(&page["rows"]).into_iter().map(|number| number as u64));
+            let Some(next) = page["next_offset"].as_u64() else { break };
+            assert_eq!(next, offset + 2, "{ordering}");
+            offset = next;
+        }
+        assert_eq!(walked, sequence, "{ordering} two at a time");
+    }
+}
+
+/// What History used to add up from the rows it had loaded: every sale except a cancelled one
+/// that has no cancel record. Returns the count and the total in cents.
+fn client_sums(rows: &Value) -> (u64, i64) {
+    let mut count = 0;
+    let mut cents = 0;
+    for sale in rows.as_array().expect("sales") {
+        let cancel_record = sale["returns"]
+            .as_array()
+            .expect("returns")
+            .iter()
+            .any(|entry| entry["is_cancel"] == true);
+        if sale["is_cancelled"] == false || cancel_record {
+            count += 1;
+            cents += sale["total"].as_str().unwrap().replace('.', "").parse::<i64>().unwrap();
+        }
+    }
+    (count, cents)
+}
+
+#[test]
+fn the_first_page_summary_covers_the_whole_filtered_list_and_later_pages_have_none() {
+    let mut shop = Shop::new();
+    let tea = shop.product("Tea", &[("Cup", "10.00")])[0];
+    shop.open_drawer("100.00");
+    shop.sell(&[(tea, 1, "10.00")], "10.00", "cash", None); // #1 paid cash, 10.00
+    shop.sell(&[(tea, 3, "10.00")], "30.00", "card", None); // #2 paid card, 30.00
+    shop.sell(&[(tea, 2, "10.00")], "5.00", "cash", Some("Ali")); // #3 partly paid, 20.00
+    shop.sell(&[(tea, 4, "10.00")], "0.00", "cash", Some("Nour")); // #4 on credit, 40.00
+    let cancelled = shop.sell(&[(tea, 5, "10.00")], "50.00", "cash", None)["sale"]["id"].clone();
+    shop.cancel(&cancelled).expect("cancel #5"); // #5 cancelled with a cancel record, 50.00
+    let old = shop.sell(&[(tea, 6, "10.00")], "60.00", "card", None)["sale"]["id"]
+        .as_i64()
+        .unwrap(); // #6 becomes an old cancelled sale with no cancel record, 60.00
+
+    shop.stop();
+    let database = Connection::open(&shop.paths.database).expect("open the test shop");
+    database
+        .execute("UPDATE sales SET is_cancelled=1 WHERE id=?1", [old])
+        .expect("cancel the sale without a cancel record");
+    database.close().expect("close the test shop");
+    shop.start();
+    shop.login(OWNER, OWNER_PASSWORD);
+
+    // Every sale but #6 counts, a cancelled #5 included, as the report counts them.
+    let everything = shop.call("sales_list", json!({"limit": 2})).unwrap();
+    assert_eq!(everything["summary"], json!({"order_count": 5, "total_sales": "150.00"}));
+    assert_eq!(order_numbers_of(&everything["rows"]), vec![6, 5]);
+    assert_eq!(everything["next_offset"], 2);
+
+    for filter in [
+        json!({}),
+        json!({"status": "paid"}),
+        json!({"status": "debt"}),
+        json!({"method": "card"}),
+        json!({"is_cancelled": true}),
+        json!({"is_cancelled": false}),
+        json!({"search": "ali"}),
+        json!({"status": "partial", "method": "cash"}),
+    ] {
+        let all = shop
+            .rows("sales_list", {
+                let mut all = filter.clone();
+                all["limit"] = json!(200);
+                all
+            })
+            .unwrap();
+        let (count, cents) = client_sums(&all);
+        let mut small = filter.clone();
+        small["limit"] = json!(1);
+        let first = shop.call("sales_list", small.clone()).unwrap();
+        assert_eq!(
+            first["summary"],
+            json!({"order_count": count, "total_sales": format!("{}.{:02}", cents / 100, cents % 100)}),
+            "summary for {filter}"
+        );
+        // Later pages carry none.
+        small["offset"] = json!(1);
+        let later = shop.call("sales_list", small).unwrap();
+        assert!(later["summary"].is_null(), "no summary on page 2 for {filter}");
+    }
+
+    // Nothing found: zeroes, and no rows.
+    let none = shop.call("sales_list", json!({"search": "no-such-match"})).unwrap();
+    assert_eq!(
+        none,
+        json!({"rows": [], "next_offset": null, "summary": {"order_count": 0, "total_sales": "0.00"}})
+    );
+    // Only the old cancelled sale found: it is listed, and it adds nothing to the summary.
+    let only_old = shop.call("sales_list", json!({"search": "6"})).unwrap();
+    assert_eq!(order_numbers_of(&only_old["rows"]), vec![6]);
+    assert_eq!(only_old["summary"], json!({"order_count": 0, "total_sales": "0.00"}));
 }

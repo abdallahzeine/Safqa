@@ -6,8 +6,8 @@ use crate::{
         CustomerLedger, DailyCopy, Debt, DebtCreated, DebtPaymentCreated, DeleteResult, Empty,
         OperationLookup, Outstanding, PasswordReset, PosUser, Printed, PrinterInfo, Product,
         PublicEnvelope, Receipt, RegisterClosed, RegisterCurrent, RegisterMovement, RegisterOpened,
-        RegisterSession, Sale, SaleCancelled, SaleCreated, SalesReport, Setting, UnifiedPayment,
-        Variant,
+        RegisterSession, SaleCancelled, SaleCreated, SalesPage, SalesReport, Setting,
+        UnifiedPayment, Variant,
     },
     error::{ApiError, Result},
     maintenance_commands::{self, RestorePreparation},
@@ -300,7 +300,7 @@ pub async fn audit_list(
 pub async fn sales_list(
     state: tauri::State<'_, AppState>,
     request: tauri::ipc::Request<'_>,
-) -> Result<Vec<Sale>> {
+) -> Result<SalesPage> {
     let body = json_body(&request)?;
     state
         .blocking(move |store| sales_commands::sales_list(store, body))

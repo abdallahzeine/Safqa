@@ -15,7 +15,7 @@ fn shop_with_soap() -> (Shop, [(i64, i64, &'static str); 1]) {
 }
 
 fn history(shop: &mut Shop) -> Vec<Value> {
-    let sales = shop.call("sales_list", json!({})).expect("sales_list");
+    let sales = shop.rows("sales_list", json!({})).expect("sales_list");
     serde_json::from_value(sales).expect("sales list")
 }
 

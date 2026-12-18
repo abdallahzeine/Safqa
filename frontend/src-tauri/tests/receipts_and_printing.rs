@@ -623,7 +623,7 @@ fn the_printer_name_setting_picks_the_printer_and_empty_means_the_default() {
 #[test]
 fn a_missing_printer_gives_printer_missing_and_leaves_the_sale_untouched() {
     let (mut shop, id) = shop_with_one_sale();
-    let sales_before = shop.call("sales_list", json!({})).expect("sales_list");
+    let sales_before = shop.rows("sales_list", json!({})).expect("sales_list");
     let drawer_before = shop
         .call("register_current", json!({}))
         .expect("register_current");
@@ -634,7 +634,7 @@ fn a_missing_printer_gives_printer_missing_and_leaves_the_sale_untouched() {
     assert_eq!(code, "printer_missing");
     assert!(shop.printer().jobs().is_empty());
     assert_eq!(
-        shop.call("sales_list", json!({})).expect("sales_list"),
+        shop.rows("sales_list", json!({})).expect("sales_list"),
         sales_before
     );
     assert_eq!(
@@ -697,7 +697,7 @@ fn only_the_owner_can_check_printers_and_retry_a_failed_test_print() {
     assert_eq!(jobs.len(), 1);
     assert_eq!(jobs[0].printer, None);
     assert_eq!(jobs[0].width, 576);
-    assert_eq!(shop.call("sales_list", json!({})).unwrap(), json!([]));
+    assert_eq!(shop.rows("sales_list", json!({})).unwrap(), json!([]));
 }
 
 #[test]
@@ -765,7 +765,7 @@ fn a_receipt_that_failed_to_print_is_reprinted_without_a_second_sale() {
     assert_eq!(jobs[0].width, 576);
     assert!(jobs[0].bits.iter().any(|byte| *byte != 0));
     assert!(jobs[1] == jobs[0], "the reprint is not the same paper");
-    let history = shop.call("sales_list", json!({})).unwrap();
+    let history = shop.rows("sales_list", json!({})).unwrap();
     assert_eq!(history.as_array().unwrap().len(), 1);
     assert_eq!(history[0]["id"], sold["sale"]["id"]);
     assert_eq!(history[0]["amount_paid"], "2000.00");

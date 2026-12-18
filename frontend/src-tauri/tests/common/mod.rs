@@ -251,6 +251,18 @@ impl Shop {
             .map_err(|error| error.code.to_string())
     }
 
+    /// Like `call` for a paged command, but Ok is only the `rows` of the page: the list
+    /// the command returned before it was paged. Pass `limit` and `offset` to move.
+    pub fn rows(&mut self, name: &str, input: Value) -> Result<Value, String> {
+        self.call(name, input).map(|mut page| {
+            assert!(
+                page["rows"].is_array() && page.get("next_offset").is_some(),
+                "{name} should reply with a page, not {page}"
+            );
+            page["rows"].take()
+        })
+    }
+
     /// Like `call`, but the command must fail. Returns the error `code` and its
     /// `details` (JSON null when the error has none).
     pub fn call_err(&mut self, name: &str, input: Value) -> (String, Value) {

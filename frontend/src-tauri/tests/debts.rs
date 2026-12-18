@@ -369,7 +369,7 @@ fn a_payment_on_a_sale_debt_is_counted_once_in_the_report() {
     shop.receive(debt, "20.00", "cash");
 
     assert_eq!(debt_now(&mut shop, debt)["remaining_balance"], "40.00");
-    let sales = shop.call("sales_list", json!({})).expect("sales_list");
+    let sales = shop.rows("sales_list", json!({})).expect("sales_list");
     let sale = sales
         .as_array()
         .expect("a list of sales")
@@ -826,7 +826,7 @@ fn moving_cash_to_another_sale_does_not_post_cash_and_reversing_checks_the_curre
     );
     let current = shop.call("register_current", json!({})).unwrap();
     assert_eq!(current["summary"]["expected"], "3.00");
-    let sales = shop.call("sales_list", json!({})).unwrap();
+    let sales = shop.rows("sales_list", json!({})).unwrap();
     let sale = |id: &Value| {
         sales
             .as_array()
@@ -878,7 +878,7 @@ fn moving_cash_to_another_sale_does_not_post_cash_and_reversing_checks_the_curre
         "8.00"
     );
     // The sale the payment had been moved to is a plain pay-later sale again.
-    let sales = shop.call("sales_list", json!({})).unwrap();
+    let sales = shop.rows("sales_list", json!({})).unwrap();
     let destination_sale = sales
         .as_array()
         .unwrap()
@@ -1522,4 +1522,96 @@ fn moving_or_reversing_a_payment_refuses_destination_overpayment_and_uncovering_
         shop.call("debt_get", json!({"id": debt_c})).unwrap()["remaining_balance"],
         "20.00"
     );
+}
+
+// docs/level-understanding.md: "2. See who owes money": the customer panel shows what was bought
+// on each credit sale, so the ledger carries those items itself.
+#[test]
+fn a_ledger_debt_carries_the_items_of_its_sale_in_item_order_and_a_manual_debt_has_none() {
+    let mut shop = Shop::new();
+    let sizes = shop.product("Tea", &[("Cup", "8.00"), ("Pot", "20.00")]);
+    let soap = shop.product("Soap", &[("Bar", "3.50")])[0];
+    let ali = shop
+        .call("customer_create", json!({"name": "Ali", "phone": "079111"}))
+        .unwrap()["id"]
+        .as_i64()
+        .unwrap();
+    let credit = |lines: &[(i64, i64, &str)], paid: &str| {
+        let mut input = sale_input(&Uuid::new_v4().to_string(), lines, paid, "card", None);
+        input["customer_id"] = json!(ali);
+        input
+    };
+    // Two credit sales, one with three lines, and a hand-written debt for the same person.
+    let first = shop
+        .call(
+            "sale_create",
+            credit(&[(sizes[0], 2, "8.00"), (soap, 1, "3.50"), (sizes[1], 1, "20.00")], "0.00"),
+        )
+        .unwrap();
+    let second = shop
+        .call("sale_create", credit(&[(soap, 4, "3.50")], "4.00"))
+        .unwrap();
+    let manual = shop
+        .call(
+            "debt_create",
+            json!({
+                "client_reference": Uuid::new_v4().to_string(),
+                "customer_id": ali,
+                "original_amount": "9.00",
+            }),
+        )
+        .unwrap();
+    // One payment, so the ledger also holds a payment entry.
+    shop.open_drawer("0.00");
+    shop.receive(manual["debt"]["id"].as_i64().unwrap(), "1.00", "cash");
+
+    let ledger = shop
+        .call("customer_ledger", json!({"customer_id": ali}))
+        .unwrap();
+    let entries = ledger["entries"].as_array().unwrap();
+    let debt_for = |sale: &Value| {
+        entries
+            .iter()
+            .find(|entry| entry["kind"] == "debt" && entry["sale_id"] == sale["sale"]["id"])
+            .expect("the debt of that sale")
+    };
+
+    // The items are exactly what the sale's own row lists, in the same order.
+    assert_eq!(debt_for(&first)["items"], first["sale"]["items"]);
+    assert_eq!(debt_for(&first)["items"].as_array().unwrap().len(), 3);
+    assert_eq!(debt_for(&second)["items"], second["sale"]["items"]);
+    let listed = shop.rows("sales_list", json!({})).unwrap();
+    for sale in [&first, &second] {
+        let in_list = listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == sale["sale"]["id"])
+            .unwrap();
+        assert_eq!(debt_for(sale)["items"], in_list["items"]);
+    }
+
+    // A debt with no sale has an empty list. A payment entry has no `items` at all.
+    let manual_entry = entries
+        .iter()
+        .find(|entry| entry["kind"] == "debt" && entry["sale_id"].is_null())
+        .expect("the manual debt");
+    assert_eq!(manual_entry["items"], json!([]));
+    let payment = entries.iter().find(|entry| entry["kind"] == "payment").unwrap();
+    assert!(payment.get("items").is_none());
+    assert_eq!(ledger["debt_count"], 3);
+    assert_eq!(ledger["payment_count"], 1);
+}
+
+#[test]
+fn the_ledger_of_a_customer_found_by_name_with_no_sale_debts_has_empty_item_lists() {
+    let mut shop = Shop::new();
+    shop.debt("Ahmad", "50.00");
+
+    let ledger = shop
+        .call("customer_ledger", json!({"customer": "Ahmad"}))
+        .unwrap();
+
+    assert_eq!(ledger["entries"][0]["kind"], "debt");
+    assert_eq!(ledger["entries"][0]["items"], json!([]));
 }

@@ -34,7 +34,7 @@ const NEWER: &str = "2026-11-21T10:00:00.654321Z";
 const PREVIEW_SHOP_NAME: &str = "متجر صفقة";
 
 fn sales_count(shop: &mut Shop) -> usize {
-    let sales = shop.call("sales_list", json!({})).expect("sales_list");
+    let sales = shop.rows("sales_list", json!({})).expect("sales_list");
     sales.as_array().expect("a list of sales").len()
 }
 
@@ -111,10 +111,11 @@ fn copy_count(shop: &mut Shop) -> usize {
 }
 
 fn shop_data(shop: &mut Shop) -> Value {
+    let sales = shop.rows("sales_list", json!({})).expect("sales_list");
     let mut read = |command: &str| shop.call(command, json!({})).expect(command);
     json!({
         "products": read("products_list"),
-        "sales": read("sales_list"),
+        "sales": sales,
         "debts": read("debts_list"),
         "drawers": read("register_sessions"),
         "movements": read("register_movements"),
@@ -276,7 +277,7 @@ fn a_newer_backup_is_refused_without_touching_the_current_shop() {
     shop.restart();
     shop.login(OWNER, OWNER_PASSWORD);
     assert_eq!(shop.call("app_status", json!({})).unwrap(), before);
-    let history = shop.call("sales_list", json!({})).unwrap();
+    let history = shop.rows("sales_list", json!({})).unwrap();
     assert_eq!(history.as_array().unwrap().len(), 1);
     assert_eq!(history[0]["total"], "5.10");
 }
@@ -538,7 +539,7 @@ fn after_fifteen_days_fourteen_copies_remain_and_the_oldest_of_them_restores() {
     let candidate = restore_daily_copy(&mut shop, &copies[13]);
     assert_eq!(candidate["backup_created_at"], morning(2));
     assert_eq!(candidate["counts"]["sales"], 1);
-    let history = shop.call("sales_list", json!({})).unwrap();
+    let history = shop.rows("sales_list", json!({})).unwrap();
     assert_eq!(history.as_array().unwrap().len(), 1);
     assert_eq!(history[0]["order_number"], 1);
     assert_eq!(history[0]["total"], "100.00");

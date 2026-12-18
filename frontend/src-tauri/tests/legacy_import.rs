@@ -131,7 +131,7 @@ fn assert_the_old_shop_is_all_there(shop: &mut Shop) {
     assert_eq!(prices, expected_prices);
 
     let sales = shop
-        .call("sales_list", json!({"ordering": "order_number"}))
+        .rows("sales_list", json!({"ordering": "order_number"}))
         .unwrap();
     let totals: Vec<Value> = sales
         .as_array()
@@ -245,7 +245,7 @@ fn the_old_shop_is_brought_in_and_reopens_with_its_staff_prices_sales_and_debts(
     shop.restart();
     shop.login(CASHIER, CASHIER_PASSWORD);
     assert_eq!(
-        shop.call("sales_list", json!({}))
+        shop.rows("sales_list", json!({}))
             .unwrap()
             .as_array()
             .unwrap()

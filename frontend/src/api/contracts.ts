@@ -33,6 +33,17 @@ export const signedMoneySchema = z.string()
   .brand<'SignedMoney'>()
 export const utcMicrosSchema = z.iso.datetime({ precision: 6 }).brand<'UtcMicros'>()
 
+// Every paged command takes `limit` and `offset` and replies with the rows of one page and where
+// the next page starts (`null` on the last). Rust checks the same bounds.
+const paging = {
+  limit: z.int().min(1).max(200).optional(),
+  offset: uint32.optional(),
+}
+export function page<Row extends z.ZodType>(row: Row) {
+  return z.strictObject({ rows: row.array(), next_offset: uint32.nullable() })
+}
+export type Page<Row> = { rows: Row[]; next_offset: number | null }
+
 const method = z.enum(['cash', 'card', 'other'])
 const role = z.enum(['admin', 'user'])
 const saleStatus = z.enum(['paid', 'partial', 'debt'])
@@ -231,6 +242,8 @@ const ledgerEntry = z.discriminatedUnion('kind', [
     sale_id: nullableId,
     order_number: orderNumber.nullable(),
     notes: text,
+    // The items of the sale this debt came from, in item order. Empty for a debt with no sale.
+    items: saleItem.array(),
   }),
   ledgerRow.extend({
     kind: z.literal('payment'),
@@ -634,6 +647,11 @@ const saleFilter = period.safeExtend({
   status: saleStatus.optional(),
   method: method.optional(),
   is_cancelled: flag.optional(),
+  ...paging,
+})
+// `summary` covers every sale the filters find. It comes with the first page and is null after.
+const salesPage = page(sale).extend({
+  summary: z.strictObject({ order_count: uint32, total_sales: wireMoneySchema }).nullable(),
 })
 const saleLine = z.strictObject({
   variant: idSchema,
@@ -798,7 +816,7 @@ export const commandSchemas = {
   settings_get: authenticatedCommand(empty, setting.array()),
   settings_save: authenticatedCommand(settingsSave, setting.array()),
   audit_list: authenticatedCommand(auditFilter, auditEntry.array()),
-  sales_list: authenticatedCommand(saleFilter, sale.array()),
+  sales_list: authenticatedCommand(saleFilter, salesPage),
   sale_create: authenticatedCommand(saleCreate, saleCreated),
   sale_cancel: authenticatedCommand(saleCancel, saleCancelled),
   sale_return: authenticatedCommand(saleReturn, saleReturned),
@@ -879,6 +897,7 @@ export type PosUser = z.infer<typeof posUser>
 export type Variant = z.infer<typeof variant>
 export type Product = z.infer<typeof product>
 export type Sale = z.infer<typeof sale>
+export type SalesPage = z.infer<typeof salesPage>
 export type SaleCreated = z.infer<typeof saleCreated>
 export type Debt = z.infer<typeof debt>
 export type DebtPaymentCreated = z.infer<typeof debtPaymentCreated>

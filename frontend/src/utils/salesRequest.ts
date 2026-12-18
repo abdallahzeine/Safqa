@@ -1,0 +1,36 @@
+import type { CommandInput } from '../api/contracts';
+import type { periodParams } from './period';
+
+export type SalesRequest = CommandInput<'sales_list'>;
+
+/** What the one filter list on History offers. Only "Cancelled" shows cancelled sales. */
+export type SaleKind = 'all' | 'cash' | 'card' | 'later' | 'part' | 'cancelled';
+
+/** History shows this many sales at a time. */
+export const HISTORY_PAGE_SIZE = 50;
+
+// What each choice means to Rust's own filters.
+const KIND_FILTERS: Record<Exclude<SaleKind, 'all'>, Pick<SalesRequest, 'status' | 'method' | 'is_cancelled'>> = {
+  cash: { status: 'paid', method: 'cash', is_cancelled: false },
+  card: { status: 'paid', method: 'card', is_cancelled: false },
+  later: { status: 'debt', is_cancelled: false },
+  part: { status: 'partial', is_cancelled: false },
+  cancelled: { is_cancelled: true },
+};
+
+/**
+ * The request for one page of History: the period (`periodParams` of the chosen period, null while a
+ * custom range is unfinished), the kind, the search, and where the page starts. Null when the period
+ * asks for nothing yet.
+ */
+export function salesRequest(
+  dates: ReturnType<typeof periodParams>,
+  kind: SaleKind,
+  search: string,
+  offset: number,
+): SalesRequest | null {
+  if (dates === null) return null;
+  const request: SalesRequest = { ...dates, ...(kind === 'all' ? {} : KIND_FILTERS[kind]) };
+  if (search !== '') request.search = search;
+  return { ...request, limit: HISTORY_PAGE_SIZE, offset };
+}

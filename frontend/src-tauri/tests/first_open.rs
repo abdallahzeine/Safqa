@@ -288,7 +288,7 @@ fn recovery_retry_reopens_the_same_shop_after_a_storage_problem_is_cleared() {
     assert_eq!(shop.call("recovery_retry", json!({})).unwrap(), ready);
     assert_eq!(shop.call_err("auth_me", json!({})).0, "unauthenticated");
     shop.login(OWNER, OWNER_PASSWORD);
-    let history = shop.call("sales_list", json!({})).unwrap();
+    let history = shop.rows("sales_list", json!({})).unwrap();
     assert_eq!(history.as_array().unwrap().len(), 1);
     assert_eq!(history[0]["order_number"], 1);
     assert_eq!(history[0]["total"], "3.90");

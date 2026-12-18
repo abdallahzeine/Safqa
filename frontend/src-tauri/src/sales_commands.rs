@@ -3,7 +3,7 @@
 
 use crate::{
     checkout,
-    dto::{self, AuthEnvelope, Sale, SaleCreate, SaleCreated, SaleFilter},
+    dto::{self, AuthEnvelope, SaleCreate, SaleCreated, SaleFilter, SalesPage},
     error::Result,
     register::RegisterBackupWarning,
     sales,
@@ -12,7 +12,7 @@ use crate::{
 };
 use serde_json::Value;
 
-pub fn sales_list(store: &Store, body: Value) -> Result<Vec<Sale>> {
+pub fn sales_list(store: &Store, body: Value) -> Result<SalesPage> {
     let request = dto::decode::<AuthEnvelope<SaleFilter>>(body)?.request;
     sales::sales_list(store, &request.session_id, &request.input, UtcMicros::now())
 }

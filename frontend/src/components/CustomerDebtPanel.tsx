@@ -1,6 +1,6 @@
 import { useSyncExternalStore, type ReactNode } from 'react';
 import { variantLabel } from '../api/client';
-import type { CustomerLedger, LedgerEntry, Sale } from '../api/contracts';
+import type { CustomerLedger, LedgerEntry } from '../api/contracts';
 import { useLanguage } from '../i18n/useLanguage';
 import { useShopSettings } from '../settings/ShopSettingsProvider';
 import { formatDateTime } from '../utils/dates';
@@ -24,7 +24,6 @@ type CustomerDebtPanelProps = {
   accountActions?: React.ReactNode;
   onCorrect?: (kind: 'move' | 'reverse', payment: number, debt: number) => void;
   history: CustomerLedger | undefined;
-  saleItems: ReadonlyMap<number, Sale['items']> | undefined;
   loading: boolean;
   error: string | null;
   busy: boolean;
@@ -41,7 +40,7 @@ type CustomerDebtPanelProps = {
 };
 
 export default function CustomerDebtPanel({
-  customer, accountActions, onCorrect, history, saleItems, loading, error, busy, canWrite, onClose, onReload, onReceive, onStatement, statement, onEdit, editing, notices, payment,
+  customer, accountActions, onCorrect, history, loading, error, busy, canWrite, onClose, onReload, onReceive, onStatement, statement, onEdit, editing, notices, payment,
 }: CustomerDebtPanelProps) {
   const { t, lang, currency } = useLanguage();
   const { settings } = useShopSettings();
@@ -97,7 +96,7 @@ export default function CustomerDebtPanel({
                           <bdi className="font-semibold tabular-nums">{money(entry.amount)}</bdi>
                         </div>
                       </div>
-                      {entry.sale_id !== null && saleItems?.get(entry.sale_id)?.map((item) => (
+                      {entry.items.map((item) => (
                         <p key={item.id} className="mt-1 break-words text-sm">
                           <bdi>{variantLabel(item.product_name, item.variant_name)}</bdi> × <bdi>{item.quantity}</bdi>
                         </p>

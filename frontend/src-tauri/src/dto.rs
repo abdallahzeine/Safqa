@@ -95,6 +95,75 @@ pub fn decode<T: serde::de::DeserializeOwned>(value: serde_json::Value) -> Resul
         .map_err(|_| ApiError::validation("input", "Invalid command input."))
 }
 
+/// Rows in one page when the call names no `limit`.
+pub const DEFAULT_PAGE_LIMIT: usize = 50;
+/// The most rows one page may hold.
+pub const MAX_PAGE_LIMIT: usize = 200;
+
+/// The `limit` and `offset` of a paged command, checked. A paged command's input has two
+/// optional fields, `limit` and `offset`, kept as raw JSON so a wrong kind of value is refused
+/// by name (`limit` or `offset`) and not as "Invalid command input.".
+#[derive(Debug, Clone, Copy)]
+pub struct Paging {
+    pub limit: usize,
+    pub offset: u64,
+}
+
+impl Paging {
+    /// `limit` is a whole number from 1 to 200 (default 50) and `offset` a whole number from 0 up
+    /// (default 0). Anything else is a `validation` error on that field.
+    pub fn new(limit: Option<&serde_json::Value>, offset: Option<&serde_json::Value>) -> Result<Self> {
+        let limit = match limit {
+            None => DEFAULT_PAGE_LIMIT,
+            Some(value) => value
+                .as_u64()
+                .and_then(|limit| usize::try_from(limit).ok())
+                .filter(|limit| (1..=MAX_PAGE_LIMIT).contains(limit))
+                .ok_or_else(|| ApiError::validation("limit", "Use a limit from 1 to 200."))?,
+        };
+        let offset = match offset {
+            None => 0,
+            Some(value) => value
+                .as_u64()
+                .filter(|offset| i64::try_from(*offset).is_ok())
+                .ok_or_else(|| ApiError::validation("offset", "Use a whole number from 0 up."))?,
+        };
+        Ok(Self { limit, offset })
+    }
+
+    /// The SQL `LIMIT`: one row more than the page, which tells whether another page follows.
+    pub fn fetch_limit(self) -> i64 {
+        self.limit as i64 + 1
+    }
+
+    /// The SQL `OFFSET`.
+    pub fn sql_offset(self) -> i64 {
+        self.offset as i64
+    }
+}
+
+/// What every paged command returns: at most `limit` rows and where the next page starts,
+/// or `null` on the last page. The whole list is never counted.
+#[derive(Debug, Serialize)]
+pub struct Page<T> {
+    pub rows: Vec<T>,
+    pub next_offset: Option<u64>,
+}
+
+impl<T> Page<T> {
+    /// `fetched` is what a query with `paging.fetch_limit()` read from `paging.offset`. The one
+    /// row beyond the limit is dropped, and its being there is what gives `next_offset`.
+    pub fn cut(mut fetched: Vec<T>, paging: Paging) -> Self {
+        let more = fetched.len() > paging.limit;
+        fetched.truncate(paging.limit);
+        let next_offset = more.then(|| paging.offset + fetched.len() as u64);
+        Self {
+            rows: fetched,
+            next_offset,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
 pub enum Method {
@@ -247,7 +316,7 @@ pub struct Product {
     pub updated_at: UtcMicros,
     pub variants: Vec<Variant>,
 }
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SaleItem {
     pub id: Id,
     pub sale: Id,
@@ -388,6 +457,9 @@ pub enum LedgerEntry {
         sale_id: Option<Id>,
         order_number: Option<u64>,
         notes: String,
+        /// The items of the sale this debt came from, in item order. Empty for a debt with no
+        /// sale. `project_customer_ledger` leaves it empty and `customer_ledger` fills it.
+        items: Vec<SaleItem>,
     },
     Payment {
         id: Id,
@@ -1112,6 +1184,24 @@ pub struct SaleFilter {
     pub method: Option<Method>,
     #[serde(default, deserialize_with = "present")]
     pub is_cancelled: Option<bool>,
+    #[serde(default, deserialize_with = "present")]
+    pub limit: Option<serde_json::Value>,
+    #[serde(default, deserialize_with = "present")]
+    pub offset: Option<serde_json::Value>,
+}
+/// One page of sales. `summary` is on the first page only (`offset` 0) and covers every sale
+/// the filters find, not just the page: the sales History counts and adds up, which leaves out
+/// an old cancelled sale that has no cancel record (the rule the report uses).
+#[derive(Debug, Serialize)]
+pub struct SalesPage {
+    #[serde(flatten)]
+    pub page: Page<Sale>,
+    pub summary: Option<SalesListSummary>,
+}
+#[derive(Debug, Serialize)]
+pub struct SalesListSummary {
+    pub order_count: u64,
+    pub total_sales: String,
 }
 /// Which document `document_get` builds.
 #[derive(Debug, Clone, Copy, Deserialize)]

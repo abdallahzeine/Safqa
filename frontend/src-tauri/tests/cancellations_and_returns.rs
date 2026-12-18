@@ -12,7 +12,7 @@ fn sale_id(sold: &Value) -> i64 {
 }
 
 fn sale_in_history(shop: &mut Shop, id: i64) -> Value {
-    let sales = shop.call("sales_list", json!({})).expect("sales_list");
+    let sales = shop.rows("sales_list", json!({})).expect("sales_list");
     sales
         .as_array()
         .expect("a list of sales")
@@ -704,7 +704,7 @@ fn sequential_partial_returns_track_remaining_quantities_and_refuse_over_return(
     // Survives restart with all 3 return records and reasons intact.
     shop.restart();
     shop.login(OWNER, OWNER_PASSWORD);
-    let sales = shop.call("sales_list", json!({})).expect("sales");
+    let sales = shop.rows("sales_list", json!({})).expect("sales");
     let returns = sales[0]["returns"].as_array().unwrap();
     assert_eq!(returns.len(), 3);
     assert_eq!(returns[0]["reason"], "Cold");

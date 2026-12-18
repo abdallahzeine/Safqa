@@ -57,7 +57,7 @@ fn day_report(shop: &mut Shop, day: &str) -> Value {
 }
 
 fn orders_on(shop: &mut Shop, day: &str) -> Vec<i64> {
-    shop.call("sales_list", json!({"from_date": day, "to_date": day}))
+    shop.rows("sales_list", json!({"from_date": day, "to_date": day}))
         .expect("sales_list")
         .as_array()
         .expect("a list of sales")

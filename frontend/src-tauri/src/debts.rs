@@ -8,10 +8,11 @@ use rusqlite::{Row, Statement, Transaction, TransactionBehavior, params};
 use crate::{
     dto::{
         ById, Customer, CustomerLedger, Debt, DebtFilter, DebtPayment, DebtStatus, Empty, Id,
-        LedgerEntry, MAX_SAFE_ID, Method, Outstanding,
+        LedgerEntry, MAX_SAFE_ID, Method, Outstanding, SaleItem,
     },
     error::{ApiError, Result},
     money::{Money, format_cents},
+    sales::{SALE_ITEMS, read_item},
     search::literal_search_term,
     state::{Gate, Store},
     time::UtcMicros,
@@ -142,9 +143,43 @@ pub fn customer_ledger(
 ) -> Result<CustomerLedger> {
     let (transaction, _) =
         store.authorized_transaction(session_id, TransactionBehavior::Deferred, Gate::Staff)?;
-    let ledger = project_customer_ledger(&transaction, input.customer_id, &input.customer)?;
+    let mut ledger = project_customer_ledger(&transaction, input.customer_id, &input.customer)?;
+    attach_sale_items(&transaction, &mut ledger)?;
     transaction.commit()?;
     Ok(ledger)
+}
+
+// Each debt that came from a sale gets that sale's items, so the customer panel needs no list
+// of every sale. One query reads the items of all the customer's sales. The statement does not
+// read the items, so it does not call this.
+fn attach_sale_items(transaction: &Transaction<'_>, ledger: &mut CustomerLedger) -> Result<()> {
+    let Some(customer) = ledger.customer_id else {
+        return Ok(());
+    };
+    let mut by_sale: HashMap<i64, Vec<SaleItem>> = HashMap::new();
+    {
+        let mut statement = transaction.prepare(&format!(
+            "{SALE_ITEMS}
+             WHERE sale_id IN (SELECT sale_id FROM debts WHERE customer_id=?1 AND sale_id IS NOT NULL)
+             ORDER BY sale_id, id"
+        ))?;
+        let mut rows = statement.query([customer.value()])?;
+        while let Some(row) = rows.next()? {
+            let item = read_item(row)?;
+            by_sale.entry(item.sale.value()).or_default().push(item);
+        }
+    }
+    for entry in &mut ledger.entries {
+        if let LedgerEntry::Debt {
+            sale_id: Some(sale),
+            items,
+            ..
+        } = entry
+        {
+            *items = by_sale.get(&sale.value()).cloned().unwrap_or_default();
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn project_customer_ledger(
@@ -201,6 +236,7 @@ pub(crate) fn project_customer_ledger(
                 sale_id,
                 order_number,
                 notes: row.get(7)?,
+                items: Vec::new(),
             });
             if status == DebtStatus::Open && remaining_balance.cents() > 0 {
                 total_remaining = total_remaining

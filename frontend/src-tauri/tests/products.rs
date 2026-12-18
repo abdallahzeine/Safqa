@@ -65,7 +65,7 @@ fn changing_a_price_does_not_rewrite_old_sales() {
     let new = shop.sell(&[(large, 1, "2.50")], "2.50", "card", None);
     assert_eq!(new["sale"]["total"], "2.50");
 
-    let sales = shop.call("sales_list", json!({})).expect("sales_list");
+    let sales = shop.rows("sales_list", json!({})).expect("sales_list");
     let old_sale = sales
         .as_array()
         .expect("a list of sales")
@@ -213,7 +213,7 @@ fn removing_a_sold_product_preserves_its_receipt_and_hides_its_sizes() {
         shop.try_sell(&[(large, 1, "2.00")], "2.00", "card", None),
         Err("not_sellable".into())
     );
-    let history = shop.call("sales_list", json!({})).unwrap();
+    let history = shop.rows("sales_list", json!({})).unwrap();
     assert_eq!(history.as_array().unwrap().len(), 1);
     assert_eq!(history[0]["total"], "6.00");
     assert_eq!(history[0]["items"][0]["product_name"], "Tea");
@@ -487,7 +487,7 @@ fn saving_product_edits_is_atomic_and_old_orders_keep_their_name_and_price() {
     assert_eq!(current[0]["name"], "Green Tea");
 
     // Old sale preserves original product name & price; new sale uses 2.00.
-    let history = shop.call("sales_list", json!({})).expect("history");
+    let history = shop.rows("sales_list", json!({})).expect("history");
     let old_item = &history
         .as_array()
         .unwrap()

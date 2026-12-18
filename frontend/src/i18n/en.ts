@@ -80,6 +80,7 @@ export const en: Strings = {
     loading: 'Loading…',
     noResults: 'No matching results',
     view: 'View',
+    loadMore: 'Load more',
   },
   empty: {
     noMatch: 'No matching results',

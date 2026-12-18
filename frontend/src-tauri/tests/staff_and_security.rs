@@ -261,7 +261,7 @@ fn a_cashier_cannot_manage_staff_or_read_audit_and_a_disabled_cashier_stays_lock
 
     // docs/level-understanding.md — "Manage cashiers": her old sale keeps her name, in the history
     // and on its receipt, after she is switched off and the app restarts.
-    let sales = shop.call("sales_list", json!({})).unwrap();
+    let sales = shop.rows("sales_list", json!({})).unwrap();
     assert_eq!(sales[0]["created_by_username"], "rana");
     let receipt = shop
         .call("document_get", json!({"kind": "receipt", "id": sold["sale"]["id"]}))
@@ -1525,7 +1525,7 @@ fn a_cashier_can_sell_manage_drawer_look_up_history_create_customer_and_collect_
     assert_eq!(credit_sale["sale"]["remaining"], "14.00");
 
     // Look up history and receipt.
-    let history = shop.call("sales_list", json!({})).expect("sales_list");
+    let history = shop.rows("sales_list", json!({})).expect("sales_list");
     assert_eq!(history.as_array().unwrap().len(), 2);
     let receipt = shop
         .call("document_get", json!({"kind": "receipt", "id": cash_sale["sale"]["id"]}))
@@ -1680,11 +1680,11 @@ fn a_locked_till_refuses_reads_writes_and_printing_until_unlocked() {
         .expect("unlock");
     assert_eq!(unlocked["locked"], false);
     assert_eq!(
-        shop.call("sales_list", json!({})).expect("sales").as_array().unwrap().len(),
+        shop.rows("sales_list", json!({})).expect("sales").as_array().unwrap().len(),
         1
     );
     assert_eq!(
-        shop.call("sales_list", json!({})).expect("sales")[0]["is_cancelled"],
+        shop.rows("sales_list", json!({})).expect("sales")[0]["is_cancelled"],
         false
     );
     assert_eq!(

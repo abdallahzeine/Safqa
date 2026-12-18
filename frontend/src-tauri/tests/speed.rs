@@ -909,7 +909,7 @@ fn ms(duration: Duration) -> f64 {
 fn count_rows(value: &Value) -> usize {
     match value {
         Value::Array(rows) => rows.len(),
-        Value::Object(fields) => ["entries", "lines"]
+        Value::Object(fields) => ["entries", "lines", "rows"]
             .iter()
             .find_map(|key| fields.get(*key).and_then(Value::as_array))
             .map_or(1, Vec::len),
@@ -1175,26 +1175,57 @@ fn speed_of_every_screen_read_on_a_big_shop() {
 
     let mut results: Vec<Measured> = Vec::new();
 
-    // History
-    let g = "History (sales_list)";
-    timed(&mut shop, &mut results, g, "sales_list today (the screen's start)", "sales_list", json!({"preset": "today"}), 1);
-    timed(&mut shop, &mut results, g, "sales_list this_week", "sales_list", json!({"preset": "this_week"}), 1);
-    timed(&mut shop, &mut results, g, "sales_list this_month", "sales_list", json!({"preset": "this_month"}), 1);
-    timed(&mut shop, &mut results, g, "sales_list custom year 2026-01-01..2026-12-31", "sales_list", json!({"from_date": "2026-01-01", "to_date": "2026-12-31"}), 1);
-    timed(&mut shop, &mut results, g, "sales_list this_month + search 'Ahmad'", "sales_list", json!({"preset": "this_month", "search": "Ahmad"}), 0);
-    timed(&mut shop, &mut results, g, "sales_list this_month + status debt, not cancelled", "sales_list", json!({"preset": "this_month", "status": "debt", "is_cancelled": false}), 0);
-    timed(&mut shop, &mut results, g, "sales_list this_month ordering -total", "sales_list", json!({"preset": "this_month", "ordering": "-total"}), 1);
-    timed(&mut shop, &mut results, g, "sales_list all time + search '12345'", "sales_list", json!({"search": "12345"}), 1);
-    timed(&mut shop, &mut results, g, "sales_list all time + search 'Ahmad'", "sales_list", json!({"search": "Ahmad"}), 1);
-    let all_sales = timed(&mut shop, &mut results, g, "sales_list all time, no filter (History 'All time'; Debts panel)", "sales_list", json!({}), 1);
-    assert_eq!(all_sales.as_array().unwrap().len() as i64, counts, "sales_list returned every sale");
-    drop(all_sales);
+    // History: the screen asks for 50 sales at a time, and the first page also carries the two
+    // figures (`summary`). The row count of every call is the page's, at most 50.
+    let g = "History (sales_list, 50 a page)";
+    timed(&mut shop, &mut results, g, "sales_list today, first page (the screen's start)", "sales_list", json!({"preset": "today"}), 1);
+    timed(&mut shop, &mut results, g, "sales_list this_week, first page", "sales_list", json!({"preset": "this_week"}), 1);
+    let month_first = timed(&mut shop, &mut results, g, "sales_list this_month, first page", "sales_list", json!({"preset": "this_month"}), 50);
+    timed(&mut shop, &mut results, g, "sales_list custom year 2026-01-01..2026-12-31, first page", "sales_list", json!({"from_date": "2026-01-01", "to_date": "2026-12-31"}), 50);
+    timed(&mut shop, &mut results, g, "sales_list this_month + search 'Ahmad', first page", "sales_list", json!({"preset": "this_month", "search": "Ahmad"}), 0);
+    timed(&mut shop, &mut results, g, "sales_list this_month + status debt, not cancelled, first page", "sales_list", json!({"preset": "this_month", "status": "debt", "is_cancelled": false}), 0);
+    timed(&mut shop, &mut results, g, "sales_list this_month ordering -total, first page", "sales_list", json!({"preset": "this_month", "ordering": "-total"}), 50);
+    timed(&mut shop, &mut results, g, "sales_list all time ordering -total, first page", "sales_list", json!({"ordering": "-total"}), 50);
+    timed(&mut shop, &mut results, g, "sales_list all time + search '12345', first page", "sales_list", json!({"search": "12345"}), 1);
+    timed(&mut shop, &mut results, g, "sales_list all time + search 'Ahmad', first page", "sales_list", json!({"search": "Ahmad"}), 1);
+    let all_first = timed(&mut shop, &mut results, g, "sales_list all time, no filter, first page (History 'All time')", "sales_list", json!({}), 50);
+    let shown = |page: &Value| page["rows"].as_array().expect("a page has rows").len() as i64;
+    assert_eq!(shown(&all_first), counts.min(50), "the first page holds 50 sales, or all of them");
+    assert_eq!(
+        all_first["next_offset"],
+        if counts > 50 { json!(50) } else { Value::Null },
+        "the first page says where the next one starts"
+    );
+    assert_eq!(all_first["summary"]["order_count"].as_i64(), Some(counts), "the summary counted every sale");
+    // A later page: rows only (no summary), the next ones in order and none repeated.
+    let all_second = timed(&mut shop, &mut results, g, "sales_list all time, page 2 (offset 50)", "sales_list", json!({"offset": 50}), 50);
+    assert!(all_second["summary"].is_null(), "a later page has no summary");
+    assert_eq!(shown(&all_second), (counts - 50).clamp(0, 50), "page 2 holds the next 50 sales");
+    let ids_of = |page: &Value| -> Vec<i64> {
+        page["rows"].as_array().unwrap().iter().map(|sale| sale["id"].as_i64().unwrap()).collect()
+    };
+    let (first_ids, second_ids) = (ids_of(&all_first), ids_of(&all_second));
+    assert!(first_ids.iter().all(|id| !second_ids.contains(id)), "no sale is on both pages");
+    if counts > 100 {
+        assert_eq!(all_second["next_offset"], json!(100));
+    }
+    timed(&mut shop, &mut results, g, "sales_list all time, page 5 (offset 200)", "sales_list", json!({"offset": 200}), 50);
+    timed(&mut shop, &mut results, g, "sales_list this_month, page 2 (offset 50)", "sales_list", json!({"preset": "this_month", "offset": 50}), 50);
+    assert!(month_first["summary"]["order_count"].as_i64().unwrap() >= shown(&month_first));
+    let past_end = timed(&mut shop, &mut results, g, "sales_list all time, offset past the end", "sales_list", json!({"offset": counts + 10}), 0);
+    assert_eq!(past_end["rows"], json!([]), "past the end there are no rows");
+    assert!(past_end["next_offset"].is_null(), "past the end there is no next page");
 
     // Debts and customers
     let g = "Debts, customers";
     timed(&mut shop, &mut results, g, "customers_list (Debts page, Selling pay-later picker)", "customers_list", json!({}), 400);
     timed(&mut shop, &mut results, g, "customers_list + search 'Ahmad'", "customers_list", json!({"search": "Ahmad"}), 1);
-    timed(&mut shop, &mut results, g, "customer_ledger, the customer with most debts", "customer_ledger", json!({"customer_id": top_customer}), 10);
+    let top_ledger = timed(&mut shop, &mut results, g, "customer_ledger, the customer with most debts (each debt carries its sale's items)", "customer_ledger", json!({"customer_id": top_customer}), 10);
+    for entry in top_ledger["entries"].as_array().unwrap().iter().filter(|entry| entry["kind"] == "debt") {
+        let items = entry["items"].as_array().expect("a ledger debt has an items list");
+        assert_eq!(items.is_empty(), entry["sale_id"].is_null(), "items are there when the debt has a sale: {entry}");
+    }
+    drop(top_ledger);
     timed(&mut shop, &mut results, g, "customer_ledger, customer number 200 (a typical one)", "customer_ledger", json!({"customer_id": 200}), 0);
     timed(&mut shop, &mut results, g, "debts_list, no filter", "debts_list", json!({}), 1);
     timed(&mut shop, &mut results, g, "debts_list status open (Move-payment dialog)", "debts_list", json!({"status": "open"}), 1);

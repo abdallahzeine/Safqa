@@ -56,6 +56,7 @@ export interface Strings {
     loading: string;
     noResults: string;
     view: string;
+    loadMore: string;
   };
   /**
    * What an empty list says. `emptyText` (utils/emptyText.ts) picks the key: `noMatch` only when a search or

@@ -6,11 +6,11 @@ use rusqlite::{Row, Statement, Transaction, TransactionBehavior, params};
 use crate::{
     checkout::check_tender,
     dto::{
-        Id, MAX_SAFE_ID, Method, OperationResult, Sale, SaleFilter, SaleItem, SalePayment,
-        SaleStatus,
+        Id, MAX_SAFE_ID, Method, OperationResult, Page, Paging, Sale, SaleFilter, SaleItem,
+        SalePayment, SaleStatus, SalesListSummary, SalesPage,
     },
     error::{ApiError, Result},
-    money::Money,
+    money::{Money, format_cents},
     operations::{SALE_CREATE, decode_saved_result},
     search::literal_search_term,
     state::{Gate, Store},
@@ -24,12 +24,49 @@ pub(crate) const SALE_HEADERS: &str = "SELECT s.id, s.order_number, s.occurred_a
     LEFT JOIN operation_receipts receipt ON receipt.client_reference=s.client_reference
         AND receipt.command='sale_create'";
 
+// The filters shared by the page and the summary. The date bounds are written with `COALESCE`
+// so that SQLite can search the `sales_occurred` index for the range, even when an end is open.
+const SALE_FILTERS: &str = "s.occurred_at >= COALESCE(?1, -9223372036854775807)
+      AND s.occurred_at < COALESCE(?2, 9223372036854775807)
+      AND (?3 IS NULL OR s.status=?3) AND (?4 IS NULL OR s.method=?4)
+      AND (?5 IS NULL OR s.is_cancelled=?5)
+      AND (?6 IS NULL OR instr(CAST(s.order_number AS TEXT), lower(?6)) > 0
+                      OR instr(lower(u.username), lower(?6)) > 0
+                      OR EXISTS(SELECT 1 FROM debts d JOIN customers c ON c.id=d.customer_id WHERE d.sale_id=s.id
+                                AND (instr(lower(c.name), lower(?6)) > 0 OR instr(c.phone, ?6)>0)))";
+
+// A sale counts unless it is cancelled and has no cancel record (an old cancelled sale): the
+// rule of the sales report, and the one History used on the rows it had loaded.
+const SALE_COUNTS: &str =
+    "(s.is_cancelled=0 OR EXISTS(SELECT 1 FROM sale_returns r WHERE r.sale_id=s.id AND r.is_cancel=1))";
+
+// The count of every sale the filters find, how many of them count, and what those add up to.
+fn summary_sql() -> String {
+    format!(
+        "SELECT COUNT(*),
+                COALESCE(SUM(CASE WHEN {SALE_COUNTS} THEN 1 END), 0),
+                COALESCE(SUM(CASE WHEN {SALE_COUNTS} THEN s.total_cents END), 0)
+         FROM sales s LEFT JOIN users u ON u.id=s.created_by
+         WHERE {SALE_FILTERS}"
+    )
+}
+
+// Only ids: no receipt text and no child rows are read for the rows that are sorted or skipped.
+fn page_ids_sql(order: &str) -> String {
+    format!(
+        "SELECT s.id FROM sales s LEFT JOIN users u ON u.id=s.created_by
+         WHERE {SALE_FILTERS}
+         ORDER BY {order}, s.id ASC LIMIT ?7 OFFSET ?8"
+    )
+}
+
 pub fn sales_list(
     store: &Store,
     session_id: &str,
     input: &SaleFilter,
     now: UtcMicros,
-) -> Result<Vec<Sale>> {
+) -> Result<SalesPage> {
+    let paging = Paging::new(input.limit.as_ref(), input.offset.as_ref())?;
     let order = match input.ordering.as_deref().unwrap_or("-occurred_at") {
         "occurred_at" => "s.occurred_at ASC",
         "-occurred_at" => "s.occurred_at DESC",
@@ -63,35 +100,75 @@ pub fn sales_list(
         now,
         crate::settings::shop_clock(&transaction)?,
     )?;
-    let sales = {
-        let mut statement = transaction.prepare(&format!(
-            "{SALE_HEADERS}
-             WHERE (?1 IS NULL OR s.occurred_at >= ?1) AND (?2 IS NULL OR s.occurred_at < ?2)
-               AND (?3 IS NULL OR s.status=?3) AND (?4 IS NULL OR s.method=?4)
-               AND (?5 IS NULL OR s.is_cancelled=?5)
-               AND (?6 IS NULL OR instr(CAST(s.order_number AS TEXT), lower(?6)) > 0
-                               OR instr(lower(u.username), lower(?6)) > 0
-                               OR EXISTS(SELECT 1 FROM debts d JOIN customers c ON c.id=d.customer_id WHERE d.sale_id=s.id
-                                         AND (instr(lower(c.name), lower(?6)) > 0 OR instr(c.phone, ?6)>0)))
-             ORDER BY {order}, s.id ASC"
-        ))?;
-        let mut rows = statement.query(params![
-            bounds.from_inclusive,
-            bounds.to_exclusive,
-            status,
-            method,
-            input.is_cancelled,
-            search,
-        ])?;
+    // The first page also says what the whole list adds up to. It runs first: a list with no
+    // sale at all needs no page query.
+    let (summary, any_sale) = if paging.offset == 0 {
+        let totals = transaction.query_row(
+            &summary_sql(),
+            params![
+                bounds.from_inclusive,
+                bounds.to_exclusive,
+                status,
+                method,
+                input.is_cancelled,
+                search,
+            ],
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?)),
+        )?;
+        let (found, counted, total_cents) = totals;
+        let order_count = u64::try_from(counted).map_err(|_| storage_error())?;
+        let summary = SalesListSummary {
+            order_count,
+            total_sales: format_cents(i128::from(total_cents)),
+        };
+        (Some(summary), found > 0)
+    } else {
+        (None, true)
+    };
+
+    let page = if any_sale {
+        // Step one: only the ids of the page, in order, so nothing heavy is read for the rows
+        // that are sorted or skipped.
+        let ids = {
+            let mut statement = transaction.prepare(&page_ids_sql(order))?;
+            let mut rows = statement.query(params![
+                bounds.from_inclusive,
+                bounds.to_exclusive,
+                status,
+                method,
+                input.is_cancelled,
+                search,
+                paging.fetch_limit(),
+                paging.sql_offset(),
+            ])?;
+            let mut ids = Vec::new();
+            while let Some(row) = rows.next()? {
+                ids.push(row.get::<_, i64>(0)?);
+            }
+            Page::cut(ids, paging)
+        };
+        // Step two: the full sale (header with its receipt text, items, payments, returns) for
+        // the ids of the page only.
+        let mut header = transaction.prepare(&format!("{SALE_HEADERS} WHERE s.id=?1"))?;
         let mut projector = SaleProjector::prepare(&transaction)?;
-        let mut sales = Vec::new();
-        while let Some(row) = rows.next()? {
+        let mut sales = Vec::with_capacity(ids.rows.len());
+        for id in &ids.rows {
+            let mut rows = header.query([id])?;
+            let row = rows.next()?.ok_or_else(storage_error)?;
             sales.push(projector.project(row)?);
         }
-        sales
+        Page {
+            rows: sales,
+            next_offset: ids.next_offset,
+        }
+    } else {
+        Page {
+            rows: Vec::new(),
+            next_offset: None,
+        }
     };
     transaction.commit()?;
-    Ok(sales)
+    Ok(SalesPage { page, summary })
 }
 
 /// Reuse the indexed child statements with headers selected from `SALE_HEADERS`.
@@ -105,11 +182,7 @@ impl<'db> SaleProjector<'db> {
     pub(crate) fn prepare(transaction: &'db Transaction<'_>) -> Result<Self> {
         Ok(Self {
             returns: crate::cancellation::ReturnProjector::prepare(transaction)?,
-            items: transaction.prepare(
-                "SELECT id, sale_id, product_id, product_name, variant_id, variant_name,
-                    unit_price_cents, quantity, line_total_cents
-                 FROM sale_items WHERE sale_id=?1 ORDER BY id ASC",
-            )?,
+            items: transaction.prepare(&format!("{SALE_ITEMS} WHERE sale_id=?1 ORDER BY id ASC"))?,
             payments: transaction.prepare(
                 "SELECT p.id, p.sale_id, p.amount_cents, p.method, p.occurred_at, p.recorded_by,
                     p.debt_payment_id,
@@ -175,21 +248,7 @@ impl<'db> SaleProjector<'db> {
 
         let mut items = self.items.query([id.value()])?;
         while let Some(row) = items.next()? {
-            let quantity = row.get(7)?;
-            if !(1..=100_000).contains(&quantity) {
-                return Err(storage_error());
-            }
-            sale.items.push(SaleItem {
-                id: stored_id(row, 0)?,
-                sale: stored_id(row, 1)?,
-                product: stored_id(row, 2)?,
-                product_name: row.get(3)?,
-                variant: optional_id(row, 4)?,
-                variant_name: row.get(5)?,
-                unit_price: money(row, 6)?,
-                quantity,
-                line_total: money(row, 8)?,
-            });
+            sale.items.push(read_item(row)?);
         }
 
         let mut payments = self.payments.query([id.value()])?;
@@ -238,6 +297,29 @@ impl<'db> SaleProjector<'db> {
             .map_err(|_| storage_error())?;
         Ok(sale)
     }
+}
+
+/// The columns `read_item` reads. Every sale's items come from this one text, with a `WHERE`
+/// and an `ORDER BY` of the caller's: the sales list and the customer ledger show the same item.
+pub(crate) const SALE_ITEMS: &str = "SELECT id, sale_id, product_id, product_name, variant_id,
+    variant_name, unit_price_cents, quantity, line_total_cents FROM sale_items";
+
+pub(crate) fn read_item(row: &Row<'_>) -> Result<SaleItem> {
+    let quantity = row.get(7)?;
+    if !(1..=100_000).contains(&quantity) {
+        return Err(storage_error());
+    }
+    Ok(SaleItem {
+        id: stored_id(row, 0)?,
+        sale: stored_id(row, 1)?,
+        product: stored_id(row, 2)?,
+        product_name: row.get(3)?,
+        variant: optional_id(row, 4)?,
+        variant_name: row.get(5)?,
+        unit_price: money(row, 6)?,
+        quantity,
+        line_total: money(row, 8)?,
+    })
 }
 
 pub(crate) fn read_sale(transaction: &Transaction<'_>, id: Id) -> Result<Sale> {
@@ -298,4 +380,49 @@ fn method(row: &Row<'_>, column: usize) -> Result<Method> {
 
 fn storage_error() -> ApiError {
     ApiError::new("storage_error", "Storage is unavailable.")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::migrations::MIGRATIONS;
+
+    // The plan with no filter given (every bound NULL) and, for a page, 51 rows from offset 0.
+    fn plan(connection: &rusqlite::Connection, sql: &str, binds: usize) -> Vec<String> {
+        use rusqlite::types::Value;
+        let mut values = vec![Value::Null; 6];
+        values.extend([Value::Integer(51), Value::Integer(0)]);
+        values.truncate(binds);
+        let mut statement = connection
+            .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+            .expect("the query is valid SQL");
+        statement
+            .query_map(rusqlite::params_from_iter(values), |row| row.get::<_, String>(3))
+            .expect("the plan")
+            .map(|detail| detail.expect("a plan line"))
+            .collect()
+    }
+
+    // The point of writing the bounds with COALESCE: every list and the summary read only the
+    // range asked for, and not every sale ever made.
+    #[test]
+    fn the_page_and_the_summary_search_the_date_index() {
+        let connection = rusqlite::Connection::open_in_memory().expect("memory database");
+        for migration in MIGRATIONS {
+            connection
+                .execute_batch(migration.sql)
+                .expect("the schema applies");
+        }
+        let range = "SEARCH s USING INDEX sales_occurred (occurred_at>? AND occurred_at<?)";
+
+        for order in ["s.occurred_at DESC", "s.total_cents DESC", "s.order_number ASC"] {
+            let lines = plan(&connection, &page_ids_sql(order), 8);
+            assert!(
+                lines.iter().any(|line| line == range),
+                "{order}: {lines:?}"
+            );
+        }
+        let lines = plan(&connection, &summary_sql(), 6);
+        assert!(lines.iter().any(|line| line == range), "{lines:?}");
+    }
 }

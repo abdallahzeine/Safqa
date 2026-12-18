@@ -32,6 +32,7 @@ export type {
   RegisterSummary,
   Sale,
   SaleCreated,
+  SalesPage,
   SalesReport,
   Setting,
   Variant,
@@ -295,8 +296,8 @@ export const api = {
   getSettings: () => authed('settings_get', {}),
   saveSettings: (values: CommandInput<'settings_save'>['values']) => authed('settings_save', { values }),
 
-  // Sales (creating one goes through the recorder)
-  allSales: (params: CommandInput<'sales_list'> = {}) => authed('sales_list', params),
+  // Sales (creating one goes through the recorder). One page; the first also has the summary.
+  salesPage: (params: CommandInput<'sales_list'> = {}) => authed('sales_list', params),
 
   // Debts and customer payments (creating them goes through the recorder)
   allDebts: (params: CommandInput<'debts_list'> = {}) => authed('debts_list', params),

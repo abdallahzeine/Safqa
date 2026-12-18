@@ -119,7 +119,7 @@ test('client contract: the debt screen sends the Arabic customer and exact amoun
     customer_name: customer, total_remaining: '45.25', debt_count: 1, payment_count: 0,
     entries: [{
       kind: 'debt', id: 8, amount: '45.25', remaining_balance: '45.25', status: 'open',
-      occurred_at: time, sale_id: null, order_number: null, notes: edit.notes,
+      occurred_at: time, sale_id: null, order_number: null, notes: edit.notes, items: [],
     }],
   }
   const removed = { id: 8, deleted: true, deactivated: false }
@@ -360,15 +360,16 @@ test('client contract: history cancellation and the day report send the order an
   const cancelResult = { sale: { ...sale, is_cancelled: true }, return_entry: null, duplicate: true }
 
   fake.reply('operation_lookup', { state: 'committed', command: 'sale_create', result: foundAgain })
-  fake.reply('sales_list', [sale])
+  const firstPage = { rows: [sale], next_offset: null, summary: { order_count: 1, total_sales: '10.00' } }
+  fake.reply('sales_list', firstPage)
   fake.reply('sale_cancel', cancelResult)
   fake.reply('sales_report', report)
 
   await expect(api.operationLookup('sale_create', saleInput)).resolves.toEqual({
     state: 'committed', command: 'sale_create', result: foundAgain,
   })
-  await expect(api.allSales({ ...date, search: '12' })).resolves.toEqual([sale])
-  expectOwnerRequest('sales_list', { ...date, search: '12' })
+  await expect(api.salesPage({ ...date, search: '12', limit: 50, offset: 0 })).resolves.toEqual(firstPage)
+  expectOwnerRequest('sales_list', { ...date, search: '12', limit: 50, offset: 0 })
   await expect(createRecorder({ dataset_epoch: ready.dataset_epoch, user_id: idSchema.parse(7) }, memoryStorage())
     .run('sale_cancel', cancelInput)).resolves.toEqual(cancelResult)
   expectOwnerRequest('sale_cancel', cancelInput)

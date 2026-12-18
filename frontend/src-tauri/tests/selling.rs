@@ -28,7 +28,7 @@ fn shop_with_drawer() -> (Shop, i64, i64) {
 }
 
 fn sales_count(shop: &mut Shop) -> usize {
-    let sales = shop.call("sales_list", json!({})).expect("sales_list");
+    let sales = shop.rows("sales_list", json!({})).expect("sales_list");
     sales.as_array().expect("a list of sales").len()
 }
 
@@ -230,7 +230,7 @@ fn a_cashier_recovers_a_lost_checkout_after_restart_and_the_owner_refunds_it_onc
     assert_eq!(cancelled["sale"]["is_cancelled"], true);
     shop.restart();
     shop.login(OWNER, OWNER_PASSWORD);
-    let history = shop.call("sales_list", json!({})).unwrap();
+    let history = shop.rows("sales_list", json!({})).unwrap();
     assert_eq!(history.as_array().unwrap().len(), 1);
     assert_eq!(history[0]["id"], sale);
     assert_eq!(history[0]["is_cancelled"], true);
@@ -292,7 +292,7 @@ fn a_busy_database_leaves_no_partial_sale_and_the_cashier_can_retry_the_same_ref
     shop.restart();
     shop.login("sara", "password2");
     assert_eq!(
-        shop.call("sales_list", json!({})).unwrap(),
+        shop.rows("sales_list", json!({})).unwrap(),
         json!([saved["sale"]])
     );
     assert_eq!(
@@ -352,7 +352,7 @@ fn a_price_changed_while_in_the_cart_is_refused_and_then_sells_once_at_the_new_p
 
     shop.restart();
     shop.login("sara", "password2");
-    let history = shop.call("sales_list", json!({})).unwrap();
+    let history = shop.rows("sales_list", json!({})).unwrap();
     assert_eq!(history, json!([sold["sale"]]));
     assert_eq!(history[0]["items"][0]["unit_price"], "1.75");
     assert_eq!(history[0]["items"][0]["quantity"], 3);
@@ -574,7 +574,7 @@ fn multi_line_sale_computes_exact_line_totals_grand_total_and_change_to_the_cent
 
     shop.restart();
     shop.login(OWNER, OWNER_PASSWORD);
-    let sales = shop.call("sales_list", json!({})).expect("sales after restart");
+    let sales = shop.rows("sales_list", json!({})).expect("sales after restart");
     assert_eq!(sales[0]["total"], "39.92");
     assert_eq!(sales[0]["change"], "10.08");
     assert_eq!(
@@ -624,7 +624,7 @@ fn selling_an_inactive_product_or_inactive_size_is_refused_without_saving() {
         "not_sellable"
     );
     assert_eq!(
-        shop.call("sales_list", json!({})).expect("sales").as_array().unwrap().len(),
+        shop.rows("sales_list", json!({})).expect("sales").as_array().unwrap().len(),
         0
     );
 
@@ -687,7 +687,7 @@ fn reusing_a_sale_reference_with_different_payload_or_another_cashier_returns_re
     );
 
     assert_eq!(
-        shop.call("sales_list", json!({})).expect("sales").as_array().unwrap().len(),
+        shop.rows("sales_list", json!({})).expect("sales").as_array().unwrap().len(),
         1
     );
 }
