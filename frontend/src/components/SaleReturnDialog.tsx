@@ -38,7 +38,11 @@ export function SaleReturnDialog({ sale, cancel, busy, error, onClose, onSubmit 
 
   return (
     <Modal
-      title={`${cancel ? t.actions.cancelSale : t.returns.action} #${sale.order_number}`}
+      title={
+        <span>
+          {cancel ? t.actions.cancelSale : t.returns.action} <bdi dir="ltr">#{sale.order_number}</bdi>
+        </span>
+      }
       onClose={onClose}
       className="max-w-lg"
       actions={<>

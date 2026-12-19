@@ -79,7 +79,7 @@ export default function HistoryPage({ openPrinterSettings }: PrinterSettingsLink
     if (changed) void reload();
   }, [pendingReturnReferences, reload]);
 
-  const cashierOf = (sale: Sale) => sale.created_by_username || (sale.created_by != null ? `#${sale.created_by}` : '—');
+  const cashierOf = (sale: Sale) => sale.created_by_username || (sale.created_by != null ? `\u2066#${sale.created_by}\u2069` : '—');
 
   function clearFilters() {
     setPeriod(DEFAULT_PERIOD);
@@ -126,8 +126,8 @@ export default function HistoryPage({ openPrinterSettings }: PrinterSettingsLink
   const canAdjust = (sale: Sale) => isAdmin && !sale.is_cancelled && !fullyReturned(sale);
   const adjustmentPending = (sale: Sale) => saving || loading || !ready || waiting.some(({ operation }) =>
     (operation.command === 'sale_return' || operation.command === 'sale_cancel') && operation.input.id === sale.id);
-  const cancelButton = (sale: Sale, size: string) => canAdjust(sale) && (
-    <Button className={`btn-error btn-outline ${size}`} disabled={adjustmentPending(sale)} onClick={() => startAdjustment(sale, true)}>
+  const cancelButton = (sale: Sale, classes: string) => canAdjust(sale) && (
+    <Button className={classes} disabled={adjustmentPending(sale)} onClick={() => startAdjustment(sale, true)}>
       {t.actions.cancelSale}
     </Button>
   );
@@ -140,8 +140,8 @@ export default function HistoryPage({ openPrinterSettings }: PrinterSettingsLink
       <Panel>
         <PeriodFilter value={period} onChange={setPeriod} />
         <div className="divider my-0" />
-        <div className="grid grid-cols-1 items-end gap-4 sm:grid-cols-2 md:grid-cols-3">
-          <Field label={t.forms.method}>
+        <div className="flex flex-wrap items-end gap-4">
+          <Field label={t.forms.method} className="w-full py-0 sm:w-48">
             <select className="select select-sm w-full" value={saleFilter} onChange={(e) => setSaleFilter(e.target.value as SaleKind)}>
               <option value="all">{t.historyPage.allKinds}</option>
               <option value="cash">{t.historyPage.kind.cash}</option>
@@ -151,7 +151,7 @@ export default function HistoryPage({ openPrinterSettings }: PrinterSettingsLink
               <option value="cancelled">{t.status.cancelled}</option>
             </select>
           </Field>
-          <Field label={t.common.search}>
+          <Field label={t.common.search} className="w-full py-0 sm:w-72">
             <input
               type="search"
               className="input input-sm w-full"
@@ -160,7 +160,7 @@ export default function HistoryPage({ openPrinterSettings }: PrinterSettingsLink
               onChange={(e) => setSearchQuery(e.target.value)}
             />
           </Field>
-          <button type="button" className="btn btn-ghost btn-sm justify-self-end" onClick={clearFilters}>
+          <button type="button" className="btn btn-ghost btn-sm ms-auto" onClick={clearFilters}>
             {t.actions.clearFilters}
           </button>
         </div>
@@ -209,14 +209,14 @@ export default function HistoryPage({ openPrinterSettings }: PrinterSettingsLink
                   </td>
                   <td className="text-xs">{cashierOf(sale)}</td>
                   <td>
-                    <div className="flex justify-end gap-2">
-                      <button type="button" className="btn btn-xs" onClick={() => setSelectedSale(sale)}>
+                    <div className="flex flex-nowrap justify-end gap-1 whitespace-nowrap">
+                      <button type="button" className="btn btn-sm" onClick={() => setSelectedSale(sale)}>
                         {t.common.view}
                       </button>
-                      <button type="button" className="btn btn-primary btn-xs" onClick={() => openReceipt(sale)}>
+                      <button type="button" className="btn btn-primary btn-sm" onClick={() => openReceipt(sale)}>
                         {t.receipt.title}
                       </button>
-                      {cancelButton(sale, 'btn-xs')}
+                      {cancelButton(sale, 'btn-ghost btn-sm text-error')}
                     </div>
                   </td>
                 </tr>
@@ -238,7 +238,7 @@ export default function HistoryPage({ openPrinterSettings }: PrinterSettingsLink
           title={
             <>
               <span>
-                {t.historyPage.detailsTitle} #{selectedSale.order_number}
+                {t.historyPage.detailsTitle} <bdi dir="ltr">#{selectedSale.order_number}</bdi>
               </span>
               <Badge code={selectedSale.is_cancelled ? 'cancelled' : saleKind(selectedSale)} className="">
                 {selectedSale.is_cancelled ? t.status.cancelled : fullyReturned(selectedSale) ? t.returns.fullyReturned : kindLabel(selectedSale)}
@@ -246,15 +246,20 @@ export default function HistoryPage({ openPrinterSettings }: PrinterSettingsLink
             </>
           }
           onClose={() => setSelectedSale(null)}
-          className="max-w-lg"
+          className="max-w-xl"
           actions={
             <>
               {canAdjust(selectedSale) && (
-                <Button className="btn-sm" disabled={adjustmentPending(selectedSale)} onClick={() => startAdjustment(selectedSale, false)}>
-                  {t.returns.action}
-                </Button>
+                <div className="me-auto flex flex-wrap gap-2">
+                  <Button className="btn-sm" disabled={adjustmentPending(selectedSale)} onClick={() => startAdjustment(selectedSale, false)}>
+                    {t.returns.action}
+                  </Button>
+                  {cancelButton(selectedSale, 'btn-error btn-outline btn-sm')}
+                </div>
               )}
-              {cancelButton(selectedSale, 'btn-sm')}
+              <button type="button" className="btn btn-sm" onClick={() => setSelectedSale(null)}>
+                {t.common.close}
+              </button>
               <button
                 type="button"
                 className="btn btn-primary btn-sm"
@@ -264,9 +269,6 @@ export default function HistoryPage({ openPrinterSettings }: PrinterSettingsLink
                 }}
               >
                 {t.receipt.title}
-              </button>
-              <button type="button" className="btn btn-sm" onClick={() => setSelectedSale(null)}>
-                {t.common.close}
               </button>
             </>
           }
@@ -297,10 +299,10 @@ export default function HistoryPage({ openPrinterSettings }: PrinterSettingsLink
                 {remainingItems(selectedSale).map((item) => (
                   <tr key={`${item.variant ?? item.product}-${item.id}`}>
                     <td className="font-medium">{variantLabel(item.product_name, item.variant_name)}</td>
-                    <td>{money(item.unit_price)}</td>
+                    <td className="whitespace-nowrap tabular-nums">{money(item.unit_price)}</td>
                     <td>{item.quantity}</td>
                     {selectedSale.returns.length > 0 && <td>{item.available}</td>}
-                    <td className="text-end font-semibold">{money(item.line_total)}</td>
+                    <td className="whitespace-nowrap text-end font-semibold tabular-nums">{money(item.line_total)}</td>
                   </tr>
                 ))}
               </tbody>
@@ -358,17 +360,21 @@ export default function HistoryPage({ openPrinterSettings }: PrinterSettingsLink
 
       {receipt && (
         <Modal
-          title={`${receipt.input.kind === 'return_receipt' ? t.returns.receipt : t.receipt.title} #${receipt.orderNumber}`}
+          title={
+            <span>
+              {receipt.input.kind === 'return_receipt' ? t.returns.receipt : t.receipt.title} <bdi dir="ltr">#{receipt.orderNumber}</bdi>
+            </span>
+          }
           onClose={() => setReceipt(null)}
           className="max-w-sm"
           actions={
             <>
-              <Button className="btn-primary btn-sm" loading={printing.isPrinting(receipt.input)} onClick={() => void printing.print(receipt.input)}>
-                {t.historyPage.reprintReceipt}
-              </Button>
               <button type="button" className="btn btn-sm" onClick={() => setReceipt(null)}>
                 {t.common.close}
               </button>
+              <Button className="btn-primary btn-sm" loading={printing.isPrinting(receipt.input)} onClick={() => void printing.print(receipt.input)}>
+                {t.historyPage.reprintReceipt}
+              </Button>
             </>
           }
         >

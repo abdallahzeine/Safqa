@@ -221,7 +221,11 @@ export function PageHeader({ title, desc, actions }: { title: string; desc?: str
 }
 
 export function Stats({ children }: { children: ReactNode }) {
-  return <div className="stats stats-vertical w-full bg-base-200 md:stats-horizontal">{children}</div>;
+  return (
+    <div className="stats block w-full overflow-hidden bg-base-200">
+      <div className="-ms-px -mt-px flex flex-wrap">{children}</div>
+    </div>
+  );
 }
 
 export function Stat({
@@ -236,9 +240,9 @@ export function Stat({
   tone?: string;
 }) {
   return (
-    <div className="stat">
+    <div className="stat w-auto flex-1 px-4 border-0 border-s border-t border-dashed border-base-content/10">
       <div className="stat-title">{title}</div>
-      <div className={`stat-value text-2xl ${tone}`}>{value}</div>
+      <div className={`stat-value text-2xl tabular-nums ${tone}`}>{value}</div>
       {desc && <div className="stat-desc">{desc}</div>}
     </div>
   );

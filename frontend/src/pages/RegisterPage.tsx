@@ -578,7 +578,7 @@ export default function RegisterPage({ openPrinterSettings }: PrinterSettingsLin
 
       {fixSession && (
         <Modal
-          title={t.register.fixCountTitle.replace('{id}', () => String(fixSession.id))}
+          title={t.register.fixCountTitle.replace('#{id}', () => `\u2066#${fixSession.id}\u2069`)}
           onClose={() => { if (!busy) setFixSession(null); }}
           className="max-w-sm"
           actions={
