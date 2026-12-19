@@ -168,7 +168,8 @@ export default function HistoryPage({ openPrinterSettings }: PrinterSettingsLink
         </div>
       </Panel>
 
-      {dateParams && (
+      {/* The totals are the owner's: a cashier counting the drawer blind could add the cash ones to the float, so the server sends her none and the strip is not drawn. */}
+      {dateParams && isAdmin && (
         <Stats>
           {/* Counted as Reports counts the same dates: a return or a cancel counts on the day it was made, and a sale made and cancelled in these dates is only a cancelled order. */}
           <Stat title={t.dashboard.totalOrders} value={summary ? summary.order_count : '—'} />

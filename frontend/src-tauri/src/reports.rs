@@ -69,8 +69,9 @@ pub fn payments_history(
         Some(PaymentFilter::Other) => Some("other"),
     };
 
+    // Owner only: the payments of a day by method are the cash a cashier counting blind must not learn.
     let (transaction, _) =
-        store.authorized_transaction(session_id, TransactionBehavior::Deferred, Gate::Staff)?;
+        store.authorized_transaction(session_id, TransactionBehavior::Deferred, Gate::Admin)?;
     let bounds = time::resolve(
         &Period {
             preset: input.preset,
@@ -172,10 +173,17 @@ pub(crate) fn report_for(
                 ));
             }
             let shift = read_shift(transaction, id)?;
-            // The close itself belongs to the shift.
+            // The close itself belongs to the shift. A close saved before the open (the PC clock
+            // was moved back while the shift was open, before closing took that into account)
+            // ends the shift where it began, so its report still opens.
             let to = shift
                 .closed_at
-                .map(|at| at.value().checked_add(1).ok_or_else(storage_error))
+                .map(|at| {
+                    at.max(shift.opened_at)
+                        .value()
+                        .checked_add(1)
+                        .ok_or_else(storage_error)
+                })
                 .transpose()?;
             (
                 time::bounds(Some(shift.opened_at.value()), to, "shift")?,

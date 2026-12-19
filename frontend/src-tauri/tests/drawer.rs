@@ -243,7 +243,10 @@ fn a_full_shift_with_every_way_of_paying_closes_to_the_same_money_the_report_sho
     let debts = shop.rows("debts_list", json!({})).unwrap();
     let paid_back = shop.receive(debts[0]["id"].as_i64().unwrap(), "5.00", "cash");
     assert_eq!(paid_back["debt"]["remaining_balance"], "22.25");
+    // Taking cash out is the owner's: sara can put cash in, but the owner takes the bags money out.
+    shop.login(OWNER, OWNER_PASSWORD);
     move_cash(&mut shop, drawer, "cash_out", "3.00", "أكياس");
+    shop.login("sara", "password2");
 
     let summary = json!({
         "opening": "100.00", "sales_cash_total": "67.50", "sales_cash_count": 3,
@@ -876,6 +879,8 @@ fn full_shop_day_reconciles_sales_debts_returns_cancel_payouts_and_reversals_acr
         }),
     )
     .expect("cash in");
+    // Only the owner takes cash out of the drawer.
+    shop.login(OWNER, OWNER_PASSWORD);
     shop.call(
         "cash_movement_create",
         json!({
@@ -889,7 +894,6 @@ fn full_shop_day_reconciles_sales_debts_returns_cancel_payouts_and_reversals_acr
     .expect("cash out");
 
     // Owner adds a manual debt for Tariq.
-    shop.login(OWNER, OWNER_PASSWORD);
     let manual_debt = shop
         .call(
             "debt_create",
@@ -1884,4 +1888,74 @@ fn register_receipt_and_closeout_document_show_the_fixed_count() {
         Some("\u{200F}\u{2066}0.00\u{2069} ل.س"),
         "{text}"
     );
+}
+
+// ------------------------------------------------------------ a PC clock moved back during a shift
+
+#[test]
+fn a_shift_closed_after_the_clock_moved_back_ends_at_its_last_sale_and_its_report_still_opens() {
+    let mut shop = Shop::new();
+    shop.freeze_clock("2026-06-15T09:00:00.000000Z");
+    let tea = shop.product("Tea", &[("Cup", "10.00")])[0];
+    let drawer = shop.open_drawer("100.00");
+    shop.freeze_clock("2026-06-15T10:30:00.000000Z");
+    shop.sell(&[(tea, 3, "10.00")], "30.00", "cash", None);
+    shop.sell(&[(tea, 1, "10.00")], "10.00", "cash", None);
+
+    // Somebody sets the PC clock two hours back, and the shift is closed at 08:30.
+    shop.freeze_clock("2026-06-15T08:30:00.000000Z");
+    let closed = shop
+        .call("register_close", json!({"id": drawer, "counted_total": "140.00"}))
+        .expect("register_close");
+
+    // The shift never ends before the sale that happened in it.
+    assert_eq!(closed["session"]["opened_at"], "2026-06-15T09:00:00.000000Z");
+    assert_eq!(closed["session"]["closed_at"], "2026-06-15T10:30:00.000000Z");
+    let report = shop
+        .call("sales_report", json!({"shift_id": drawer}))
+        .expect("the shift's report opens");
+    assert_eq!(report["summary"]["order_count"], 2);
+    assert_eq!(report["summary"]["total_sales"], "40.00");
+
+    // Closing again with the same count replays the saved close and keeps its time.
+    shop.freeze_clock("2026-06-15T12:00:00.000000Z");
+    let again = shop
+        .call("register_close", json!({"id": drawer, "counted_total": "140.00"}))
+        .expect("replay");
+    assert_eq!(again["duplicate"], true);
+    assert_eq!(again["session"]["closed_at"], closed["session"]["closed_at"]);
+    assert_eq!(session_row(&mut shop, drawer)["closed_at"], "2026-06-15T10:30:00.000000Z");
+}
+
+#[test]
+fn a_shift_with_nothing_in_it_closed_after_the_clock_moved_back_ends_when_it_began() {
+    let mut shop = Shop::new();
+    shop.freeze_clock("2026-06-15T09:00:00.000000Z");
+    let drawer = shop.open_drawer("100.00");
+
+    shop.freeze_clock("2026-06-15T07:00:00.000000Z");
+    let closed = shop
+        .call("register_close", json!({"id": drawer, "counted_total": "100.00"}))
+        .expect("register_close");
+
+    assert_eq!(closed["session"]["closed_at"], closed["session"]["opened_at"]);
+    shop.call("sales_report", json!({"shift_id": drawer}))
+        .expect("the shift's report opens");
+}
+
+#[test]
+fn a_shift_closed_in_the_normal_way_still_ends_when_it_was_closed() {
+    let mut shop = Shop::new();
+    shop.freeze_clock("2026-06-15T09:00:00.000000Z");
+    let tea = shop.product("Tea", &[("Cup", "10.00")])[0];
+    let drawer = shop.open_drawer("100.00");
+    shop.freeze_clock("2026-06-15T10:00:00.000000Z");
+    shop.sell(&[(tea, 1, "10.00")], "10.00", "cash", None);
+
+    shop.freeze_clock("2026-06-15T17:00:00.000000Z");
+    let closed = shop
+        .call("register_close", json!({"id": drawer, "counted_total": "110.00"}))
+        .expect("register_close");
+
+    assert_eq!(closed["session"]["closed_at"], "2026-06-15T17:00:00.000000Z");
 }

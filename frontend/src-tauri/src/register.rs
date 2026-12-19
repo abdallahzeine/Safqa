@@ -342,6 +342,7 @@ pub fn close(
         i128::from(counted.cents()) - i128::from(expected),
     )?;
     let now = UtcMicros::now();
+    let closed_at = close_time(&transaction, &session, now)?;
     if transaction.execute(
         "UPDATE register_sessions
          SET status='closed', expected_total_cents=?1, closing_count_cents=?2,
@@ -351,7 +352,7 @@ pub fn close(
             expected,
             counted.cents(),
             difference,
-            now.value(),
+            closed_at.value(),
             actor.value(),
             note,
             id
@@ -385,6 +386,27 @@ pub fn close(
         summary,
         duplicate: false,
     })
+}
+
+/// When a shift ends: now, but never before the shift began or before the last thing saved in it.
+/// The PC clock can be moved back while a shift is open, and the shift's report reads the time
+/// from its open to its close, so an earlier close would leave a report that cannot open. A
+/// replayed close does not come here: it returns the time saved the first time.
+fn close_time(
+    transaction: &Transaction<'_>,
+    session: &RegisterSession,
+    now: UtcMicros,
+) -> Result<UtcMicros> {
+    let latest: Option<i64> = transaction.query_row(
+        "SELECT MAX(occurred_at) FROM register_movements WHERE session_id = ?1",
+        [session.id.value()],
+        |row| row.get(0),
+    )?;
+    let latest = latest
+        .map(UtcMicros::new)
+        .transpose()
+        .map_err(|_| storage_error())?;
+    Ok(now.max(session.opened_at).max(latest.unwrap_or(session.opened_at)))
 }
 
 fn backup_warning_after_close(store: &Store) -> Option<RegisterBackupWarning> {
@@ -686,6 +708,12 @@ fn check_cash_movement(
     reference: &str,
     request: &CashMovementRequest<'_>,
 ) -> Result<(String, Option<CashMovementCreated>)> {
+    // Only the owner takes cash out of the drawer. This comes before the replay and before the
+    // "enough cash" check: a retry gets the same refusal, and a refusal never says what the drawer
+    // holds, which a cashier counting blind must not learn.
+    if request.kind == "cash_out" && !actor.is_admin {
+        return Err(ApiError::new("forbidden", "Owner permission is required."));
+    }
     let request_json = request.canonical_json()?;
     if let Some(saved) = operations::retry(
         transaction,

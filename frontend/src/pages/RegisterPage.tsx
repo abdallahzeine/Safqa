@@ -252,9 +252,12 @@ export default function RegisterPage({ openPrinterSettings }: PrinterSettingsLin
               <button type="button" className="btn btn-outline btn-sm" onClick={() => openMovementDialog('cash_in')}>
                 {t.register.cashIn}
               </button>
-              <button type="button" className="btn btn-outline btn-sm" onClick={() => openMovementDialog('cash_out')}>
-                {t.register.cashOut}
-              </button>
+              {/* Only the owner takes cash out: a cashier could log a cash out to hide a shortage. */}
+              {isAdmin && (
+                <button type="button" className="btn btn-outline btn-sm" onClick={() => openMovementDialog('cash_out')}>
+                  {t.register.cashOut}
+                </button>
+              )}
               <button type="button" className="btn btn-error btn-sm" onClick={openCloseDialog}>
                 {t.register.closeRegister}
               </button>

@@ -297,7 +297,7 @@ export const api = {
   getSettings: () => authed('settings_get', {}),
   saveSettings: (values: CommandInput<'settings_save'>['values']) => authed('settings_save', { values }),
 
-  // Sales (creating one goes through the recorder). One page; the first also has the summary.
+  // Sales (creating one goes through the recorder). One page; the first also has the summary, for the owner only.
   salesPage: (params: CommandInput<'sales_list'> = {}) => authed('sales_list', params),
 
   // Debts and customer payments (creating them goes through the recorder). Both lists are read a page at a time.

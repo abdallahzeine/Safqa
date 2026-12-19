@@ -133,8 +133,11 @@ pub fn sales_list(
         Method::Other => "other",
     });
 
-    let (transaction, _) =
-        store.authorized_transaction(session_id, TransactionBehavior::Deferred, Gate::Staff)?;
+    let (transaction, actor) = store.authorized_transaction_with_actor(
+        session_id,
+        TransactionBehavior::Deferred,
+        Gate::Staff,
+    )?;
     let bounds = time::resolve(
         &Period {
             preset: input.preset,
@@ -145,8 +148,9 @@ pub fn sales_list(
         crate::settings::shop_clock(&transaction)?,
     )?;
     // The first page also says what the whole list adds up to. It runs first: a list with no
-    // sale at all needs no page query.
-    let (summary, any_sale) = if paging.offset == 0 {
+    // sale at all needs no page query. Only the owner gets the totals: a cashier who picked
+    // Today and Cash could add the float to them and type an exact blind count.
+    let (summary, any_sale) = if paging.offset == 0 && actor.is_admin {
         // A period with neither a start nor an end is All time.
         let bounded = bounds.from_inclusive.is_some() || bounds.to_exclusive.is_some();
         let binds = params![

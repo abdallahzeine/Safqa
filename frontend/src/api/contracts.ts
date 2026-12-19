@@ -701,7 +701,8 @@ const saleFilter = period.safeExtend({
   on_credit: flag.optional(),
   ...paging,
 })
-// `summary` covers every sale the filters find. It comes with the first page and is null after.
+// `summary` covers every sale the filters find. It comes with the first page and is null after,
+// and it is always null for a cashier (the owner's totals would give away the expected cash).
 // It counts as the sales report does for the same dates. A sale made and cancelled inside them is
 // not an order and adds no sales; `cancelled` counts those. `returned_total` is every return and
 // cancel made inside them, on a sale the filters find that was not made and cancelled inside them,

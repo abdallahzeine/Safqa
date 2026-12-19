@@ -1564,7 +1564,8 @@ fn a_cashier_can_sell_manage_drawer_look_up_history_create_customer_and_collect_
         .expect("ledger");
     assert_eq!(ledger["total_remaining"], "4.00");
 
-    // Record cash out and close drawer: 25 + 7 + 4 - 5 = 31.00.
+    // The owner takes the cash out (a cashier cannot), then layla closes the drawer: 25 + 7 + 4 - 5 = 31.00.
+    shop.login(OWNER, OWNER_PASSWORD);
     shop.call(
         "cash_movement_create",
         json!({
@@ -1576,6 +1577,7 @@ fn a_cashier_can_sell_manage_drawer_look_up_history_create_customer_and_collect_
         }),
     )
     .expect("cash out");
+    shop.login("layla", "password2");
     let closed = shop
         .call("register_close", json!({"id": drawer_id, "counted_total": "31.00"}))
         .expect("close");
@@ -2949,4 +2951,149 @@ fn counting_wrong_passwords_does_not_depend_on_the_daily_copy() {
         .unwrap_err();
     assert_eq!(blocked.code, "too_many_attempts");
     assert_eq!(attempt_row(&shop, OWNER).map(|(n, _)| n), Some(5));
+}
+
+// ---------------------------------------------------------------- the blind count
+
+fn count_rows(shop: &Shop, table: &str) -> i64 {
+    Connection::open(&shop.paths.database)
+        .expect("open the shop database")
+        .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| row.get(0))
+        .expect("count rows")
+}
+
+fn cash_movement(drawer: i64, kind: &str, amount: &str, reference: &str) -> Value {
+    json!({
+        "client_reference": reference,
+        "session": drawer,
+        "kind": kind,
+        "amount": amount,
+        "reason": "Supplies",
+    })
+}
+
+// A shift with one 30.00 cash sale, sara (a cashier) at the till and the owner back at the screen.
+fn shop_with_cash_sale_by_sara() -> (Shop, i64) {
+    let mut shop = Shop::new();
+    shop.freeze_clock("2026-06-15T09:00:00.000000Z");
+    let tea = shop.product("Tea", &[("Cup", "10.00")])[0];
+    shop.add_cashier("sara");
+    shop.login("sara", "password2");
+    let drawer = shop.open_drawer("100.00");
+    shop.sell(&[(tea, 3, "10.00")], "30.00", "cash", None);
+    (shop, drawer)
+}
+
+#[test]
+fn a_cashier_gets_no_money_totals_from_history_so_she_cannot_work_out_the_drawer() {
+    let (mut shop, _) = shop_with_cash_sale_by_sara();
+
+    // Today and Cash are the filters that would let her add the float to the cash sales.
+    for filter in [json!({"preset": "today", "method": "cash"}), json!({}), json!({"limit": 1})] {
+        let page = shop.call("sales_list", filter.clone()).expect("sales_list");
+        assert!(page["summary"].is_null(), "a cashier's {filter} page has a summary: {page}");
+        assert_eq!(page["rows"].as_array().unwrap().len(), 1, "the rows stay for {filter}");
+    }
+    let later = shop
+        .call("sales_list", json!({"preset": "today", "limit": 1, "offset": 1}))
+        .expect("later page");
+    assert!(later["summary"].is_null());
+
+    shop.login(OWNER, OWNER_PASSWORD);
+    let page = shop
+        .call("sales_list", json!({"preset": "today", "method": "cash"}))
+        .expect("owner sales_list");
+    assert_eq!(page["summary"]["order_count"], 1);
+    assert_eq!(page["summary"]["total_sales"], "30.00");
+}
+
+#[test]
+fn only_the_owner_can_read_the_payment_list() {
+    let (mut shop, _) = shop_with_cash_sale_by_sara();
+
+    assert_eq!(shop.call_err("payments_history", json!({"preset": "today"})).0, "forbidden");
+
+    shop.login(OWNER, OWNER_PASSWORD);
+    let payments = shop
+        .rows("payments_history", json!({"preset": "today"}))
+        .expect("owner payments_history");
+    assert_eq!(payments.as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn a_cashier_cannot_take_cash_out_of_the_drawer_but_can_put_cash_in_and_the_owner_can_do_both() {
+    let (mut shop, drawer) = shop_with_cash_sale_by_sara();
+    let movements = count_rows(&shop, "register_movements");
+    let receipts = count_rows(&shop, "operation_receipts");
+    let audits = count_rows(&shop, "audit_log");
+
+    // The refusal is the same for a small and a huge amount: it must not say whether the drawer
+    // holds that much.
+    for amount in ["1.00", "999999.00"] {
+        let reference = Uuid::new_v4().to_string();
+        let input = cash_movement(drawer, "cash_out", amount, &reference);
+        assert_eq!(shop.call_err("cash_movement_create", input.clone()).0, "forbidden");
+        // A retry with the same reference is refused the same way.
+        assert_eq!(shop.call_err("cash_movement_create", input).0, "forbidden");
+    }
+    assert_eq!(count_rows(&shop, "register_movements"), movements);
+    assert_eq!(count_rows(&shop, "operation_receipts"), receipts);
+    assert_eq!(count_rows(&shop, "audit_log"), audits);
+
+    let put_in = shop
+        .call(
+            "cash_movement_create",
+            cash_movement(drawer, "cash_in", "5.00", &Uuid::new_v4().to_string()),
+        )
+        .expect("a cashier can put cash in");
+    assert_eq!(put_in["movement"]["kind"], "cash_in");
+
+    shop.login(OWNER, OWNER_PASSWORD);
+    let taken = shop
+        .call(
+            "cash_movement_create",
+            cash_movement(drawer, "cash_out", "20.00", &Uuid::new_v4().to_string()),
+        )
+        .expect("the owner can take cash out");
+    assert_eq!(taken["movement"]["kind"], "cash_out");
+}
+
+#[test]
+fn a_cash_out_saved_by_an_owner_cannot_be_replayed_once_that_person_is_only_a_cashier() {
+    let mut shop = Shop::new();
+    shop.freeze_clock("2026-06-15T09:00:00.000000Z");
+    shop.call(
+        "user_create",
+        json!({"username": "owner2", "password": "temp_pass1", "role": "admin"}),
+    )
+    .expect("create second owner");
+    shop.login("owner2", "temp_pass1");
+    let changed = shop
+        .call(
+            "auth_change_password",
+            json!({"current": "temp_pass1", "new_password": "owner2_pass"}),
+        )
+        .expect("owner2 password");
+    shop.set_session(Some(changed["session_id"].as_str().unwrap().to_owned()));
+    let drawer = shop.open_drawer("50.00");
+    let reference = Uuid::new_v4().to_string();
+    let input = cash_movement(drawer, "cash_out", "5.00", &reference);
+    shop.call("cash_movement_create", input.clone()).expect("owner2 takes cash out");
+
+    shop.login(OWNER, OWNER_PASSWORD);
+    let owner2 = shop
+        .call("users_list", json!({}))
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|user| user["username"] == "owner2")
+        .unwrap()["id"]
+        .as_i64()
+        .unwrap();
+    shop.call("user_update", json!({"id": owner2, "role": "user"})).expect("demote owner2");
+
+    shop.login("owner2", "owner2_pass");
+    assert_eq!(shop.call_err("cash_movement_create", input).0, "forbidden");
+    assert_eq!(count_rows(&shop, "register_movements"), 1);
 }

@@ -1,5 +1,5 @@
 import { renderToStaticMarkup } from 'react-dom/server'
-import { expect, test, vi } from 'vitest'
+import { beforeEach, expect, test, vi } from 'vitest'
 import { parseCommandOutput } from '../api/contracts'
 import { ar } from '../i18n/ar'
 import { LanguageContext, type LanguageContextValue } from '../i18n/context'
@@ -7,9 +7,9 @@ import { en } from '../i18n/en'
 import HistoryPage from './HistoryPage'
 
 // The page reads its sales from the paged loader. These tests give it two sales and look at what it draws.
-const shown = vi.hoisted(() => ({ rows: [] as unknown[], first: null as unknown }))
+const shown = vi.hoisted(() => ({ rows: [] as unknown[], first: null as unknown, isAdmin: true }))
 
-vi.mock('../auth/AuthContext', () => ({ useAuth: () => ({ isAdmin: false, recorder: null }) }))
+vi.mock('../auth/AuthContext', () => ({ useAuth: () => ({ isAdmin: shown.isAdmin, recorder: null }) }))
 vi.mock('../components/PendingBanner', () => ({
   usePending: () => ({ ready: true, waiting: [], check: async () => {} }),
 }))
@@ -28,6 +28,10 @@ vi.mock('../hooks', async (importOriginal) => ({
 }))
 
 const TIME = '2026-11-22T10:15:00.000000Z'
+
+beforeEach(() => {
+  shown.isAdmin = true
+})
 
 function makeSale(order: number, fields: Record<string, unknown>) {
   return parseCommandOutput('sale_create', {
@@ -257,4 +261,29 @@ test('the filter list offers Debt paid off right after Part paid', () => {
   const paidOff = html.indexOf('<option value="paid_off">Debt paid off</option>')
   expect(part).toBeGreaterThan(-1)
   expect(paidOff).toBe(part + '<option value="part">Part paid</option>'.length)
+})
+
+// A cashier counts the drawer blind. The server sends her no totals (summary is null), and the strip
+// is not drawn at all, so no dash stands where a total would be.
+test('a cashier sees the sales in the list but no money totals above it', () => {
+  shown.isAdmin = false
+  shown.rows = [makeSale(1, { total: '150.00' }), makeSale(2, { total: '30.00', method: 'card' })]
+  shown.first = { rows: [], next_offset: null, summary: null }
+
+  const html = page()
+
+  expect(html).toContain('#1</span>')
+  expect(html).toContain('#2</span>')
+  expect(figures(html)).toEqual([])
+  expect(html).not.toContain('stat-value')
+})
+
+test('the owner sees the same list with the totals above it', () => {
+  shown.rows = [makeSale(1, { total: '150.00' }), makeSale(2, { total: '30.00', method: 'card' })]
+  shown.first = summaryOf(2, '180.00', { count: 0, total: '0.00' })
+
+  expect(figures(page())).toEqual([
+    { title: 'Orders', value: '2', desc: undefined },
+    { title: 'Sales', value: '180.00 USD', desc: undefined },
+  ])
 })

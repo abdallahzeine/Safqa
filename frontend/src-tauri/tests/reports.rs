@@ -2549,3 +2549,62 @@ fn history_and_the_report_say_the_same_in_every_scenario_and_period() {
         assert!(anything_counted, "{}: nothing was counted in any period", scenario.name);
     }
 }
+
+// ------------------------------------------------------------ a shift saved with its end before its start
+
+#[test]
+fn the_report_of_a_shift_saved_with_its_close_before_its_open_still_opens() {
+    let mut shop = Shop::new();
+    shop.freeze_clock("2026-06-15T09:00:00.000000Z");
+    let tea = shop.product("Tea", &[("Cup", "10.00")])[0];
+    let drawer = shop.open_drawer("100.00");
+    shop.freeze_clock("2026-06-15T09:30:00.000000Z");
+    shop.sell(&[(tea, 1, "10.00")], "10.00", "cash", None);
+    shop.call("register_close", json!({"id": drawer, "counted_total": "110.00"}))
+        .expect("register_close");
+    // The way an old shop saved a close after the PC clock was moved back: closed at 07:00,
+    // opened at 09:00.
+    Connection::open(&shop.paths.database)
+        .expect("open the shop database")
+        .execute(
+            "UPDATE register_sessions SET closed_at = ?1 WHERE id = ?2",
+            rusqlite::params![
+                safqa::time::UtcMicros::parse("2026-06-15T07:00:00.000000Z")
+                    .expect("test time")
+                    .value(),
+                drawer
+            ],
+        )
+        .expect("move the close back");
+
+    let report = shop
+        .call("sales_report", json!({"shift_id": drawer}))
+        .expect("the shift's report opens");
+
+    assert_eq!(report["shift"]["opened_at"], "2026-06-15T09:00:00.000000Z");
+    assert_eq!(report["shift"]["closed_at"], "2026-06-15T07:00:00.000000Z");
+    assert_eq!(report["period_label"], "shift");
+    // The sale at 09:30 is after the saved close, so a shift ending at its start leaves it out.
+    assert_eq!(report["summary"]["order_count"], 0);
+    shop.call("document_get", json!({"kind": "report", "shift_id": drawer}))
+        .expect("the printed report opens too");
+}
+
+#[test]
+fn a_report_period_picked_with_its_end_before_its_start_is_still_refused() {
+    let mut shop = Shop::new();
+    shop.freeze_clock("2026-06-15T09:00:00.000000Z");
+
+    for period in [
+        json!({"from_date": "2026-06-16", "to_date": "2026-06-15"}),
+        json!({"from_date": "2026-06-15", "to_date": "2026-06-14"}),
+    ] {
+        assert_eq!(shop.call_err("sales_report", period.clone()).0, "validation", "{period}");
+        let mut document = period.clone();
+        document["kind"] = json!("report");
+        assert_eq!(shop.call_err("document_get", document).0, "validation", "{period}");
+    }
+    // A single day, and a shift of the same day, are not refused.
+    shop.call("sales_report", json!({"from_date": "2026-06-15", "to_date": "2026-06-15"}))
+        .expect("one day");
+}

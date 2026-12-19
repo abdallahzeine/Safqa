@@ -1289,8 +1289,9 @@ pub struct SaleFilter {
     #[serde(default, deserialize_with = "present")]
     pub offset: Option<serde_json::Value>,
 }
-/// One page of sales. `summary` is on the first page only (`offset` 0) and covers every sale
-/// the filters find, not just the page. It counts as the sales report does for the same dates
+/// One page of sales. `summary` is on the first page only (`offset` 0), and only for the owner:
+/// it is null on every page for a cashier, whose blind count it would give away. It covers every
+/// sale the filters find, not just the page. It counts as the sales report does for the same dates
 /// (`period_rule`): a sale made and cancelled inside the period, old or new, is not an order and
 /// adds no sales; it is counted in `cancelled` instead. A sale cancelled after the period still
 /// counts as a sale of it. `returned_total` is every return and every cancel made inside the
