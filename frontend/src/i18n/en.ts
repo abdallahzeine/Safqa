@@ -56,6 +56,9 @@ export const en: Strings = {
       print_failed: {
         printer_missing: 'The selected printer was not found.',
         print_failed: 'The document could not be printed.',
+        printer_offline: 'The printer was off or not connected.',
+        printer_paper_out: 'The printer was out of paper or the paper was stuck.',
+        printer_timeout: "The printer didn't print in time, so the print was cancelled.",
       },
       register_receipt: {
         closed_expected_mismatch: "A closed drawer's saved total no longer matches its records.",
@@ -756,6 +759,10 @@ export const en: Strings = {
     printer_missing: 'The printer was not found. Check the printer in Settings.',
     print_failed: "The printer couldn't print. Check that it is on and has paper, then try again.",
     print_unsupported: "Printing isn't available on this computer yet.",
+    printer_offline: 'The printer is off or not connected. Check it, then try again.',
+    printer_paper_out: 'The printer is out of paper or the paper is stuck. Check it, then try again.',
+    printer_timeout:
+      "The printer didn't print in time, so the print was cancelled. Check that it's on and has paper, then try again.",
     session_locked: 'The till is locked. Type your password to continue.',
     same_password: 'The new password must be different from the current one.',
     recovery_unavailable: 'This shop has no recovery code for an active owner.',

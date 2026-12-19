@@ -36,7 +36,10 @@ export interface Strings {
       secondary_backup_failed: Record<'invalid_backup' | 'database_busy' | 'storage_error' | 'storage_full' | 'internal' | 'pruning_warnings', string>;
       daily_backup_pruning: Record<'pruning_warnings', string>;
       startup_recovery: Record<RecoveryReason, string>;
-      print_failed: Record<'printer_missing' | 'print_failed', string>;
+      print_failed: Record<
+        'printer_missing' | 'print_failed' | 'printer_offline' | 'printer_paper_out' | 'printer_timeout',
+        string
+      >;
       register_receipt: Record<'closed_expected_mismatch', string>;
       receipt_settings: Record<'default_used', string>;
     };

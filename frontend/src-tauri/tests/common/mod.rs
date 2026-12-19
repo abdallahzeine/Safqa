@@ -16,7 +16,7 @@ use safqa::{
     failure_log,
     maintenance_commands::{self, RestorePreparation},
     operation_commands, print_commands,
-    printer::FakePrinter,
+    printer::{FakePrinter, PrintLimits},
     register_commands, report_commands, sales_commands, settings_commands, staff_commands,
     state::Store,
     time::{UtcMicros, set_test_now},
@@ -25,6 +25,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use tempfile::TempDir;
 use uuid::Uuid;
 
@@ -114,6 +115,7 @@ pub struct Shop {
     session_id: Option<String>,
     // Every shop prints to this fake, never to a real printer. It stays when the shop restarts.
     printer: Arc<FakePrinter>,
+    print_limits: PrintLimits,
     // What the window would be told about the daily backup after the last command.
     backup_warning: Option<Value>,
     backup_events: Arc<Mutex<Vec<Value>>>,
@@ -146,6 +148,7 @@ impl Shop {
             dir,
             session_id: None,
             printer,
+            print_limits: PrintLimits::default(),
             backup_warning: None,
             backup_events,
             froze_clock: false,
@@ -196,6 +199,17 @@ impl Shop {
         &self.printer
     }
 
+    pub fn shared_printer(&self) -> Arc<FakePrinter> {
+        Arc::clone(&self.printer)
+    }
+
+    pub fn set_print_limits(&mut self, overall: Duration, watch: Duration) {
+        self.print_limits = PrintLimits { watch, overall };
+        if let Some(store) = &mut self.store {
+            store.print_limits = self.print_limits;
+        }
+    }
+
     /// Shop "Test" (Arabic, SYP) with owner `owner` / `password1`, logged in.
     pub fn new() -> Shop {
         let mut shop = Shop::empty();
@@ -232,6 +246,7 @@ impl Shop {
         assert!(self.store.is_none(), "the shop is already running");
         let mut store = Store::startup(self.paths.clone());
         store.printer = self.printer.clone();
+        store.print_limits = self.print_limits;
         listen_for_backup_events(&mut store, &self.backup_events);
         self.store = Some(store);
     }

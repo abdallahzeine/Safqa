@@ -28,6 +28,9 @@ const backendPairs: Array<[string, string]> = [
   ['startup_recovery', 'storage_error'],
   ['print_failed', 'printer_missing'],
   ['print_failed', 'print_failed'],
+  ['print_failed', 'printer_offline'],
+  ['print_failed', 'printer_paper_out'],
+  ['print_failed', 'printer_timeout'],
   ['register_receipt', 'closed_expected_mismatch'],
   ['receipt_settings', 'default_used'],
 ]
@@ -59,6 +62,15 @@ test.each([
   ['print_failed', 'print_failed',
     'The document could not be printed.',
     'تعذّرت طباعة المستند.'],
+  ['print_failed', 'printer_offline',
+    'The printer was off or not connected.',
+    'كانت الطابعة مطفأة أو غير موصولة.'],
+  ['print_failed', 'printer_paper_out',
+    'The printer was out of paper or the paper was stuck.',
+    'نفد الورق من الطابعة أو علق فيها.'],
+  ['print_failed', 'printer_timeout',
+    "The printer didn't print in time, so the print was cancelled.",
+    'لم تطبع الطابعة في الوقت المحدد فأُلغيت الطباعة.'],
 ])('%s/%s reads exactly as the owner is meant to see it', (kind, code, english, arabic) => {
   expect(failureLogSentence({ kind, code }, en)).toBe(english)
   expect(failureLogSentence({ kind, code }, ar)).toBe(arabic)

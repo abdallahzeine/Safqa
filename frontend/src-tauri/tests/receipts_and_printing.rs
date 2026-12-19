@@ -7,6 +7,7 @@ use common::{OWNER, OWNER_PASSWORD, Shop, sale_input};
 use rusqlite::Connection;
 use safqa::printer::FakeFailure;
 use serde_json::{Value, json};
+use std::time::{Duration as StdDuration, Instant};
 use uuid::Uuid;
 
 fn setting_value(settings: &Value, key: &str) -> Option<String> {
@@ -700,6 +701,153 @@ fn only_the_owner_can_check_printers_and_retry_a_failed_test_print() {
     assert_eq!(shop.rows("sales_list", json!({})).unwrap(), json!([]));
 }
 
+fn print_failures(shop: &mut Shop) -> Vec<(String, String)> {
+    shop.call("failure_log_list", json!({}))
+        .expect("failure_log_list")
+        .as_array()
+        .expect("a list")
+        .iter()
+        .filter(|entry| entry["kind"] == "print_failed")
+        .map(|entry| {
+            (
+                entry["code"].as_str().expect("code").to_owned(),
+                entry["detail"].as_str().expect("detail").to_owned(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn an_offline_printer_gives_printer_offline_records_it_once_and_gets_no_job() {
+    let (mut shop, id) = shop_with_one_sale();
+    shop.printer().fail_with(Some(FakeFailure::Offline));
+
+    let (code, _) = shop.call_err("print_document", json!({"kind": "receipt", "id": id}));
+
+    assert_eq!(code, "printer_offline");
+    assert!(shop.printer().jobs().is_empty());
+    let failures = print_failures(&mut shop);
+    assert_eq!(failures.len(), 1);
+    assert_eq!(failures[0].0, "printer_offline");
+}
+
+#[test]
+fn a_printer_out_of_paper_gives_printer_paper_out_and_records_it_once() {
+    let (mut shop, id) = shop_with_one_sale();
+    shop.printer().fail_with(Some(FakeFailure::PaperOut));
+
+    let (code, _) = shop.call_err("print_document", json!({"kind": "receipt", "id": id}));
+
+    assert_eq!(code, "printer_paper_out");
+    assert!(shop.printer().jobs().is_empty());
+    let failures = print_failures(&mut shop);
+    assert_eq!(failures.len(), 1);
+    assert_eq!(failures[0].0, "printer_paper_out");
+}
+
+#[test]
+fn a_printer_that_never_returns_gives_printer_timeout_in_time_and_the_next_print_works_right_away()
+{
+    let (mut shop, id) = shop_with_one_sale();
+    shop.set_print_limits(StdDuration::from_millis(200), StdDuration::from_millis(100));
+    shop.printer().fail_with(Some(FakeFailure::Hang));
+
+    let started = Instant::now();
+    let (code, _) = shop.call_err("print_document", json!({"kind": "receipt", "id": id}));
+    let waited = started.elapsed();
+
+    assert_eq!(code, "printer_timeout");
+    assert!(waited >= StdDuration::from_millis(200), "{waited:?}");
+    assert!(waited < StdDuration::from_secs(5), "{waited:?}");
+    assert!(shop.printer().jobs().is_empty());
+    let failures = print_failures(&mut shop);
+    assert_eq!(failures.len(), 1);
+    assert_eq!(failures[0].0, "printer_timeout");
+
+    shop.printer().fail_with(None);
+    let started = Instant::now();
+    assert_eq!(
+        print_receipt(&mut shop, &id).expect("the second print"),
+        json!({"printed": true})
+    );
+    assert!(started.elapsed() < StdDuration::from_secs(5));
+    assert_eq!(shop.printer().jobs().len(), 1);
+    assert_eq!(print_failures(&mut shop).len(), 1);
+    shop.printer().release_hang();
+    common::wait_for(|| shop.printer().stuck_calls() == 0);
+    assert_eq!(shop.printer().jobs().len(), 1);
+}
+
+#[test]
+fn a_stuck_print_that_comes_back_late_prints_nothing_and_logs_nothing_more() {
+    let (mut shop, id) = shop_with_one_sale();
+    shop.set_print_limits(StdDuration::from_millis(200), StdDuration::from_millis(100));
+    shop.printer().fail_with(Some(FakeFailure::Hang));
+    assert_eq!(
+        shop.call_err("print_document", json!({"kind": "receipt", "id": id}))
+            .0,
+        "printer_timeout"
+    );
+    common::wait_for(|| shop.printer().stuck_calls() == 1);
+
+    shop.printer().release_hang();
+    common::wait_for(|| shop.printer().stuck_calls() == 0);
+
+    assert!(shop.printer().jobs().is_empty());
+    assert_eq!(print_failures(&mut shop).len(), 1);
+}
+
+#[test]
+fn a_print_that_returns_before_the_limit_is_a_success_even_if_it_was_slow() {
+    let (mut shop, id) = shop_with_one_sale();
+    shop.set_print_limits(StdDuration::from_secs(20), StdDuration::from_secs(10));
+    shop.printer().fail_with(Some(FakeFailure::Hang));
+    let printer = shop.shared_printer();
+    let release = std::thread::spawn(move || {
+        common::wait_for(|| printer.stuck_calls() == 1);
+        std::thread::sleep(StdDuration::from_millis(100));
+        printer.release_hang();
+    });
+
+    assert_eq!(
+        print_receipt(&mut shop, &id).expect("a slow print"),
+        json!({"printed": true})
+    );
+    release.join().expect("the release thread");
+    assert_eq!(shop.printer().jobs().len(), 1);
+    assert!(print_failures(&mut shop).is_empty());
+}
+
+#[test]
+fn a_working_printer_replies_printed_gets_one_job_and_logs_nothing() {
+    let (mut shop, id) = shop_with_one_sale();
+
+    assert_eq!(
+        print_receipt(&mut shop, &id).expect("print_document"),
+        json!({"printed": true})
+    );
+
+    assert_eq!(shop.printer().jobs().len(), 1);
+    assert!(print_failures(&mut shop).is_empty());
+}
+
+#[test]
+fn the_print_limits_survive_a_restart_of_the_shop() {
+    let (mut shop, id) = shop_with_one_sale();
+    shop.set_print_limits(StdDuration::from_millis(200), StdDuration::from_millis(100));
+    shop.restart();
+    shop.login(OWNER, OWNER_PASSWORD);
+    shop.printer().fail_with(Some(FakeFailure::Hang));
+
+    let started = Instant::now();
+    let (code, _) = shop.call_err("print_document", json!({"kind": "receipt", "id": id}));
+
+    assert_eq!(code, "printer_timeout");
+    assert!(started.elapsed() < StdDuration::from_secs(5));
+    shop.printer().release_hang();
+    common::wait_for(|| shop.printer().stuck_calls() == 0);
+}
+
 #[test]
 fn missing_documents_give_not_found_and_print_nothing() {
     let (mut shop, _) = shop_with_one_sale();
@@ -780,7 +928,7 @@ fn a_receipt_that_failed_to_print_is_reprinted_without_a_second_sale() {
 fn manual_print_to_pdf() {
     use safqa::{
         documents::{Align, Doc, Line, Size},
-        printer::{PrinterPort, WinPrinter},
+        printer::{JOB_WATCH_LIMIT, PrintRun, PrinterPort, WinPrinter},
         render::{Paper, render_doc},
     };
 
@@ -829,7 +977,7 @@ fn manual_print_to_pdf() {
     };
     let image = render_doc(&doc, Paper::Mm80, true);
     WinPrinter
-        .print(Some(PDF_PRINTER), &image)
+        .print(Some(PDF_PRINTER), &image, &PrintRun::new(JOB_WATCH_LIMIT))
         .expect("print to PDF");
 
     let mut size = 0;
@@ -858,7 +1006,7 @@ fn manual_print_all_documents_to_pdf() {
         auth_commands, document_read,
         documents::Doc,
         dto::{DocumentGet, DocumentKind, Id, SettingsSave},
-        printer::{PrinterPort, WinPrinter},
+        printer::{JOB_WATCH_LIMIT, PrintRun, PrinterPort, WinPrinter},
         render::{Paper, render_doc},
         settings,
         state::Store,
@@ -976,7 +1124,7 @@ fn manual_print_all_documents_to_pdf() {
         unsafe { std::env::set_var("SAFQA_PRINT_FILE", &file) };
         let image = render_doc(doc, Paper::Mm80, rtl);
         WinPrinter
-            .print(Some(PDF_PRINTER), &image)
+            .print(Some(PDF_PRINTER), &image, &PrintRun::new(JOB_WATCH_LIMIT))
             .expect("print to PDF");
 
         let mut size = 0;

@@ -81,6 +81,7 @@ pub struct Store {
     pub(crate) discarded_candidate: Option<DiscardedCandidate>,
     /// Where paper goes. Tests swap in a fake one; it outlives every restart of the store.
     pub printer: Arc<dyn PrinterPort>,
+    pub print_limits: printer::PrintLimits,
     #[cfg(windows)]
     pub backup_events: Option<crate::daily_backup::BackupEvents>,
     #[cfg(windows)]
@@ -130,6 +131,7 @@ impl Store {
             candidate_binding: Uuid::new_v4(),
             discarded_candidate: None,
             printer: printer::system_printer(),
+            print_limits: printer::PrintLimits::default(),
         };
         let failure = |reason| Mode::Recovery(OpenFailure::new(reason));
         match db::replacement_pending(&store.paths) {
@@ -305,10 +307,12 @@ impl Store {
         self.discarded_candidate = None;
         self.candidate_binding = Uuid::new_v4();
         let printer = Arc::clone(&self.printer);
+        let print_limits = self.print_limits;
         #[cfg(windows)]
         let backup_events = self.backup_events.clone();
         *self = Self::startup(self.paths.clone());
         self.printer = printer;
+        self.print_limits = print_limits;
         #[cfg(windows)]
         {
             self.backup_events = backup_events;

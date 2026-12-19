@@ -1,6 +1,6 @@
-import { apiErrorCode, errorMessage } from '../api/client';
 import { useAuth } from '../auth/AuthContext';
 import { useLanguage } from '../i18n/useLanguage';
+import { printFailureView } from '../utils/printFailure';
 import { Banner } from './Banner';
 import { Button } from './ui';
 import type { PrinterSettingsLink, useDocumentPrint } from './useDocumentPrint';
@@ -15,17 +15,12 @@ export default function PrintWarning({
   const { failure, print, dismissFailure } = printing;
   if (!failure) return null;
 
-  const code = apiErrorCode(failure.error);
-  const missing = code === 'printer_missing';
-  const canRetry = missing || code === 'print_failed';
-  const message = missing ? t.printing.printerMissing
-    : canRetry ? t.printing.printFailed
-      : errorMessage(failure.error, t);
+  const { text, canRetry, missing } = printFailureView(failure.error, failure.input.kind, t);
 
   return (
     <Banner kind="warning" onClose={dismissFailure}>
       <span className="flex flex-wrap items-center gap-2">
-        <span>{message}{canRetry && failure.input.kind === 'receipt' ? ` ${t.printing.saleSaved}` : ''}</span>
+        <span>{text}</span>
         {canRetry && (
           <Button className="btn-sm" loading={printing.isPrinting(failure.input)} disabled={retryDisabled}
             onClick={() => void print(failure.input)}>

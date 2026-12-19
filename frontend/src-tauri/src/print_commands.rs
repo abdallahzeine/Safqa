@@ -4,7 +4,13 @@
 //! snapshot, then draws and prints with the Store already released.
 #![cfg(windows)]
 
-use std::sync::Arc;
+use std::{
+    sync::{
+        Arc,
+        mpsc::{self, RecvTimeoutError},
+    },
+    thread,
+};
 
 use rusqlite::{OptionalExtension, Transaction};
 use serde_json::Value;
@@ -16,7 +22,7 @@ use crate::{
     dto::{self, AuthEnvelope, DocumentGet, Empty, Language, Printed, PrinterInfo},
     error::Result,
     failure_log,
-    printer::PrinterPort,
+    printer::{PrintLimits, PrintRun, PrinterPort, print_failed, printer_timeout},
     render::{self, Paper},
     settings,
     state::{Gate, Store},
@@ -32,12 +38,34 @@ pub struct PrintJob {
     doc: Doc,
     paper: Paper,
     rtl: bool,
+    limits: PrintLimits,
 }
 
 impl PrintJob {
     pub fn send(self) -> Result<Printed> {
         let image = render::render_doc(&self.doc, self.paper, self.rtl);
-        self.port.print(self.printer.as_deref(), &image).inspect_err(|error| {
+        let run = PrintRun::new(self.limits.watch);
+        let (sender, receiver) = mpsc::channel();
+        let worker = {
+            let (port, printer, run) = (Arc::clone(&self.port), self.printer.clone(), run.clone());
+            thread::Builder::new()
+                .name("safqa-print".into())
+                .spawn(move || {
+                    let _ = sender.send(port.print(printer.as_deref(), &image, &run));
+                })
+        };
+        let outcome = match worker {
+            Ok(_) => match receiver.recv_timeout(self.limits.overall) {
+                Ok(outcome) => outcome,
+                Err(RecvTimeoutError::Timeout) => {
+                    run.cancel();
+                    Err(printer_timeout())
+                }
+                Err(RecvTimeoutError::Disconnected) => Err(print_failed()),
+            },
+            Err(_) => Err(print_failed()),
+        };
+        outcome.inspect_err(|error| {
             failure_log::record(&self.paths, UtcMicros::now(), "print_failed", error.code, error.message);
         })?;
         Ok(Printed { printed: true })
@@ -77,6 +105,7 @@ pub fn print_prepare(store: &Store, body: Value) -> Result<PrintJob> {
         doc,
         paper,
         rtl: matches!(language, Language::Ar),
+        limits: store.print_limits,
     })
 }
 

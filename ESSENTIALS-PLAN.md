@@ -1349,6 +1349,38 @@ Required behavior:
 | Print button | The print fails with `printer_paper_out` | The button is free again. The print failure panel shows the paper-out text, with its retry, as for other print errors. |
 | Texts | Both languages | The six new texts exist in English and Arabic. |
 
+### Done (10.8)
+
+Safqa now checks the Windows printer status before sending a document, watches the print job in the queue until it finishes or fails, deletes stuck or errored jobs, and bounds every print call so the Print button comes back within 30 seconds. No schema change, no migration and no new command were added.
+
+- `frontend/src-tauri/src/printer.rs`: added `PrintLimits` (default 20 s watch limit, 30 s overall limit), `PrintRun` with an atomic cancel flag, `printer_offline`, `printer_paper_out`, `printer_timeout`, pure `check_printer(status, attributes)`, pure `job_state(status, waited, limit)`, and `watch_job`. Updated `PrinterPort::print` to take `&PrintRun` (including `NoPrinter` and `FakePrinter`). In `gdi`, added `fetch` (with `ERROR_INSUFFICIENT_BUFFER` retry and struct size bounds checks), `GetPrinterW` (`PRINTER_INFO_2W`), `GetJobW` (`JOB_INFO_1W`), and `SetJobW` (`JOB_CONTROL_DELETE`). `gdi::print` runs `check_printer` before sending, checks `run.cancelled()` after each Windows call (stopping with `AbortDoc` and `delete_job` once a document was started), and calls `watch_job` after `EndDoc`. Extended `FakePrinter` with `FakeFailure::{Offline, PaperOut, Hang}`, `release_hang`, and `stuck_calls` without holding locks across a hang.
+- `frontend/src-tauri/src/print_commands.rs`: copied `store.print_limits` into `PrintJob`. `PrintJob::send` runs `port.print` on a dedicated `safqa-print` thread and waits with `recv_timeout(self.limits.overall)`, setting `run.cancel()` and returning `printer_timeout` on timeout, and logs every failure to `failure_log` as `print_failed` with its code.
+- `frontend/src-tauri/src/state.rs`: added `print_limits` to `Store` (defaulting to `PrintLimits::default()` and preserved across `recovery_retry`).
+- `frontend/src-tauri/tests/common/mod.rs`: added `print_limits`, `set_print_limits`, and `shared_printer` on `Shop`, preserved across restarts.
+- `frontend/src/api/contracts.ts`: added `printer_offline`, `printer_paper_out`, and `printer_timeout` to `apiErrorSchema`.
+- `frontend/src/utils/printFailure.ts` and `frontend/src/components/PrintWarning.tsx`: extracted pure `printFailureView`, showing the retry button and `errors.<code>` text (plus `printing.saleSaved` on receipts) for the three new codes while preserving `printer_missing` (with its Settings link) and `print_failed`.
+- `frontend/src/i18n/types.ts`, `frontend/src/i18n/en.ts`, `frontend/src/i18n/ar.ts`: added the six English and UTF-8 Arabic texts for `errors.printer_*` and `failureLog.messages.print_failed.printer_*`, verified verbatim against the plan table.
+
+New tests:
+- `frontend/src-tauri/src/printer.rs` (+27 unit tests): `an_offline_printer_gives_printer_offline`, `a_paused_or_unavailable_printer_or_one_set_to_use_printer_offline_gives_printer_offline`, `paper_out_jam_problem_and_an_open_door_give_printer_paper_out`, `a_printer_with_no_flags_goes_ahead`, `an_error_or_user_intervention_with_no_paper_or_offline_flag_gives_print_failed`, `paper_out_is_reported_before_offline_and_before_error`, `a_printer_that_is_busy_printing_warming_up_or_low_on_toner_goes_ahead`, `a_print_marked_printed_or_complete_or_gone_from_the_queue_is_a_success`, `a_print_marked_paper_out_is_deleted_with_printer_paper_out`, `a_print_marked_offline_is_deleted_with_printer_offline`, `a_print_marked_error_blocked_user_intervention_or_deleted_is_deleted_with_print_failed`, `a_print_still_spooling_or_printing_after_twenty_seconds_is_deleted_with_printer_timeout`, `a_print_still_waiting_before_the_limit_keeps_waiting`, `the_default_limits_are_twenty_seconds_for_the_queue_and_thirty_for_the_whole_print`, `the_flag_values_are_the_ones_windows_uses`, `watching_a_print_that_leaves_the_queue_succeeds_and_deletes_nothing`, `watching_a_print_marked_printed_succeeds_and_deletes_nothing`, `watching_a_print_that_goes_paper_out_deletes_it_and_gives_printer_paper_out`, `watching_a_print_that_goes_offline_deletes_it_and_gives_printer_offline`, `watching_a_print_that_errors_deletes_it_and_gives_print_failed`, `watching_a_print_that_stays_in_the_queue_deletes_it_at_the_limit_with_printer_timeout`, `watching_a_cancelled_print_deletes_it_and_stops`, `watching_a_print_cancelled_while_checking_status_deletes_it_and_stops`, `a_hung_fake_printer_comes_back_when_released_and_prints_nothing_if_it_was_cancelled`, `a_hung_fake_printer_that_is_released_without_a_cancel_prints`, `a_hung_fake_printer_does_not_stop_a_later_call_on_a_working_one`, `the_fake_printer_fails_offline_and_paper_out_with_their_own_codes_and_no_job`.
+- `frontend/src-tauri/tests/receipts_and_printing.rs` (+7 integration tests): `an_offline_printer_gives_printer_offline_records_it_once_and_gets_no_job`, `a_printer_out_of_paper_gives_printer_paper_out_and_records_it_once`, `a_printer_that_never_returns_gives_printer_timeout_in_time_and_the_next_print_works_right_away`, `a_stuck_print_that_comes_back_late_prints_nothing_and_logs_nothing_more`, `a_print_that_returns_before_the_limit_is_a_success_even_if_it_was_slow`, `a_working_printer_replies_printed_gets_one_job_and_logs_nothing`, `the_print_limits_survive_a_restart_of_the_shop`.
+- `frontend/src/utils/printFailure.test.ts` (+1 file, +12 tests): covers `printer_offline`, `printer_paper_out`, and `printer_timeout` (receipt and non-receipt, English and Arabic), plus `printer_missing`, `print_failed`, non-retryable backend codes, and non-desktop errors.
+- `frontend/src/i18n/printerTexts.test.ts` (+1 file, +2 tests): `the three printer errors read as the plan says, in English and Arabic`, `the three printer failures read as the plan says in the failure log, in English and Arabic`.
+- `frontend/src/api/clientContracts.test.ts` (+1 test): `client contract: the three printer errors are known codes with no details` (also exercises `api.printDocument` rejecting with `printer_paper_out` into `printFailureView`).
+- `frontend/src/utils/failureLogSentence.test.ts` (+6 tests): `print_failed` with `printer_offline`, `printer_paper_out`, and `printer_timeout` in `backendPairs` and exact English/Arabic sentence checks.
+
+Existing tests changed:
+- `frontend/src-tauri/tests/receipts_and_printing.rs`: the two `#[ignore]` manual PDF tests (`manual_print_to_pdf`, `manual_print_all_documents_to_pdf`) now pass `&PrintRun::new(JOB_WATCH_LIMIT)` to `WinPrinter.print` to match the updated `PrinterPort::print` signature.
+
+Checks:
+- `cargo test -j 2 --all-targets`: 389 passed, 0 failed, 3 ignored (+34 new tests).
+- `cargo clippy -j 2 --all-targets`: 17 warnings (16 in lib, 1 in `tests/receipts_and_printing.rs`, 0 new).
+- `npx vitest run`: 51 files, 252 passed (+2 files, +21 tests), including `noRawKeys.test.ts`.
+- `npx tsc -b`: clean.
+- `npx eslint .`: 0 errors, 1 warning (`AuthContext.tsx:185`, baseline).
+
+Left open: the real Windows queue behavior (`GetPrinterW`, `GetJobW`, `SetJobW` deletion, and driver stalls) was not tried on a physical printer. `PrintWarning` and `useDocumentPrint` were not exercised interactively in the running desktop app because the frontend setup has no React DOM test library and this run did not launch Tauri.
+
 ### Part 10.9: the print looks like the preview, and names read in order
 
 A problem from the shop. On the printed shift report, a line with an Arabic cashier name prints in reverse order. The preview on screen is narrower than the paper and uses other letter sizes, so it doesn't show what will come out.

@@ -7,6 +7,9 @@ import { memoryStorage } from '../test/memoryStorage'
 import { api, apiErrorCode, clearSession, currentSession, setSession } from './client'
 import { apiErrorSchema, appStatusSchema, commandSchemas, idSchema, type CommandName } from './contracts'
 import { createRecorder } from './recorded'
+import { ar } from '../i18n/ar'
+import { en } from '../i18n/en'
+import { printFailureView } from '../utils/printFailure'
 
 vi.mock('@tauri-apps/api/core', () => import('../test/fakeInvoke'))
 
@@ -520,4 +523,29 @@ test('client contract: not_sellable accepts optional variant ids', () => {
   expect(apiErrorSchema.safeParse({ ...base, details: { variants: [] } }).success).toBe(false)
   expect(apiErrorSchema.safeParse({ ...base, details: { variants: ['bad'] } }).success).toBe(false)
   expect(apiErrorSchema.safeParse({ ...base, details: { extra: [2] } }).success).toBe(false)
+})
+
+test('client contract: the three printer errors are known codes with no details', async () => {
+  for (const code of ['printer_offline', 'printer_paper_out', 'printer_timeout'] as const) {
+    expect(apiErrorSchema.safeParse({ code, message: 'The printer could not print.' }).success).toBe(true)
+    expect(apiErrorSchema.safeParse({ code, message: 'x', details: { extra: 1 } }).success).toBe(false)
+  }
+
+  setSession(sessionId)
+  fake.fail('print_document', {
+    code: 'printer_paper_out',
+    message: 'The printer is out of paper or the paper is stuck.',
+  })
+  const error = await api.printDocument({ kind: 'receipt', id: 7 }).catch((reason: unknown) => reason)
+  expect(apiErrorCode(error)).toBe('printer_paper_out')
+  expect(printFailureView(error, 'receipt', en)).toEqual({
+    text: `${en.errors.printer_paper_out} ${en.printing.saleSaved}`,
+    canRetry: true,
+    missing: false,
+  })
+  expect(printFailureView(error, 'receipt', ar)).toEqual({
+    text: `${ar.errors.printer_paper_out} ${ar.printing.saleSaved}`,
+    canRetry: true,
+    missing: false,
+  })
 })
