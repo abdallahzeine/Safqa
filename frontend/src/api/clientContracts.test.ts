@@ -549,3 +549,12 @@ test('client contract: the three printer errors are known codes with no details'
     missing: false,
   })
 })
+
+test('client contract: document_image takes the same request as document_get and returns dimensions and bits', async () => {
+  setSession(sessionId)
+  const receipt = { kind: 'receipt', id: 41 } satisfies Parameters<typeof api.getDocumentImage>[0]
+  const image = { width: 576, height: 200, bits: 'gIAAAA==' }
+  fake.reply('document_image', image)
+  await expect(api.getDocumentImage(receipt)).resolves.toEqual(image)
+  expectOwnerRequest('document_image', receipt)
+})

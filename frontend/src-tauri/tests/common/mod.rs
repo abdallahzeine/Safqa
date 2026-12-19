@@ -377,6 +377,7 @@ impl Shop {
             "payments_history" => reply(report_commands::payments_history(store, body)),
             "sales_report" => reply(report_commands::sales_report(store, body)),
             "document_get" => reply(document_commands::document_get(store, body)),
+            "document_image" => reply(document_commands::document_image(store, body)),
             "printers_list" => reply(print_commands::printers_list(store, body)),
             // Like the window: read under the Store, then print without it.
             "print_document" => {

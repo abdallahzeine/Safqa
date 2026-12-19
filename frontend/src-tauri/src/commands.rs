@@ -3,7 +3,8 @@ use crate::{
     documents::Doc,
     dto::{
         self, AppStatus, AuditEntry, AuthSession, BackupResult, Candidate, CashMovementCreated,
-        CustomerLedger, DailyCopy, Debt, DebtCreated, DebtPaymentCreated, DeleteResult, Empty,
+        CustomerLedger, DailyCopy, Debt, DebtCreated, DebtPaymentCreated, DeleteResult,
+        DocumentImage, Empty,
         OperationLookup, Outstanding, Page, PasswordReset, PosUser, Printed, PrinterInfo, Product,
         PublicEnvelope, Receipt, RegisterClosed, RegisterCurrent, RegisterMovement, RegisterOpened,
         RegisterSession, SaleCancelled, SaleCreated, SalesPage, SalesReport, Setting,
@@ -713,6 +714,17 @@ pub async fn document_get(
     let body = json_body(&request)?;
     state
         .blocking(move |store| document_commands::document_get(store, body))
+        .await
+}
+
+#[tauri::command]
+pub async fn document_image(
+    state: tauri::State<'_, AppState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<DocumentImage> {
+    let body = json_body(&request)?;
+    state
+        .blocking(move |store| document_commands::document_image(store, body))
         .await
 }
 

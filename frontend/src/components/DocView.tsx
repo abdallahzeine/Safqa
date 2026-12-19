@@ -1,7 +1,8 @@
-import { useCallback } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import { api } from '../api/client';
-import type { Doc, DocumentRequest } from '../api/contracts';
+import type { Doc, DocumentImage, DocumentRequest } from '../api/contracts';
 import { useLoad } from '../hooks';
+import { bitsToRgba, decodeBase64, previewCssSize } from '../utils/docImage';
 import { docRows } from '../utils/docText';
 import { Async } from './ui';
 
@@ -35,12 +36,53 @@ export function DocView({ doc }: { doc: Doc }) {
   );
 }
 
+function DocImageCanvas({ image }: { image: DocumentImage }) {
+  const ref = useRef<HTMLCanvasElement | null>(null);
+  const css = previewCssSize(image.width, image.height);
+
+  useEffect(() => {
+    const canvas = ref.current;
+    if (!canvas || image.width === 0 || image.height === 0) return;
+    const context = canvas.getContext('2d');
+    if (!context) return;
+    const rgba = bitsToRgba(image.width, image.height, decodeBase64(image.bits));
+    const imageData = context.createImageData(image.width, image.height);
+    imageData.data.set(rgba);
+    context.putImageData(imageData, 0, 0);
+  }, [image]);
+
+  return (
+    <canvas
+      ref={ref}
+      width={image.width}
+      height={image.height}
+      aria-hidden="true"
+      style={{ width: `${css.width}px`, height: `${css.height}px` }}
+      className="mx-auto block rounded-box bg-white shadow-sm"
+    />
+  );
+}
+
+export function DocumentPreviewContent({ image, doc }: { image: DocumentImage; doc: Doc }) {
+  return (
+    <div className="overflow-x-auto">
+      <DocImageCanvas image={image} />
+      <div className="sr-only">
+        <DocView doc={doc} />
+      </div>
+    </div>
+  );
+}
+
 export function DocumentPreview({ input }: { input: DocumentRequest }) {
-  const fetchDoc = useCallback(async () => ({ input, doc: await api.getDocument(input) }), [input]);
-  const { data, loading, error, reload } = useLoad(fetchDoc, null);
+  const fetchPreview = useCallback(async () => {
+    const [image, doc] = await Promise.all([api.getDocumentImage(input), api.getDocument(input)]);
+    return { input, image, doc };
+  }, [input]);
+  const { data, loading, error, reload } = useLoad(fetchPreview, null);
   return (
     <Async loading={loading} error={error} onRetry={() => void reload()} rows={2}>
-      {data?.input === input && <DocView doc={data.doc} />}
+      {data?.input === input && <DocumentPreviewContent image={data.image} doc={data.doc} />}
     </Async>
   );
 }

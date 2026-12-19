@@ -433,6 +433,7 @@ const docLine = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('gap') }),
 ])
 const doc = z.strictObject({ lines: docLine.array() })
+const documentImage = z.strictObject({ width: uint32, height: uint32, bits: text })
 const printerInfo = z.strictObject({ name: text, is_default: flag })
 const printed = z.strictObject({ printed: z.literal(true) })
 
@@ -854,6 +855,7 @@ export const commandSchemas = {
   payments_history: authenticatedCommand(paymentFilter, page(unifiedPayment)),
   sales_report: authenticatedCommand(reportInput, salesReport),
   document_get: authenticatedCommand(documentGet, doc),
+  document_image: authenticatedCommand(documentGet, documentImage),
   printers_list: authenticatedCommand(empty, printerInfo.array()),
   print_document: authenticatedCommand(documentGet, printed),
   operation_lookup: authenticatedCommand(operationReference, operationLookupSchema),
@@ -918,6 +920,7 @@ export type RegisterSummary = z.infer<typeof registerSummary>
 export type RegisterMovement = z.infer<typeof registerMovement>
 export type SalesReport = z.infer<typeof salesReport>
 export type Doc = z.infer<typeof doc>
+export type DocumentImage = z.infer<typeof documentImage>
 export type DocLine = z.infer<typeof docLine>
 export type DocumentRequest = z.infer<typeof documentGet>
 export type PrinterInfo = z.infer<typeof printerInfo>

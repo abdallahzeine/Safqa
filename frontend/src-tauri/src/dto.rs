@@ -725,6 +725,12 @@ pub struct Printed {
     pub printed: bool,
 }
 #[derive(Debug, Serialize)]
+pub struct DocumentImage {
+    pub width: u32,
+    pub height: u32,
+    pub bits: String,
+}
+#[derive(Debug, Serialize)]
 pub struct DeleteResult {
     pub id: Id,
     pub deleted: bool,

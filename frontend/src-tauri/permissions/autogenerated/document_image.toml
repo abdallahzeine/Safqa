@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-document-image"
+description = "Enables the document_image command without any pre-configured scope."
+commands.allow = ["document_image"]
+
+[[permission]]
+identifier = "deny-document-image"
+description = "Denies the document_image command without any pre-configured scope."
+commands.deny = ["document_image"]

@@ -207,7 +207,8 @@ impl Renderer {
         let mut buffer = Buffer::new_empty(metrics);
         buffer.set_size(Some(width as f32), None);
         buffer.set_wrap(Wrap::WordOrGlyph);
-        buffer.set_text(text, &attrs, Shaping::Advanced, Some(align));
+        let directed = directed_text(text, self.rtl);
+        buffer.set_text(&directed, &attrs, Shaping::Advanced, Some(align));
         buffer.shape_until_scroll(&mut self.fonts, false);
         buffer
     }
@@ -229,6 +230,21 @@ impl Renderer {
             }
         }
     }
+}
+
+fn directed_text(text: &str, rtl: bool) -> String {
+    let mark = if rtl { '\u{200F}' } else { '\u{200E}' };
+    let mut out = String::with_capacity(text.len() + mark.len_utf8());
+    for (index, part) in text.split('\n').enumerate() {
+        if index > 0 {
+            out.push('\n');
+        }
+        if !part.is_empty() {
+            out.push(mark);
+            out.push_str(part);
+        }
+    }
+    out
 }
 
 fn text_height(buffer: &Buffer, metrics: Metrics) -> i32 {
@@ -377,5 +393,247 @@ mod tests {
             (wrapped.width.div_ceil(8) * wrapped.height) as usize
         );
         assert!((0..wrapped.height).all(|y| !wrapped.is_black(wrapped.width, y)));
+    }
+
+    fn shift_matches(haystack: &Image, needle: &Image, dx: i32) -> bool {
+        let pixels = ink(needle);
+        !pixels.is_empty()
+            && pixels.iter().all(|&(x, y)| {
+                let target_x = x as i32 + dx;
+                target_x >= 0 && haystack.is_black(target_x as u32, y)
+            })
+    }
+
+    fn matches_shifted_glyphs(haystack: &Image, needle: &Image, dx: i32) -> bool {
+        let pixels = ink(needle);
+        if pixels.is_empty() {
+            return false;
+        }
+        let hits = pixels
+            .iter()
+            .filter(|&&(x, y)| {
+                let tx = x as i32 + dx;
+                (-1..=1).any(|ox| {
+                    (-1..=1).any(|oy| {
+                        let nx = tx + ox;
+                        let ny = y as i32 + oy;
+                        nx >= 0 && ny >= 0 && haystack.is_black(nx as u32, ny as u32)
+                    })
+                })
+            })
+            .count();
+        hits * 100 >= pixels.len() * 95
+    }
+
+    fn image_digest(image: &Image) -> String {
+        use sha2::{Digest, Sha256};
+        let mut hasher = Sha256::new();
+        hasher.update(image.width.to_le_bytes());
+        hasher.update(image.height.to_le_bytes());
+        hasher.update(&image.bits);
+        format!("{:x}", hasher.finalize())
+    }
+
+    #[test]
+    fn english_line_with_arabic_name_places_number_at_left_and_name_at_right() {
+        let full = render_doc(
+            &Doc {
+                lines: vec![text("#3 · أحمد", Align::Start)],
+            },
+            Paper::Mm80,
+            false,
+        );
+        let prefix = render_doc(
+            &Doc {
+                lines: vec![text("#3", Align::Start)],
+            },
+            Paper::Mm80,
+            false,
+        );
+        let name = render_doc(
+            &Doc {
+                lines: vec![text("أحمد", Align::Start)],
+            },
+            Paper::Mm80,
+            false,
+        );
+
+        let (full_min_x, full_max_x, _, _) = ink_bounds(&ink(&full));
+        let (prefix_min_x, prefix_max_x, _, _) = ink_bounds(&ink(&prefix));
+        let (name_min_x, name_max_x, _, _) = ink_bounds(&ink(&name));
+
+        assert_eq!(full_min_x, prefix_min_x);
+        assert!(shift_matches(&full, &prefix, 0));
+        let name_shift = full_max_x as i32 - name_max_x as i32;
+        assert!(name_min_x as i32 + name_shift > prefix_max_x as i32);
+        assert!(matches_shifted_glyphs(&full, &name, name_shift));
+    }
+
+    #[test]
+    fn arabic_line_with_english_name_places_number_at_right_and_name_at_left() {
+        let full = render_doc(
+            &Doc {
+                lines: vec![text("#3 · Ahmad", Align::Start)],
+            },
+            Paper::Mm80,
+            true,
+        );
+        let prefix = render_doc(
+            &Doc {
+                lines: vec![text("#3", Align::Start)],
+            },
+            Paper::Mm80,
+            true,
+        );
+        let name = render_doc(
+            &Doc {
+                lines: vec![text("Ahmad", Align::Start)],
+            },
+            Paper::Mm80,
+            true,
+        );
+
+        let (full_min_x, full_max_x, _, _) = ink_bounds(&ink(&full));
+        let (prefix_min_x, prefix_max_x, _, _) = ink_bounds(&ink(&prefix));
+        let (name_min_x, name_max_x, _, _) = ink_bounds(&ink(&name));
+
+        assert_eq!(full_max_x, prefix_max_x);
+        assert!(shift_matches(&full, &prefix, 0));
+        let name_shift = full_min_x as i32 - name_min_x as i32;
+        assert!((name_max_x as i32 + name_shift) < prefix_min_x as i32);
+        assert!(matches_shifted_glyphs(&full, &name, name_shift));
+    }
+
+    #[test]
+    fn english_row_value_with_arabic_name_places_number_left_of_name() {
+        let full = render_doc(
+            &Doc {
+                lines: vec![Line::Row {
+                    label: "Shift".to_owned(),
+                    value: "#3 · أحمد".to_owned(),
+                    bold: false,
+                }],
+            },
+            Paper::Mm80,
+            false,
+        );
+        let label_only = render_doc(
+            &Doc {
+                lines: vec![Line::Row {
+                    label: "Shift".to_owned(),
+                    value: String::new(),
+                    bold: false,
+                }],
+            },
+            Paper::Mm80,
+            false,
+        );
+        let prefix = render_doc(
+            &Doc {
+                lines: vec![text("#3", Align::Start)],
+            },
+            Paper::Mm80,
+            false,
+        );
+        let name_end = render_doc(
+            &Doc {
+                lines: vec![text("أحمد", Align::End)],
+            },
+            Paper::Mm80,
+            false,
+        );
+
+        let (_, label_max_x, _, _) = ink_bounds(&ink(&label_only));
+        let value_pixels: Vec<_> = ink(&full)
+            .into_iter()
+            .filter(|&(x, _)| x > label_max_x)
+            .collect();
+        let (val_min_x, val_max_x, _, _) = ink_bounds(&value_pixels);
+        let (prefix_min_x, prefix_max_x, _, _) = ink_bounds(&ink(&prefix));
+        let (name_min_x, name_max_x, _, _) = ink_bounds(&ink(&name_end));
+
+        assert_eq!(val_max_x, name_max_x);
+        assert!(shift_matches(&full, &name_end, 0));
+        let prefix_shift = val_min_x as i32 - prefix_min_x as i32;
+        assert!((prefix_max_x as i32 + prefix_shift) < name_min_x as i32);
+        assert!(matches_shifted_glyphs(&full, &prefix, prefix_shift));
+    }
+
+    #[test]
+    fn single_script_lines_keep_the_same_dots() {
+        let english_receipt = Doc {
+            lines: vec![
+                Line::Text {
+                    text: "Test Shop".to_owned(),
+                    align: Align::Center,
+                    size: Size::Large,
+                    bold: true,
+                },
+                Line::Row {
+                    label: "Order".to_owned(),
+                    value: "#1".to_owned(),
+                    bold: false,
+                },
+                Line::Row {
+                    label: "Cashier".to_owned(),
+                    value: "أحمد".to_owned(),
+                    bold: false,
+                },
+                Line::Rule,
+                text("Soap (Bar)", Align::Start),
+                Line::Row {
+                    label: "1 × 4,000.00".to_owned(),
+                    value: "4,000.00".to_owned(),
+                    bold: false,
+                },
+                Line::Rule,
+                Line::Row {
+                    label: "Total".to_owned(),
+                    value: "4,000.00".to_owned(),
+                    bold: true,
+                },
+                text("شكراً لكم", Align::Center),
+                Line::Gap,
+                text("Thank you", Align::Center),
+            ],
+        };
+        let arabic_only = Doc {
+            lines: vec![
+                Line::Text {
+                    text: "بقالة الياسمين".to_owned(),
+                    align: Align::Center,
+                    size: Size::Large,
+                    bold: true,
+                },
+                Line::Row {
+                    label: "أمين الصندوق".to_owned(),
+                    value: "أحمد".to_owned(),
+                    bold: false,
+                },
+                Line::Rule,
+                text("صابون", Align::Start),
+                Line::Row {
+                    label: "المجموع".to_owned(),
+                    value: "4,000.00".to_owned(),
+                    bold: true,
+                },
+                text("شكراً لكم", Align::Center),
+            ],
+        };
+
+        let en_80 = render_doc(&english_receipt, Paper::Mm80, false);
+        let ar_80 = render_doc(&arabic_only, Paper::Mm80, true);
+        let empty_ltr = render_doc(&Doc { lines: vec![text("", Align::Start)] }, Paper::Mm80, false);
+        let empty_rtl = render_doc(&Doc { lines: vec![text("", Align::Start)] }, Paper::Mm80, true);
+        assert!(ink(&empty_ltr).is_empty());
+        assert!(ink(&empty_rtl).is_empty());
+        assert_eq!(
+            image_digest(&en_80),
+            "fba83e1353779d4a9a3788cf345df976aaf36d9396b3d859243286207d12710f"
+        );
+        assert_eq!(
+            image_digest(&ar_80),
+            "218af51957b407c9a64379482270d3734050abf654f4892fcdd02ff87ac52a13"
+        );
     }
 }

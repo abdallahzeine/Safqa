@@ -89,6 +89,9 @@ fn samples() -> Value {
             }),
         )
         .unwrap();
+    let document_image = shop
+        .call("document_image", json!({"kind": "test"}))
+        .unwrap();
 
     let customer = shop
         .call("customer_create", json!({"name":"Ali", "phone":"079111"}))
@@ -264,6 +267,7 @@ fn samples() -> Value {
             "debts_list": debts_list,
             "audit_list": audit_list,
             "document_get": document_get,
+            "document_image": document_image,
             "register_current": register_current,
             "payments_history": payments_history,
             "operation_lookup": operation_lookup,

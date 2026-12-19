@@ -2,6 +2,7 @@
 
 mod common;
 
+use base64::{Engine, engine::general_purpose::STANDARD};
 use chrono::{DateTime, Duration, Utc};
 use common::{OWNER, OWNER_PASSWORD, Shop, sale_input};
 use rusqlite::Connection;
@@ -1568,4 +1569,80 @@ fn arabic_shop_renders_and_prints_all_five_document_kinds_with_exact_numbers_and
         "return receipt missing its reason:\n{}",
         doc_text(&return_receipt)
     );
+}
+
+fn decode_bits(text: &str) -> Vec<u8> {
+    let mut out = vec![0; text.len()];
+    let written = STANDARD
+        .decode_slice(text.as_bytes(), &mut out)
+        .expect("standard base64 bits");
+    out.truncate(written);
+    out
+}
+
+#[test]
+fn document_image_matches_printed_receipt_on_80mm_paper() {
+    let (mut shop, id) = shop_with_one_sale();
+    let input = json!({"kind": "receipt", "id": id});
+
+    let image = shop
+        .call("document_image", input.clone())
+        .expect("document_image 80mm");
+    shop.call("print_document", input)
+        .expect("print_document 80mm");
+
+    let jobs = shop.printer().jobs();
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0].width, 576);
+    assert_eq!(image["width"], 576);
+    assert_eq!(image["height"], jobs[0].height);
+    assert_eq!(
+        decode_bits(image["bits"].as_str().expect("base64 bits")),
+        jobs[0].bits
+    );
+}
+
+#[test]
+fn document_image_on_58mm_paper_has_width_384() {
+    let (mut shop, id) = shop_with_one_sale();
+    save(&mut shop, json!({"paper_width": "58"}));
+    let input = json!({"kind": "receipt", "id": id});
+
+    let image = shop
+        .call("document_image", input.clone())
+        .expect("document_image 58mm");
+    shop.call("print_document", input)
+        .expect("print_document 58mm");
+
+    let jobs = shop.printer().jobs();
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(image["width"], 384);
+    assert_eq!(image["height"], jobs[0].height);
+    assert_eq!(
+        decode_bits(image["bits"].as_str().expect("base64 bits")),
+        jobs[0].bits
+    );
+}
+
+#[test]
+fn document_image_refuses_a_cashier_with_the_same_error_as_document_get() {
+    let mut shop = english_shop();
+    let drawer = shop.open_drawer("100.00");
+    let customer = shop
+        .call("customer_create", json!({"name": "Ali", "phone": "0791"}))
+        .expect("customer_create");
+    shop.add_cashier("sara");
+    shop.login("sara", "password2");
+
+    for input in [
+        json!({"kind": "report", "preset": "today"}),
+        json!({"kind": "statement", "customer_id": customer["id"]}),
+        json!({"kind": "test"}),
+        json!({"kind": "closeout", "id": drawer}),
+    ] {
+        let expected = shop.call_err("document_get", input.clone());
+        let actual = shop.call_err("document_image", input);
+        assert_eq!(actual, expected);
+        assert_eq!(actual.0, "forbidden");
+    }
 }

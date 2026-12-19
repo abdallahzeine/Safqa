@@ -329,6 +329,7 @@ export const api = {
 
   // Documents (receipt, close-out, statement, report), built by Rust
   getDocument: (input: CommandInput<'document_get'>) => authed('document_get', input),
+  getDocumentImage: (input: CommandInput<'document_image'>) => authed('document_image', input),
 
   // Paper: the printers on this PC (owner only), and one document sent to the shop's printer
   printersList: () => authed('printers_list', {}),

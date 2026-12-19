@@ -19,7 +19,7 @@ use crate::{
     db::Paths,
     document_read,
     documents::Doc,
-    dto::{self, AuthEnvelope, DocumentGet, Empty, Language, Printed, PrinterInfo},
+    dto::{self, AuthEnvelope, DocumentGet, Empty, Printed, PrinterInfo},
     error::Result,
     failure_log,
     printer::{PrintLimits, PrintRun, PrinterPort, print_failed, printer_timeout},
@@ -84,27 +84,20 @@ pub fn printers_list(store: &Store, body: Value) -> Result<Vec<PrinterInfo>> {
 /// printer, the paper and the shop's reading direction with it.
 pub fn print_prepare(store: &Store, body: Value) -> Result<PrintJob> {
     let request = dto::decode::<AuthEnvelope<DocumentGet>>(body)?.request;
-    let (doc, (printer, paper, language)) = document_read::document_with(
+    let (renderable, printer) = document_read::document_for_render_with(
         store,
         &request.session_id,
         &request.input,
         UtcMicros::now(),
-        |transaction, language| {
-            let printer = setting(transaction, "printer_name")?.filter(|name| !name.is_empty());
-            let paper = match settings::paper_width(transaction)? {
-                "58" => Paper::Mm58,
-                _ => Paper::Mm80,
-            };
-            Ok((printer, paper, language))
-        },
+        |transaction| Ok(setting(transaction, "printer_name")?.filter(|name| !name.is_empty())),
     )?;
     Ok(PrintJob {
         paths: store.paths.clone(),
         port: Arc::clone(&store.printer),
         printer,
-        doc,
-        paper,
-        rtl: matches!(language, Language::Ar),
+        doc: renderable.doc,
+        paper: renderable.paper,
+        rtl: renderable.rtl,
         limits: store.print_limits,
     })
 }

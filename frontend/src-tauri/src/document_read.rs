@@ -10,8 +10,9 @@ use crate::{
     dto::{DocumentGet, DocumentKind, Id, Language, RegisterStatus, ReportInput, Sale},
     error::{ApiError, Result},
     money::Money,
-    register::{receipt_settings, session_with_summary, shop_language},
     receipt_texts,
+    register::{receipt_settings, session_with_summary, shop_language},
+    render::Paper,
     reports::report_for,
     sales::read_sale,
     settings,
@@ -31,6 +32,32 @@ fn gate(kind: DocumentKind) -> Gate {
         }
         DocumentKind::Statement | DocumentKind::Report | DocumentKind::Test => Gate::Admin,
     }
+}
+
+pub struct RenderableDocument {
+    pub doc: Doc,
+    pub paper: Paper,
+    pub rtl: bool,
+}
+
+pub fn document_for_render_with<T>(
+    store: &Store,
+    session_id: &str,
+    input: &DocumentGet,
+    now: UtcMicros,
+    also: impl FnOnce(&Transaction<'_>) -> Result<T>,
+) -> Result<(RenderableDocument, T)> {
+    let (doc, (paper, rtl, extra)) =
+        document_with(store, session_id, input, now, |transaction, language| {
+            let paper = match settings::paper_width(transaction)? {
+                "58" => Paper::Mm58,
+                _ => Paper::Mm80,
+            };
+            let rtl = matches!(language, Language::Ar);
+            let extra = also(transaction)?;
+            Ok((paper, rtl, extra))
+        })?;
+    Ok((RenderableDocument { doc, paper, rtl }, extra))
 }
 
 pub fn document_get(

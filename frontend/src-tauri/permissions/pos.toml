@@ -55,6 +55,7 @@ commands.allow = [
   "payments_history",
   "sales_report",
   "document_get",
+  "document_image",
   "printers_list",
   "print_document",
   "operation_lookup",

@@ -16,7 +16,7 @@ macro_rules! with_commands {
             implemented [register_current, register_sessions, register_movements, register_open, register_close, register_count_fix, cash_movement_create, register_receipt],
             implemented [payments_history],
             implemented [sales_report],
-            implemented [document_get],
+            implemented [document_get, document_image],
             implemented [printers_list, print_document],
             implemented [operation_lookup, pending_operations_load, pending_operations_save],
             implemented [app_status, recovery_retry, setup_create, import_prepare, import_apply],
