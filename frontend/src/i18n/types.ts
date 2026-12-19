@@ -437,6 +437,8 @@ export interface Strings {
   };
   settingsPage: {
     ownerOnly: string;
+    shopTitle: string;
+    printTitle: string;
     languageLabel: string;
     loadFailed: string;
     /** In the Save bar while something is changed and not saved. */

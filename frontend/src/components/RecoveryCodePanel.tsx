@@ -59,7 +59,7 @@ export default function RecoveryCodePanel() {
         </p>
       )}
       <div>
-        <Button className="btn-sm" onClick={() => setOpen(true)}>{t.recoveryCode.make}</Button>
+        <Button onClick={() => setOpen(true)}>{t.recoveryCode.make}</Button>
       </div>
       {open && (
         <Modal title={t.recoveryCode.settingsTitle} onClose={close} className="max-w-md">

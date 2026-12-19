@@ -102,6 +102,7 @@ export default function SettingsPage({ openPrinterSettings }: PrinterSettingsLin
 
   return (
     <div className="flex flex-col gap-6">
+      <div className="flex w-full max-w-4xl flex-col gap-6">
       <PrintWarning printing={printing} openPrinterSettings={openPrinterSettings} retryDisabled={saving || printerChanged} />
       {!isAdmin && (
         <div role="status" className="alert alert-info alert-soft">
@@ -116,40 +117,36 @@ export default function SettingsPage({ openPrinterSettings }: PrinterSettingsLin
       >
         <form id={FORM_ID} noValidate onSubmit={handleSave} className="flex flex-col gap-6">
           <fieldset disabled={!isAdmin} className="fieldset flex min-w-0 flex-col gap-6 py-0 text-base">
-          <Panel title={t.forms.shopName}>
-            <Field label={t.forms.shopName} hint={emptyFields.shopName && <span className="text-error">{t.messages.fieldRequired}</span>}>
-              <input
-                type="text"
-                className={`input w-full sm:max-w-xs ${emptyFields.shopName ? 'input-error' : ''}`}
-                value={form.shopName}
-                onChange={(e) => edit({ shopName: e.target.value })}
-                maxLength={100}
-                aria-invalid={emptyFields.shopName === true}
-              />
-            </Field>
-          </Panel>
-
-          <Panel title={t.settingsPage.languageLabel}>
-            <Field label={t.settingsPage.languageLabel}>
-              <select className="select w-full sm:max-w-xs" value={form.language} onChange={(e) => edit({ language: e.target.value === 'en' ? 'en' : 'ar' })}>
-                <option value="ar">{t.shell.switchToArabic}</option>
-                <option value="en">{t.shell.switchToEnglish}</option>
-              </select>
-            </Field>
-          </Panel>
-
-          <Panel title={t.forms.currency}>
-            <Field label={t.forms.currency} hint={emptyFields.currency && <span className="text-error">{t.messages.fieldRequired}</span>}>
-              <input
-                type="text"
-                className={`input w-full font-mono uppercase sm:max-w-xs ${emptyFields.currency ? 'input-error' : ''}`}
-                value={form.currency}
-                onChange={(e) => edit({ currency: e.target.value })}
-                placeholder="SYP"
-                maxLength={10}
-                aria-invalid={emptyFields.currency === true}
-              />
-            </Field>
+          <Panel title={t.settingsPage.shopTitle}>
+            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+              <Field label={t.forms.shopName} hint={emptyFields.shopName && <span className="text-error">{t.messages.fieldRequired}</span>}>
+                <input
+                  type="text"
+                  className={`input w-full ${emptyFields.shopName ? 'input-error' : ''}`}
+                  value={form.shopName}
+                  onChange={(e) => edit({ shopName: e.target.value })}
+                  maxLength={100}
+                  aria-invalid={emptyFields.shopName === true}
+                />
+              </Field>
+              <Field label={t.settingsPage.languageLabel}>
+                <select className="select w-full" value={form.language} onChange={(e) => edit({ language: e.target.value === 'en' ? 'en' : 'ar' })}>
+                  <option value="ar">{t.shell.switchToArabic}</option>
+                  <option value="en">{t.shell.switchToEnglish}</option>
+                </select>
+              </Field>
+              <Field label={t.forms.currency} hint={emptyFields.currency && <span className="text-error">{t.messages.fieldRequired}</span>}>
+                <input
+                  type="text"
+                  className={`input w-full font-mono uppercase ${emptyFields.currency ? 'input-error' : ''}`}
+                  value={form.currency}
+                  onChange={(e) => edit({ currency: e.target.value })}
+                  placeholder="SYP"
+                  maxLength={10}
+                  aria-invalid={emptyFields.currency === true}
+                />
+              </Field>
+            </div>
           </Panel>
 
           <Panel title={t.receipt.title}>
@@ -188,19 +185,17 @@ export default function SettingsPage({ openPrinterSettings }: PrinterSettingsLin
           {isAdmin && (
             <Panel title={t.settingsPage.timeTitle}>
               <div className="grid gap-4 sm:grid-cols-2">
-                <Field label={t.settingsPage.timeZoneLabel}>
-                  <select className="select w-full" dir="ltr" aria-label={t.settingsPage.timeZoneLabel}
+                <Field className="min-w-0" label={t.settingsPage.timeZoneLabel} hint={<span className="whitespace-normal">{t.settingsPage.timeZoneHint}</span>}>
+                  <select className="select w-full" aria-label={t.settingsPage.timeZoneLabel}
                     value={form.timeZone} onChange={(e) => edit({ timeZone: e.target.value })}>
                     {timeZoneChoices(form.timeZone).map((zone) => <option key={zone} value={zone}>{zone}</option>)}
                   </select>
-                  <p className="text-sm text-base-content/70">{t.settingsPage.timeZoneHint}</p>
                 </Field>
-                <Field label={t.settingsPage.dayEndsLabel}>
-                  <select className="select w-full" dir="ltr" aria-label={t.settingsPage.dayEndsLabel}
+                <Field className="min-w-0" label={t.settingsPage.dayEndsLabel} hint={<span className="whitespace-normal">{t.settingsPage.dayEndsHint}</span>}>
+                  <select className="select w-full" aria-label={t.settingsPage.dayEndsLabel}
                     value={form.dayEndsAt} onChange={(e) => edit({ dayEndsAt: e.target.value })}>
                     {dayEndChoices(form.dayEndsAt).map((time) => <option key={time} value={time}>{time}</option>)}
                   </select>
-                  <p className="text-sm text-base-content/70">{t.settingsPage.dayEndsHint}</p>
                 </Field>
               </div>
             </Panel>
@@ -208,7 +203,7 @@ export default function SettingsPage({ openPrinterSettings }: PrinterSettingsLin
 
           {isAdmin && (
             <div id="printer-settings">
-              <Panel title={t.printing.printer}>
+              <Panel title={t.settingsPage.printTitle}>
                 {printers.error && <ErrorAlert message={printers.error} onRetry={() => void printers.reload()} />}
                 <div className="grid gap-4 sm:grid-cols-2">
                   <Field label={t.printing.printer}>
@@ -234,7 +229,7 @@ export default function SettingsPage({ openPrinterSettings }: PrinterSettingsLin
                   {t.forms.autoPrint}
                 </label>
                 <div className="flex flex-wrap items-center gap-3">
-                  <Button className="btn-sm" loading={printing.isPrinting(testInput)} disabled={saving || printerChanged}
+                  <Button loading={printing.isPrinting(testInput)} disabled={saving || printerChanged}
                     onClick={() => void printing.print(testInput)}>
                     {t.printing.test}
                   </Button>
@@ -250,9 +245,10 @@ export default function SettingsPage({ openPrinterSettings }: PrinterSettingsLin
       {isAdmin && <RecoveryCodePanel />}
 
       {isAdmin && <BackupPanel />}
+      </div>
 
       {isAdmin && hasChanges && (
-        <div className="navbar sticky bottom-0 z-10 -mx-4 w-auto flex-wrap justify-end gap-3 border-t border-base-300 bg-base-100 px-4 shadow-lg lg:-mx-6 lg:px-6">
+        <div className="navbar sticky bottom-0 z-10 -mx-4 -mb-8 w-auto flex-wrap justify-end gap-3 border-t border-base-300 bg-base-100 px-4 shadow-lg lg:-mx-6 lg:-mb-10 lg:px-6">
           {saveError !== null ? (
             <span role="alert" className="me-auto text-sm text-error">{saveError}</span>
           ) : (

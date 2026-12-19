@@ -448,6 +448,8 @@ export const en: Strings = {
   },
   settingsPage: {
     ownerOnly: 'Only the owner can change these settings.',
+    shopTitle: 'Shop details',
+    printTitle: 'Printing',
     languageLabel: 'App language',
     loadFailed: 'Could not load the settings.',
     unsaved: 'You have changes that are not saved.',

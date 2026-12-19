@@ -448,6 +448,8 @@ export const ar: Strings = {
   },
   settingsPage: {
     ownerOnly: 'صاحب المحل فقط يستطيع تغيير هذه الإعدادات.',
+    shopTitle: 'بيانات المحل',
+    printTitle: 'الطباعة',
     languageLabel: 'لغة التطبيق',
     loadFailed: 'تعذّر تحميل الإعدادات.',
     unsaved: 'لديك تغييرات غير محفوظة.',
