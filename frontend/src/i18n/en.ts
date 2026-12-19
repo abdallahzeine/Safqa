@@ -204,6 +204,7 @@ export const en: Strings = {
     receipt: 'Return receipt',
     fullyReturned: 'Fully returned',
     count: 'Returns and cancellations',
+    cancelledSale: 'Cancelled sale',
     value: 'Returned value',
     debtReduced: 'Debt reduction',
     cash: 'Cash refund',

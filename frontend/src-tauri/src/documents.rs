@@ -308,16 +308,25 @@ pub fn statement_doc(
                 } else {
                     t.debt
                 };
-                let mut label = format!("{} {kind}", time_text(*occurred_at, zone)?);
-                if let Some(number) = order_number {
-                    // Arabic words before "#3" would draw it as "3#", so in Arabic it is
-                    // isolated left-to-right (U+2066 … U+2069, both invisible).
-                    label.push_str(&match language {
-                        Language::Ar => format!(" \u{2066}#{number}\u{2069}"),
-                        Language::En => format!(" #{number}"),
-                    });
-                }
+                let label = statement_label(*occurred_at, kind, *order_number, language, zone)?;
                 b.row(label, money_text(&amount.to_string()), false);
+            }
+            LedgerEntry::Return {
+                amount,
+                occurred_at,
+                order_number,
+                is_cancel,
+                ..
+            } => {
+                let kind = if *is_cancel {
+                    t.debt_cancelled_sale
+                } else {
+                    t.debt_return
+                };
+                let label =
+                    statement_label(*occurred_at, kind, Some(*order_number), language, zone)?;
+                // A return lowers what the customer owes, so it reads as a reduction.
+                b.row(label, money_text(&format!("-{amount}")), false);
             }
             LedgerEntry::Payment {
                 amount,
@@ -342,9 +351,32 @@ pub fn statement_doc(
         }
     }
     b.rule();
+    // The totals come with the ledger, so every view of the account prints the same numbers.
+    b.row(t.total_debts, money_text(&ledger.total_debts), false);
+    b.row(t.total_paid, money_text(&ledger.total_paid), false);
+    b.row(t.total_returned, money_text(&ledger.total_returned), false);
     b.row(t.owes_now, money_text(&ledger.total_remaining), true);
     b.foot(shop);
     Ok(b.finish())
+}
+
+/// "22/11/2026 13:00 Debt #3". Arabic words before "#3" would draw it as "3#", so in Arabic the
+/// order number is isolated left-to-right (U+2066 … U+2069, both invisible).
+fn statement_label(
+    at: UtcMicros,
+    kind: &str,
+    order_number: Option<u64>,
+    language: Language,
+    zone: Tz,
+) -> Result<String> {
+    let mut label = format!("{} {kind}", time_text(at, zone)?);
+    if let Some(number) = order_number {
+        label.push_str(&match language {
+            Language::Ar => format!(" \u{2066}#{number}\u{2069}"),
+            Language::En => format!(" #{number}"),
+        });
+    }
+    Ok(label)
 }
 
 /// One saved return: who made it and the customer, as saved with it.

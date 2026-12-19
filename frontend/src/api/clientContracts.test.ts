@@ -119,7 +119,8 @@ test('client contract: the debt screen sends the Arabic customer and exact amoun
   const changed = { ...debt, ...edit, remaining_balance: '45.25' }
   const outstanding = [{ customer_name: customer, total_outstanding: '45.25', count: 1 }]
   const ledger = {
-    customer_name: customer, total_remaining: '45.25', debt_count: 1, payment_count: 0,
+    customer_name: customer, debt_count: 1, payment_count: 0, return_count: 0,
+    total_debts: '45.25', total_paid: '0.00', total_returned: '0.00', total_remaining: '45.25',
     entries: [{
       kind: 'debt', id: 8, amount: '45.25', remaining_balance: '45.25', status: 'open',
       occurred_at: time, sale_id: null, order_number: null, notes: edit.notes, items: [],

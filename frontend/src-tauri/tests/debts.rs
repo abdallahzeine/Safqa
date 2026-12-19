@@ -134,6 +134,9 @@ fn correcting_a_manual_debt_preserves_the_payment_and_statement_after_restart() 
             {"type": "row", "label": "22/11/2026 13:00 دين", "value": "45.25", "bold": false},
             {"type": "row", "label": "23/11/2026 14:30 دفعة", "value": "20.00", "bold": false},
             {"type": "rule"},
+            {"type": "row", "label": "إجمالي الديون", "value": "45.25", "bold": false},
+            {"type": "row", "label": "إجمالي المدفوع", "value": "20.00", "bold": false},
+            {"type": "row", "label": "إجمالي المرتجع", "value": "0.00", "bold": false},
             {"type": "row", "label": "المستحق الآن", "value": "25.25", "bold": true},
             {"type": "rule"},
             {"type": "text", "text": "شكراً لكم", "align": "center", "size": "normal", "bold": false},
@@ -2414,4 +2417,244 @@ fn arabic_spelling_variants_match_customers_list_debts_list_and_manual_debt_name
             .len(),
         1
     );
+}
+
+// ---- The customer ledger with returns and cancellations ----------------------------------
+//
+// Every view of an account (the panel, the thermal statement, the plain-text statement) rests
+// on one rule: total debts - total paid - total returned = owed now. Debts on a cancelled sale
+// are listed but not counted, and neither are the payments and returns on them.
+
+fn cents(wire: &Value) -> i64 {
+    wire.as_str()
+        .expect("a money string")
+        .replace('.', "")
+        .parse()
+        .expect("whole cents")
+}
+
+fn kinds_and_amounts(ledger: &Value) -> Vec<(String, String)> {
+    ledger["entries"]
+        .as_array()
+        .expect("entries")
+        .iter()
+        .map(|entry| {
+            (
+                entry["kind"].as_str().expect("kind").to_owned(),
+                entry["amount"].as_str().expect("amount").to_owned(),
+            )
+        })
+        .collect()
+}
+
+fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
+    list.iter()
+        .map(|(kind, amount)| ((*kind).to_owned(), (*amount).to_owned()))
+        .collect()
+}
+
+fn assert_adds_up(ledger: &Value, debts: &str, paid: &str, returned: &str, owed: &str) {
+    assert_eq!(ledger["total_debts"], debts, "{ledger}");
+    assert_eq!(ledger["total_paid"], paid, "{ledger}");
+    assert_eq!(ledger["total_returned"], returned, "{ledger}");
+    assert_eq!(ledger["total_remaining"], owed, "{ledger}");
+    assert_eq!(
+        cents(&ledger["total_debts"])
+            - cents(&ledger["total_paid"])
+            - cents(&ledger["total_returned"]),
+        cents(&ledger["total_remaining"]),
+        "debts - paid - returned must equal what is owed: {ledger}"
+    );
+}
+
+fn ledger_of(shop: &mut Shop, customer: &str) -> Value {
+    shop.call("customer_ledger", json!({"customer": customer}))
+        .expect("customer_ledger")
+}
+
+// 5 mugs at 20.00 on credit for Ali: a 100.00 debt.
+fn credit_sale_of_five_mugs(shop: &mut Shop) -> Value {
+    let mug = shop.product("Mug", &[("Standard", "20.00")])[0];
+    shop.sell(&[(mug, 5, "20.00")], "0.00", "cash", Some("Ali"))
+}
+
+fn return_mugs(shop: &mut Shop, sold: &Value, quantity: i64) -> Value {
+    shop.call(
+        "sale_return",
+        json!({
+            "client_reference": Uuid::new_v4().to_string(),
+            "id": sold["sale"]["id"],
+            "lines": [{"item_id": sold["sale"]["items"][0]["id"], "quantity": quantity}],
+            "reason": "Wrong size",
+        }),
+    )
+    .expect("sale_return")
+}
+
+fn first_debt_of(ledger: &Value) -> i64 {
+    ledger["entries"][0]["id"].as_i64().expect("debt id")
+}
+
+#[test]
+fn a_credit_sale_then_a_partial_return_lists_the_return_and_the_totals_add_up() {
+    let mut shop = Shop::new();
+    shop.freeze_clock("2026-11-22T10:00:00.000000Z");
+    let sold = credit_sale_of_five_mugs(&mut shop);
+    shop.freeze_clock("2026-11-22T11:00:00.000000Z");
+    let returned = return_mugs(&mut shop, &sold, 2);
+    assert_eq!(returned["return_entry"]["debt_reduced"], "40.00");
+
+    let ledger = ledger_of(&mut shop, "Ali");
+    assert_eq!(
+        kinds_and_amounts(&ledger),
+        pairs(&[("debt", "100.00"), ("return", "40.00")])
+    );
+    assert_eq!(
+        ledger["entries"][1],
+        json!({
+            "kind": "return",
+            "id": returned["return_entry"]["id"],
+            "amount": "40.00",
+            "occurred_at": "2026-11-22T11:00:00.000000Z",
+            "debt_id": ledger["entries"][0]["id"],
+            "sale_id": sold["sale"]["id"],
+            "order_number": sold["sale"]["order_number"],
+            "is_cancel": false,
+        })
+    );
+    assert_eq!(ledger["entries"][0]["remaining_balance"], "60.00");
+    assert_eq!(ledger["debt_count"], 1);
+    assert_eq!(ledger["payment_count"], 0);
+    assert_eq!(ledger["return_count"], 1);
+    assert_adds_up(&ledger, "100.00", "0.00", "40.00", "60.00");
+}
+
+#[test]
+fn a_credit_sale_a_payment_then_a_partial_return_keep_the_order_debt_payment_return_when_times_tie() {
+    let mut shop = Shop::new();
+    shop.freeze_clock("2026-11-22T10:00:00.000000Z");
+    let sold = credit_sale_of_five_mugs(&mut shop);
+    let debt = first_debt_of(&ledger_of(&mut shop, "Ali"));
+    shop.receive(debt, "30.00", "card");
+    let returned = return_mugs(&mut shop, &sold, 2);
+    assert_eq!(returned["return_entry"]["debt_reduced"], "40.00");
+
+    // The debt, the payment and the return all carry the same stopped time.
+    let ledger = ledger_of(&mut shop, "Ali");
+    assert_eq!(
+        kinds_and_amounts(&ledger),
+        pairs(&[("debt", "100.00"), ("payment", "30.00"), ("return", "40.00")])
+    );
+    assert_eq!(ledger["entries"][0]["remaining_balance"], "30.00");
+    assert_eq!(ledger["payment_count"], 1);
+    assert_eq!(ledger["return_count"], 1);
+    assert_adds_up(&ledger, "100.00", "30.00", "40.00", "30.00");
+}
+
+#[test]
+fn cancelling_a_credit_sale_after_a_payment_lists_everything_and_counts_none_of_it() {
+    let mut shop = Shop::new();
+    shop.freeze_clock("2026-11-22T10:00:00.000000Z");
+    let sold = credit_sale_of_five_mugs(&mut shop);
+    let debt = first_debt_of(&ledger_of(&mut shop, "Ali"));
+    shop.freeze_clock("2026-11-22T11:00:00.000000Z");
+    shop.receive(debt, "30.00", "card");
+    shop.freeze_clock("2026-11-22T12:00:00.000000Z");
+    let cancelled = shop.cancel(&sold["sale"]["id"]).expect("sale_cancel");
+    assert_eq!(cancelled["return_entry"]["is_cancel"], true);
+    assert_eq!(cancelled["return_entry"]["debt_reduced"], "70.00");
+
+    let ledger = ledger_of(&mut shop, "Ali");
+    assert_eq!(
+        kinds_and_amounts(&ledger),
+        pairs(&[("debt", "100.00"), ("payment", "30.00"), ("return", "70.00")])
+    );
+    assert_eq!(ledger["entries"][0]["status"], "cancelled");
+    assert_eq!(ledger["entries"][2]["is_cancel"], true);
+    assert_eq!(ledger["debt_count"], 1);
+    assert_eq!(ledger["payment_count"], 1);
+    assert_eq!(ledger["return_count"], 1);
+    assert_adds_up(&ledger, "0.00", "0.00", "0.00", "0.00");
+}
+
+#[test]
+fn a_reversed_payment_is_listed_but_not_counted_as_paid() {
+    let mut shop = Shop::new();
+    shop.freeze_clock("2026-11-22T10:00:00.000000Z");
+    credit_sale_of_five_mugs(&mut shop);
+    let debt = first_debt_of(&ledger_of(&mut shop, "Ali"));
+    let payment = shop.receive(debt, "30.00", "card");
+    shop.call(
+        "debt_payment_reverse",
+        json!({
+            "id": payment["payment"]["id"], "reason": "Wrong amount",
+            "client_reference": Uuid::new_v4().to_string(),
+        }),
+    )
+    .expect("debt_payment_reverse");
+
+    let ledger = ledger_of(&mut shop, "Ali");
+    assert_eq!(
+        kinds_and_amounts(&ledger),
+        pairs(&[("debt", "100.00"), ("payment", "30.00")])
+    );
+    assert!(ledger["entries"][1]["reversed_at"].is_string(), "{ledger}");
+    assert_eq!(ledger["payment_count"], 1);
+    assert_adds_up(&ledger, "100.00", "0.00", "0.00", "100.00");
+}
+
+#[test]
+fn a_moved_payment_counts_once_for_the_debt_it_was_moved_to() {
+    let mut shop = Shop::new();
+    shop.freeze_clock("2026-11-22T10:00:00.000000Z");
+    let first = new_debt(&mut shop, "Ali", "50.00");
+    let second = new_debt(&mut shop, "Ali", "30.00");
+    let other = new_debt(&mut shop, "Sara", "40.00");
+    let payment = shop.receive(first, "20.00", "card");
+    let elsewhere = shop.receive(other, "15.00", "card");
+    let move_to = |shop: &mut Shop, payment: &Value, debt: i64| {
+        shop.call(
+            "debt_payment_move",
+            json!({
+                "id": payment["payment"]["id"], "debt": debt, "reason": "Wrong account",
+                "client_reference": Uuid::new_v4().to_string(),
+            }),
+        )
+        .expect("debt_payment_move");
+    };
+
+    // Moved to another debt of the same customer.
+    move_to(&mut shop, &payment, second);
+    let ali = ledger_of(&mut shop, "Ali");
+    assert_eq!(
+        kinds_and_amounts(&ali),
+        pairs(&[("debt", "50.00"), ("debt", "30.00"), ("payment", "20.00")])
+    );
+    assert_adds_up(&ali, "80.00", "20.00", "0.00", "60.00");
+
+    // Moved from Sara's debt to Ali's: it leaves Sara's account and counts on Ali's.
+    move_to(&mut shop, &elsewhere, first);
+    let ali = ledger_of(&mut shop, "Ali");
+    assert_eq!(ali["payment_count"], 2);
+    assert_adds_up(&ali, "80.00", "35.00", "0.00", "45.00");
+    let sara = ledger_of(&mut shop, "Sara");
+    assert_eq!(kinds_and_amounts(&sara), pairs(&[("debt", "40.00")]));
+    assert_adds_up(&sara, "40.00", "0.00", "0.00", "40.00");
+}
+
+#[test]
+fn a_manual_debt_with_no_sale_adds_up_with_a_payment() {
+    let mut shop = Shop::new();
+    shop.freeze_clock("2026-11-22T10:00:00.000000Z");
+    let debt = new_debt(&mut shop, "أحمد", "45.25");
+    shop.receive(debt, "20.00", "card");
+
+    let ledger = ledger_of(&mut shop, "أحمد");
+    assert_eq!(
+        kinds_and_amounts(&ledger),
+        pairs(&[("debt", "45.25"), ("payment", "20.00")])
+    );
+    assert_eq!(ledger["entries"][0]["sale_id"], Value::Null);
+    assert_eq!(ledger["return_count"], 0);
+    assert_adds_up(&ledger, "45.25", "20.00", "0.00", "25.25");
 }

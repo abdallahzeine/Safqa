@@ -171,6 +171,8 @@ export interface Strings {
     receipt: string;
     fullyReturned: string;
     count: string;
+    /** A whole-sale cancellation, as a line of a customer's account. */
+    cancelledSale: string;
     value: string;
     debtReduced: string;
     cash: string;

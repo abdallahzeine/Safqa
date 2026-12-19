@@ -70,7 +70,8 @@ const debtEntry = {
   sale_id: 41, order_number: 12, notes: '',
 }
 const ledger = (entries: unknown[]) => ({
-  customer_name: 'Ali', entries, total_remaining: '20.00', debt_count: 1, payment_count: 0,
+  customer_name: 'Ali', entries, debt_count: 1, payment_count: 0, return_count: 0,
+  total_debts: '20.00', total_paid: '0.00', total_returned: '0.00', total_remaining: '20.00',
 })
 const ledgerOutput = commandSchemas.customer_ledger.output
 
@@ -88,6 +89,30 @@ test('a ledger debt without items, with a malformed item, or a payment with item
   }
   expect(ledgerOutput.safeParse(ledger([payment])).success).toBe(true)
   expect(ledgerOutput.safeParse(ledger([{ ...payment, items: [] }])).success).toBe(false)
+})
+
+test('a ledger return names its debt and sale and says whether it cancelled the sale; the three totals are required', () => {
+  // The same shape the Rust ledger sends for a return (src-tauri/tests/debts.rs checks it there).
+  const returned = {
+    kind: 'return', id: 3, amount: '40.00', occurred_at: when, debt_id: 4, sale_id: 41, order_number: 12, is_cancel: false,
+  }
+  const withReturn = { ...ledger([returned]), return_count: 1, total_returned: '40.00' }
+  expect(ledgerOutput.parse(withReturn).entries[0]).toMatchObject(returned)
+  expect(ledgerOutput.safeParse(ledger([{ ...returned, is_cancel: true }])).success).toBe(true)
+  for (const broken of [
+    { ...returned, is_cancel: undefined },
+    { ...returned, order_number: null },
+    { ...returned, sale_id: null },
+    { ...returned, debt_id: undefined },
+    { ...returned, amount: '-40.00' },
+    { ...returned, items: [] },
+  ]) {
+    expect(ledgerOutput.safeParse(ledger([broken])).success, JSON.stringify(broken)).toBe(false)
+  }
+  for (const missing of ['total_debts', 'total_paid', 'total_returned', 'return_count']) {
+    const rest = Object.fromEntries(Object.entries(ledger([])).filter(([key]) => key !== missing))
+    expect(ledgerOutput.safeParse(rest).success, missing).toBe(false)
+  }
 })
 
 // ---- The other paged commands: debts, the activity log and payment history ----

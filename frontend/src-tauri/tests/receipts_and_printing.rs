@@ -500,6 +500,9 @@ fn the_statement_lists_every_debt_and_payment_then_what_the_customer_owes_now() 
             row_tuple(&format!("{} Debt", at[1]), "2,500.50", false),
             row_tuple(&format!("{} Payment", at[2]), "400.25", false),
             row_tuple(&format!("{} Payment", at[3]), "100.00", false),
+            row_tuple("Total debts", "3,500.50", false),
+            row_tuple("Total paid", "500.25", false),
+            row_tuple("Total returned", "0.00", false),
             row_tuple("Owes now", "3,000.25", true),
         ]
     );
@@ -1645,4 +1648,180 @@ fn document_image_refuses_a_cashier_with_the_same_error_as_document_get() {
         assert_eq!(actual, expected);
         assert_eq!(actual.0, "forbidden");
     }
+}
+
+// ---- Statements of a customer who made returns or had a sale cancelled ----------------------
+
+// 5 mugs at 20.00 on credit for Ali: a 100.00 debt (a frozen clock, 10:00 UTC = 13:00 local).
+fn ali_owes_100_for_five_mugs(shop: &mut Shop) -> Value {
+    shop.freeze_clock("2026-11-22T10:00:00.000000Z");
+    let mug = shop.product("Mug", &[("Standard", "20.00")])[0];
+    shop.sell(&[(mug, 5, "20.00")], "0.00", "cash", Some("Ali"))
+}
+
+fn give_back(shop: &mut Shop, sold: &Value, quantity: i64) {
+    shop.call(
+        "sale_return",
+        json!({
+            "client_reference": Uuid::new_v4().to_string(),
+            "id": sold["sale"]["id"],
+            "lines": [{"item_id": sold["sale"]["items"][0]["id"], "quantity": quantity}],
+            "reason": "Wrong size",
+        }),
+    )
+    .expect("sale_return");
+}
+
+fn plain_statement(shop: &mut Shop, customer: &str) -> String {
+    shop.call("debt_statement", json!({"customer": customer}))
+        .expect("debt_statement")["receipt"]
+        .as_str()
+        .expect("text")
+        .to_owned()
+}
+
+// The value on the line that starts with `label`, as the plain-text statement prints it.
+fn plain_value<'a>(text: &'a str, label: &str) -> Option<&'a str> {
+    text.lines()
+        .find_map(|line| line.strip_prefix(label))
+        .map(str::trim)
+}
+
+// The lines under a heading up to the next dashed line, each with its spaces squeezed.
+fn plain_section(text: &str, heading: &str) -> Vec<String> {
+    text.lines()
+        .skip_while(|line| line.trim() != heading)
+        .skip(1)
+        .take_while(|line| !line.starts_with("---"))
+        .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
+        .collect()
+}
+
+#[test]
+fn a_return_on_credit_is_printed_on_both_statements_and_the_totals_add_up() {
+    let mut shop = english_shop();
+    let sold = ali_owes_100_for_five_mugs(&mut shop);
+    shop.freeze_clock("2026-11-22T11:00:00.000000Z");
+    give_back(&mut shop, &sold, 2);
+    let order = sold["sale"]["order_number"].as_u64().expect("order number");
+
+    let statement = doc(&mut shop, json!({"kind": "statement", "customer": "Ali"}));
+    assert_eq!(
+        rows(&statement),
+        [
+            row_tuple("Customer", "Ali", false),
+            row_tuple(&format!("22/11/2026 13:00 Debt #{order}"), "100.00", false),
+            row_tuple(&format!("22/11/2026 14:00 Return #{order}"), "-40.00", false),
+            row_tuple("Total debts", "100.00", false),
+            row_tuple("Total paid", "0.00", false),
+            row_tuple("Total returned", "40.00", false),
+            row_tuple("Owes now", "60.00", true),
+        ]
+    );
+
+    let text = plain_statement(&mut shop, "Ali");
+    assert_eq!(
+        plain_section(&text, "RETURNS"),
+        [format!("2026-11-22 14:00 #{order} -40.00")]
+    );
+    assert_eq!(plain_value(&text, "Total Debts:"), Some("100.00"));
+    assert_eq!(plain_value(&text, "Total Paid:"), Some("0.00"));
+    assert_eq!(plain_value(&text, "Total Returned:"), Some("40.00"));
+    assert_eq!(plain_value(&text, "Outstanding:"), Some("60.00"));
+    // The order of the three totals and what is owed.
+    let at = |label: &str| text.find(label).unwrap_or_else(|| panic!("{label} in\n{text}"));
+    assert!(at("Total Debts:") < at("Total Paid:"), "{text}");
+    assert!(at("Total Paid:") < at("Total Returned:"), "{text}");
+    assert!(at("Total Returned:") < at("Outstanding:"), "{text}");
+}
+
+#[test]
+fn a_cancelled_credit_sale_with_a_payment_prints_all_lines_and_counts_none_on_both_statements() {
+    let mut shop = english_shop();
+    let sold = ali_owes_100_for_five_mugs(&mut shop);
+    let debt = shop
+        .call("customer_ledger", json!({"customer": "Ali"}))
+        .expect("customer_ledger")["entries"][0]["id"]
+        .as_i64()
+        .expect("debt id");
+    shop.freeze_clock("2026-11-22T11:00:00.000000Z");
+    shop.receive(debt, "30.00", "card");
+    shop.freeze_clock("2026-11-22T12:00:00.000000Z");
+    shop.cancel(&sold["sale"]["id"]).expect("sale_cancel");
+    let order = sold["sale"]["order_number"].as_u64().expect("order number");
+
+    let statement = doc(&mut shop, json!({"kind": "statement", "customer": "Ali"}));
+    assert_eq!(
+        rows(&statement),
+        [
+            row_tuple("Customer", "Ali", false),
+            row_tuple(
+                &format!("22/11/2026 13:00 Debt (cancelled) #{order}"),
+                "100.00",
+                false
+            ),
+            row_tuple("22/11/2026 14:00 Payment", "30.00", false),
+            row_tuple(
+                &format!("22/11/2026 15:00 Cancelled sale #{order}"),
+                "-70.00",
+                false
+            ),
+            row_tuple("Total debts", "0.00", false),
+            row_tuple("Total paid", "0.00", false),
+            row_tuple("Total returned", "0.00", false),
+            row_tuple("Owes now", "0.00", true),
+        ]
+    );
+
+    let text = plain_statement(&mut shop, "Ali");
+    assert_eq!(
+        plain_section(&text, "DEBTS"),
+        [
+            format!("2026-11-22 #{order} 100.00"),
+            "Remaining (cancelled): 0.00".to_owned(),
+        ]
+    );
+    assert_eq!(
+        plain_section(&text, "PAYMENTS"),
+        ["2026-11-22 14:00 30.00", "Method: Card"]
+    );
+    assert_eq!(
+        plain_section(&text, "RETURNS"),
+        [format!("2026-11-22 15:00 #{order} -70.00"), "Cancelled sale".to_owned()]
+    );
+    assert_eq!(plain_value(&text, "Total Debts:"), Some("0.00"));
+    assert_eq!(plain_value(&text, "Total Paid:"), Some("0.00"));
+    assert_eq!(plain_value(&text, "Total Returned:"), Some("0.00"));
+    assert_eq!(plain_value(&text, "Outstanding:"), Some("0.00"));
+}
+
+#[test]
+fn an_arabic_statement_names_the_return_and_keeps_its_order_number_left_to_right() {
+    let mut shop = Shop::new();
+    let sold = ali_owes_100_for_five_mugs(&mut shop);
+    shop.freeze_clock("2026-11-22T11:00:00.000000Z");
+    give_back(&mut shop, &sold, 2);
+    let order = sold["sale"]["order_number"].as_u64().expect("order number");
+
+    let statement = doc(&mut shop, json!({"kind": "statement", "customer": "Ali"}));
+    assert_eq!(
+        rows(&statement),
+        [
+            row_tuple("الزبون", "Ali", false),
+            row_tuple(
+                &format!("22/11/2026 13:00 دين \u{2066}#{order}\u{2069}"),
+                "100.00",
+                false
+            ),
+            row_tuple(
+                &format!("22/11/2026 14:00 مرتجع \u{2066}#{order}\u{2069}"),
+                "-40.00",
+                false
+            ),
+            row_tuple("إجمالي الديون", "100.00", false),
+            row_tuple("إجمالي المدفوع", "0.00", false),
+            row_tuple("إجمالي المرتجع", "40.00", false),
+            row_tuple("المستحق الآن", "60.00", true),
+        ]
+    );
 }

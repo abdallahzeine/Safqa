@@ -1,7 +1,7 @@
 //! Debt history projections use the caller's transaction.
 #![cfg(windows)]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use rusqlite::{Row, Statement, Transaction, TransactionBehavior, params};
 
@@ -216,7 +216,7 @@ pub(crate) fn project_customer_ledger(
     let mut entries = Vec::new();
     let mut debt_count = 0u64;
     let mut payment_count = 0u64;
-    let mut total_remaining = 0i128;
+    let mut return_count = 0u64;
     {
         // A debt on a cancelled sale (the old shop could leave one open) reads as cancelled, so
         // no screen, total or statement treats it as owed. The saved row is not changed.
@@ -250,11 +250,6 @@ pub(crate) fn project_customer_ledger(
                 notes: row.get(7)?,
                 items: Vec::new(),
             });
-            if status == DebtStatus::Open && remaining_balance.cents() > 0 {
-                total_remaining = total_remaining
-                    .checked_add(i128::from(remaining_balance.cents()))
-                    .ok_or_else(storage_error)?;
-            }
             debt_count = debt_count.checked_add(1).ok_or_else(storage_error)?;
         }
     }
@@ -278,6 +273,37 @@ pub(crate) fn project_customer_ledger(
             payment_count = payment_count.checked_add(1).ok_or_else(storage_error)?;
         }
     }
+    {
+        // Each return that lowered the debt of one of this customer's sales, a whole-sale
+        // cancellation included. A sale holds one debt, but if one ever held two for this
+        // customer the return is listed once, against the first.
+        let mut statement = transaction.prepare(
+            "SELECT r.id, r.debt_reduced_cents, r.occurred_at, d.id, r.sale_id, s.order_number, r.is_cancel
+             FROM debts d
+             JOIN sale_returns r ON r.sale_id = d.sale_id
+             JOIN sales s ON s.id = r.sale_id
+             WHERE d.customer_id=?1 AND r.debt_reduced_cents > 0
+               AND d.id = (SELECT MIN(id) FROM debts WHERE sale_id = d.sale_id AND customer_id = ?1)",
+        )?;
+        let mut rows = statement.query([customer_id.map(Id::value)])?;
+        while let Some(row) = rows.next()? {
+            let order_number = row.get::<_, i64>(5)?;
+            if !(1..=MAX_SAFE_ID).contains(&order_number) {
+                return Err(storage_error());
+            }
+            entries.push(LedgerEntry::Return {
+                id: stored(Id::new(row.get(0)?))?,
+                amount: stored(Money::from_cents(row.get(1)?).and_then(Money::positive))?,
+                occurred_at: stored(UtcMicros::new(row.get(2)?))?,
+                debt_id: stored(Id::new(row.get(3)?))?,
+                sale_id: stored(Id::new(row.get(4)?))?,
+                order_number: order_number as u64,
+                is_cancel: row.get(6)?,
+            });
+            return_count = return_count.checked_add(1).ok_or_else(storage_error)?;
+        }
+    }
+    // At one instant a debt comes first, then its payments, then its returns.
     entries.sort_unstable_by_key(|entry| match entry {
         LedgerEntry::Debt {
             occurred_at, id, ..
@@ -285,16 +311,87 @@ pub(crate) fn project_customer_ledger(
         LedgerEntry::Payment {
             occurred_at, id, ..
         } => (*occurred_at, 1, id.value()),
+        LedgerEntry::Return {
+            occurred_at, id, ..
+        } => (*occurred_at, 2, id.value()),
     });
+    let totals = ledger_totals(&entries)?;
     Ok(CustomerLedger {
         customer_id,
         customer_name,
         customer_phone,
         entries,
-        total_remaining: format_cents(total_remaining),
+        total_debts: format_cents(totals.debts),
+        total_paid: format_cents(totals.paid),
+        total_returned: format_cents(totals.returned),
+        total_remaining: format_cents(totals.remaining),
         debt_count,
         payment_count,
+        return_count,
     })
+}
+
+struct LedgerTotals {
+    debts: i128,
+    paid: i128,
+    returned: i128,
+    remaining: i128,
+}
+
+// The one place an account's totals are worked out. The panel, the thermal statement and the
+// plain-text statement all print what the ledger carries from here, so they cannot disagree.
+// A debt that reads as cancelled is listed but not counted, and neither are the payments and
+// returns on it. A reversed payment is listed but not counted. So for every debt this app made,
+// debts - paid - returned = remaining.
+fn ledger_totals(entries: &[LedgerEntry]) -> Result<LedgerTotals> {
+    let counted: HashSet<i64> = entries
+        .iter()
+        .filter_map(|entry| match entry {
+            LedgerEntry::Debt { id, status, .. } if *status != DebtStatus::Cancelled => {
+                Some(id.value())
+            }
+            _ => None,
+        })
+        .collect();
+    let mut totals = LedgerTotals {
+        debts: 0,
+        paid: 0,
+        returned: 0,
+        remaining: 0,
+    };
+    let add = |total: &mut i128, amount: Money| {
+        *total = total
+            .checked_add(i128::from(amount.cents()))
+            .ok_or_else(storage_error)?;
+        Ok::<_, ApiError>(())
+    };
+    for entry in entries {
+        match entry {
+            LedgerEntry::Debt {
+                id,
+                amount,
+                remaining_balance,
+                status,
+                ..
+            } if counted.contains(&id.value()) => {
+                add(&mut totals.debts, *amount)?;
+                if *status == DebtStatus::Open {
+                    add(&mut totals.remaining, *remaining_balance)?;
+                }
+            }
+            LedgerEntry::Payment {
+                amount,
+                debt_id,
+                reversed_at: None,
+                ..
+            } if counted.contains(&debt_id.value()) => add(&mut totals.paid, *amount)?,
+            LedgerEntry::Return {
+                amount, debt_id, ..
+            } if counted.contains(&debt_id.value()) => add(&mut totals.returned, *amount)?,
+            _ => {}
+        }
+    }
+    Ok(totals)
 }
 
 pub(crate) fn project_debt(transaction: &Transaction<'_>, id: Id) -> Result<Option<Debt>> {

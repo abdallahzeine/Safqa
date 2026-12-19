@@ -204,6 +204,7 @@ export const ar: Strings = {
     receipt: 'إيصال مرتجع',
     fullyReturned: 'مرتجع بالكامل',
     count: 'المرتجعات والإلغاءات',
+    cancelledSale: 'بيع ملغى',
     value: 'قيمة المرتجع',
     debtReduced: 'تخفيض الدين',
     cash: 'استرداد نقدي',

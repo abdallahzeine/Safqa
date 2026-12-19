@@ -130,7 +130,11 @@
         }
       ],
       "payment_count": 1,
-      "total_remaining": "13.05"
+      "return_count": 0,
+      "total_debts": "13.05",
+      "total_paid": "0.00",
+      "total_remaining": "13.05",
+      "total_returned": "0.00"
     },
     "customer_merge": {
       "duplicate": false,

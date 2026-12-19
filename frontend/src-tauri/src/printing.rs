@@ -5,8 +5,7 @@ use chrono_tz::Tz;
 
 use crate::{
     dto::{CustomerLedger, DebtStatus, LedgerEntry, Method},
-    error::{ApiError, Result},
-    money::{checked_sum, format_cents},
+    error::Result,
     time::{UtcMicros, local_text},
 };
 
@@ -101,24 +100,37 @@ pub(crate) fn compose_debt_statement(
         text.push_str(&subsection);
     }
 
-    let principal = checked_sum(ledger.entries.iter().filter_map(|entry| match entry {
-        LedgerEntry::Debt { amount, status, .. } if *status != DebtStatus::Cancelled => {
-            Some(amount.cents())
+    if ledger.return_count > 0 {
+        receipt_centered(&mut text, "RETURNS");
+        for entry in &ledger.entries {
+            let LedgerEntry::Return {
+                amount,
+                occurred_at,
+                order_number,
+                is_cancel,
+                ..
+            } = entry
+            else {
+                continue;
+            };
+            // A return lowers what the customer owes, so it prints as a reduction.
+            statement_row(
+                &mut text,
+                &format!("{} #{order_number}", receipt_minute(*occurred_at, zone)?),
+                &format!("-{amount}"),
+            );
+            if *is_cancel {
+                statement_lines(&mut text, "Cancelled sale");
+            }
         }
-        _ => None,
-    }))
-    .map_err(|_| storage_error())?;
-    let paid = checked_sum(ledger.entries.iter().filter_map(|entry| match entry {
-        LedgerEntry::Payment {
-            amount,
-            reversed_at: None,
-            ..
-        } => Some(amount.cents()),
-        _ => None,
-    }))
-    .map_err(|_| storage_error())?;
-    statement_row(&mut text, "Total Debts:", &format_cents(principal));
-    statement_row(&mut text, "Total Paid:", &format_cents(paid));
+        text.push_str(&subsection);
+    }
+
+    // The totals are worked out once, with the ledger, so this statement, the thermal statement
+    // and the customer panel all print the same numbers.
+    statement_row(&mut text, "Total Debts:", &ledger.total_debts);
+    statement_row(&mut text, "Total Paid:", &ledger.total_paid);
+    statement_row(&mut text, "Total Returned:", &ledger.total_returned);
     statement_row(&mut text, "Outstanding:", &ledger.total_remaining);
     text.push_str(&separator);
     receipt_centered(&mut text, footer);
@@ -134,10 +146,6 @@ pub(crate) fn receipt_title(output: &mut String, shop: &str, header: &str) {
 
 pub(crate) fn receipt_minute(at: UtcMicros, zone: Tz) -> Result<String> {
     local_text(at, zone, "%Y-%m-%d %H:%M")
-}
-
-fn storage_error() -> ApiError {
-    ApiError::new("storage_error", "Storage is unavailable.")
 }
 
 pub(crate) fn receipt_centered(output: &mut String, text: &str) {

@@ -144,6 +144,25 @@ export default function CustomerDebtPanel({
                 </ul>
               )}
             </section>
+            {history.return_count > 0 && (
+              <section className="flex flex-col gap-1">
+                <h4 className="font-semibold">{t.returns.count}</h4>
+                <ul className="list rounded-box bg-base-100">
+                  {history.entries.filter((entry) => entry.kind === 'return').map((entry) => (
+                    <li key={entry.id} className="list-row items-center py-2 text-sm">
+                      <div className="list-col-grow flex flex-wrap items-center gap-2">
+                        <span className="font-medium">
+                          {entry.is_cancel ? t.returns.cancelledSale : t.returns.title} <bdi className="font-mono">#{entry.order_number}</bdi>
+                        </span>
+                        <bdi dir="ltr" className="text-xs opacity-70">{formatDateTime(entry.occurred_at, settings.timeZone)}</bdi>
+                      </div>
+                      {/* A return lowers the balance, so the amount reads as a reduction. */}
+                      <bdi className="font-bold whitespace-nowrap tabular-nums">{money(`-${entry.amount}`)}</bdi>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            )}
           </>
         )}
       </Async>
