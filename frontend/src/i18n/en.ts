@@ -558,6 +558,7 @@ export const en: Strings = {
     title: 'Pay',
     payLater: 'Pay later',
     partNow: 'Part now',
+    cardHint: 'Save after the card is approved',
     received: 'Received',
     short: '{amount} short',
     amountPaid: 'Amount paid now',

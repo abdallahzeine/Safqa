@@ -558,6 +558,7 @@ export const ar: Strings = {
     title: 'الدفع',
     payLater: 'دفع لاحقاً',
     partNow: 'دفع جزء الآن',
+    cardHint: 'احفظ بعد قبول البطاقة',
     received: 'المبلغ المستلم',
     short: 'ينقص {amount}',
     amountPaid: 'المبلغ المدفوع الآن',

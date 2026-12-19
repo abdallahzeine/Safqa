@@ -26,7 +26,6 @@ import {
   checkoutResult,
   markUnavailable,
   type CartLine,
-  type CheckoutDraft,
   type CheckoutResult,
 } from '../utils/checkout';
 import CustomerPicker from '../components/CustomerPicker';
@@ -35,30 +34,10 @@ import { drawerNotice } from '../utils/drawerNotice';
 import { formatCents, formatMoney } from '../utils/format';
 import { lineTotal, wireToCents } from '../utils/money';
 import { changeOrShort, payInput, type PayChoice, type PayForm, type SalePayment } from '../utils/payInput';
+import { choiceForKey, choiceFromDraft, stepPayChoice, type PayChoiceContext } from '../utils/payChoice';
 
 const GRID_LIMIT = 8;
 const UNDO_CLEAR_MS = 5_000;
-
-/** Keys 1–4 pick these choices in the Pay panel, in the order the buttons show them. */
-const CHOICE_KEYS: PayChoice[] = ['cash', 'card', 'later', 'part'];
-
-/**
- * The choice the saved draft was left on. Card is paid + card; Pay later is a debt; Part now is
- * partial. Paid + cash with nothing typed is the same as no choice yet, so it gives `null`.
- */
-function choiceFromDraft(draft: CheckoutDraft): PayChoice | null {
-  if (draft.checkoutStatus === 'debt') return 'later';
-  if (draft.checkoutStatus === 'partial') return 'part';
-  if (draft.method === 'card') return 'card';
-  return draft.received !== '' ? 'cash' : null;
-}
-
-/** Which of 1–4 this key press is (by key position, so an Arabic keyboard works too), or `null`. */
-function choiceKeyIndex(e: KeyboardEvent): number | null {
-  const byPosition = /^(?:Digit|Numpad)([1-4])$/.exec(e.code);
-  if (byPosition) return Number(byPosition[1]) - 1;
-  return /^[1-4]$/.test(e.key) ? Number(e.key) - 1 : null;
-}
 
 const NON_TEXT_INPUTS = new Set(['button', 'checkbox', 'color', 'file', 'image', 'radio', 'range', 'reset', 'submit']);
 
@@ -172,6 +151,7 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
   const receivedRef = useRef<HTMLInputElement>(null);
   const amountRef = useRef<HTMLInputElement>(null);
   const nameRef = useRef<HTMLInputElement>(null);
+  const saveRef = useRef<HTMLButtonElement>(null);
   // Bumped when a choice is picked, so focus moves to its first field even when the choice is the same one.
   const [focusTick, setFocusTick] = useState(0);
   const [serverShortCents, setServerShortCents] = useState<number | null>(null);
@@ -319,9 +299,19 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
   const saleOutstanding = busy || checkingSale || salePending;
   const showUndo = clearedLines !== null && lines.length === 0;
   const hasUnavailable = lines.some((line) => line.unavailable === true);
+  if (paymentMessage === '' && payChoice === 'card' && !hasUnavailable) {
+    paymentMessage = t.checkout.cardHint;
+  }
   const canOpenCheckout = loaded && pendingReady && !busy && !salePending && lines.length > 0;
   const validPayment = payment && 'ok' in payment && serverShortCents === null
     ? payment.ok : null;
+  const payContext: PayChoiceContext = {
+    totalCents,
+    form,
+    canSubmit: canOpenCheckout && serverShortCents === null,
+    hasUnavailable,
+    drawerKnownOpen,
+  };
 
   // The cashier changed something: what Rust said about the last try no longer applies.
   function forgetRefusal() {
@@ -371,17 +361,11 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
 
   function choosePayment(choice: PayChoice) {
     if (!canOpenCheckout || inFlight.current) return;
-    setPayChoice(choice);
+    const next = stepPayChoice(payChoice, { type: 'select', choice }, payContext);
+    setPayChoice(next.payChoice);
     setFocusTick((n) => n + 1);
     forgetRefusal();
-    setDraft({
-      checkoutStatus: choice === 'later' ? 'debt' : choice === 'part' ? 'partial' : 'paid',
-      method: choice === 'part' ? form.partMethod : choice === 'card' ? 'card' : 'cash',
-    });
-    if (choice === 'card') {
-      const card = payInput(choice, totalCents, form);
-      if ('ok' in card) void savePayment(card.ok);
-    }
+    if (next.draftPatch) setDraft(next.draftPatch);
   }
 
   function setCustomerName(customerName: string) {
@@ -467,11 +451,16 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
     }
   }
 
-  // Focus goes to the first field of the choice: Received, Amount paid or the customer name.
+  // Focus goes to the first field of the choice, or Save for card so Enter confirms it.
   // The panel's own effect has opened the dialog by then (child effects run first).
   useEffect(() => {
     if (!draft.checkoutOpen) return;
-    const field = payChoice === 'cash' ? receivedRef : payChoice === 'part' ? amountRef : payChoice === 'later' ? nameRef : null;
+    const field =
+      payChoice === 'cash' ? receivedRef
+        : payChoice === 'part' ? amountRef
+          : payChoice === 'later' ? nameRef
+            : payChoice === 'card' ? saveRef
+              : null;
     field?.current?.focus();
   }, [draft.checkoutOpen, payChoice, focusTick]);
 
@@ -489,11 +478,8 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
         return;
       }
 
-      const index = choiceKeyIndex(e);
-      if (index === null || !draft.checkoutOpen || isTextField(e.target)) return;
-      const choice = CHOICE_KEYS[index];
-      // Same as tapping the button: a disabled Card button does nothing.
-      if (choice === 'card' && hasUnavailable) return;
+      const choice = choiceForKey(e);
+      if (choice === null || !draft.checkoutOpen || isTextField(e.target)) return;
       e.preventDefault();
       choosePayment(choice);
     }
@@ -501,11 +487,11 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
     return () => window.removeEventListener('keydown', onKeyDown);
   });
 
-  // Enter in a field of the panel. Only a payment that is complete is saved; Card saves from its button only.
+  // Save button or Enter in the panel. Only a payment that is complete is saved.
   function handlePaySubmit(e: FormEvent) {
     e.preventDefault();
-    if (payChoice === null || payChoice === 'card' || !validPayment || hasUnavailable) return;
-    void savePayment(validPayment);
+    const next = stepPayChoice(payChoice, { type: 'confirm' }, payContext);
+    if (next.paymentToSave) void savePayment(next.paymentToSave);
   }
 
   function handleNewSale() {
@@ -820,17 +806,18 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
               <button type="button" className="btn btn-lg" disabled={busy} onClick={() => setDraft({ checkoutOpen: false })}>
                 {t.common.cancel}
               </button>
-              {payChoice !== null && payChoice !== 'card' && (
-                // The form's own submit button: Enter in a field presses it, and a disabled one saves nothing.
-                <Button
+              {payChoice !== null && (
+                // The form's own submit button: Enter presses it, and a disabled one saves nothing.
+                <button
+                  ref={saveRef}
                   type="submit"
                   form={payFormId}
-                  className="btn-primary btn-lg"
-                  loading={busy}
-                  disabled={!canOpenCheckout || hasUnavailable || !validPayment || payDrawerNotice === 'open_drawer'}
+                  className="btn btn-primary btn-lg"
+                  disabled={!canOpenCheckout || hasUnavailable || !validPayment || payDrawerNotice === 'open_drawer' || busy}
                 >
+                  {busy && <span className="loading loading-spinner loading-xs" />}
                   {t.common.save}
-                </Button>
+                </button>
               )}
             </>
           }
@@ -842,11 +829,9 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
                 {choices.map(({ id, label }, index) => (
                   <Button
                     key={id}
-                    className={`btn-lg ${payChoice === id && id !== 'card' ? 'btn-primary btn-soft border-primary' : ''}`}
-                    aria-pressed={id === 'card' ? undefined : payChoice === id}
+                    className={`btn-lg ${payChoice === id ? 'btn-primary btn-soft border-primary' : ''}`}
+                    aria-pressed={payChoice === id}
                     aria-keyshortcuts={String(index + 1)}
-                    loading={busy && id === 'card' && payChoice === 'card'}
-                    disabled={id === 'card' && hasUnavailable}
                     onClick={() => choosePayment(id)}
                   >
                     {label}

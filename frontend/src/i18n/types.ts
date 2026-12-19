@@ -552,6 +552,7 @@ export interface Strings {
     title: string;
     payLater: string;
     partNow: string;
+    cardHint: string;
     received: string;
     short: string;
     amountPaid: string;
