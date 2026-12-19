@@ -49,6 +49,21 @@ fn local(utc: &Value) -> String {
         .to_string()
 }
 
+// A total-type line's value: the amount and the shop's currency. The test shops are in SYP, which
+// an English document names "SYP" and an Arabic one "ل.س", with the number isolated and a
+// right-to-left mark in front (see `money_with_currency`).
+macro_rules! syp_en {
+    ($amount:literal) => {
+        concat!($amount, " SYP")
+    };
+}
+
+macro_rules! syp_ar {
+    ($amount:literal) => {
+        concat!("\u{200F}\u{2066}", $amount, "\u{2069} ل.س")
+    };
+}
+
 fn english_shop() -> Shop {
     let mut shop = Shop::new();
     shop.call(
@@ -174,10 +189,10 @@ fn an_english_cash_receipt_lists_every_line_in_order() {
             {"type": "text", "text": "Soap (Bar)", "align": "start", "size": "normal", "bold": false},
             {"type": "row", "label": "1 × 4,000.00", "value": "4,000.00", "bold": false},
             {"type": "rule"},
-            {"type": "row", "label": "Total", "value": "4,000.00", "bold": true},
-            {"type": "row", "label": "Paid in cash", "value": "4,000.00", "bold": false},
-            {"type": "row", "label": "Cash received", "value": "5,000.01", "bold": false},
-            {"type": "row", "label": "Change", "value": "1,000.01", "bold": false},
+            {"type": "row", "label": "Total", "value": syp_en!("4,000.00"), "bold": true},
+            {"type": "row", "label": "Paid in cash", "value": syp_en!("4,000.00"), "bold": false},
+            {"type": "row", "label": "Cash received", "value": syp_en!("5,000.01"), "bold": false},
+            {"type": "row", "label": "Change", "value": syp_en!("1,000.01"), "bold": false},
             {"type": "rule"},
             {"type": "text", "text": "Thank you", "align": "center", "size": "normal", "bold": false},
         ]})
@@ -206,10 +221,10 @@ fn the_same_receipt_in_an_arabic_shop_has_arabic_labels_and_the_same_numbers() {
     assert_eq!(
         rows[4..],
         [
-            row_tuple("المجموع", "4,000.00", true),
-            row_tuple("مدفوع نقداً", "4,000.00", false),
-            row_tuple("المبلغ المستلم", "5,000.01", false),
-            row_tuple("الباقي", "1,000.01", false),
+            row_tuple("المجموع", syp_ar!("4,000.00"), true),
+            row_tuple("مدفوع نقداً", syp_ar!("4,000.00"), false),
+            row_tuple("المبلغ المستلم", syp_ar!("5,000.01"), false),
+            row_tuple("الباقي", syp_ar!("1,000.01"), false),
         ]
     );
     assert_eq!(rows[3], row_tuple("1 × 4,000.00", "4,000.00", false));
@@ -239,9 +254,9 @@ fn the_payment_part_names_the_method_cash_received_change_and_what_is_owed() {
     assert_eq!(
         payment_rows(&mut shop, &cash),
         [
-            row_line("Paid in cash", "8.00"),
-            row_line("Cash received", "10.00"),
-            row_line("Change", "2.00"),
+            row_line("Paid in cash", syp_en!("8.00")),
+            row_line("Cash received", syp_en!("10.00")),
+            row_line("Change", syp_en!("2.00")),
         ]
     );
 
@@ -257,23 +272,23 @@ fn the_payment_part_names_the_method_cash_received_change_and_what_is_owed() {
     assert_eq!(
         payment_rows(&mut shop, &deposit),
         [
-            row_line("Paid in cash", "1.00"),
-            row_line("Cash received", "5.00"),
-            row_line("Change", "4.00"),
-            row_line("Owed by Sara", "3.00"),
+            row_line("Paid in cash", syp_en!("1.00")),
+            row_line("Cash received", syp_en!("5.00")),
+            row_line("Change", syp_en!("4.00")),
+            row_line("Owed by Sara", syp_en!("3.00")),
         ]
     );
 
     let later = shop.sell(&[(soap, 1, "4.00")], "0.00", "cash", Some("محمد"));
     assert_eq!(
         payment_rows(&mut shop, &later),
-        [row_line("Owed by محمد", "4.00")]
+        [row_line("Owed by محمد", syp_en!("4.00"))]
     );
 
     let card = shop.sell(&[(soap, 1, "4.00")], "4.00", "card", None);
     assert_eq!(
         payment_rows(&mut shop, &card),
-        [row_line("Paid by card", "4.00")]
+        [row_line("Paid by card", syp_en!("4.00"))]
     );
 }
 
@@ -342,9 +357,9 @@ fn reprints_and_return_receipts_keep_the_texts_saved_when_they_were_made() {
             item_line("Soap (Bar)"),
             row_line("2 × 3.00", "6.00"),
             rule_line(),
-            bold_row_line("Total", "6.00"),
-            row_line("Paid by card", "2.00"),
-            row_line("Owed by Ali · 0791", "4.00"),
+            bold_row_line("Total", syp_en!("6.00")),
+            row_line("Paid by card", syp_en!("2.00")),
+            row_line("Owed by Ali · 0791", syp_en!("4.00")),
             rule_line(),
             text_line("Thank you"),
         ]
@@ -367,8 +382,8 @@ fn reprints_and_return_receipts_keep_the_texts_saved_when_they_were_made() {
             item_line("Soap (Bar)"),
             row_line("1 × 3.00", "3.00"),
             rule_line(),
-            bold_row_line("Returned value", "3.00"),
-            row_line("Debt reduction", "3.00"),
+            bold_row_line("Returned value", syp_en!("3.00")),
+            row_line("Debt reduction", syp_en!("3.00")),
             rule_line(),
             text_line("Bye"),
         ]
@@ -399,7 +414,7 @@ fn an_older_sale_without_saved_texts_prints_with_current_values() {
     let receipt = doc(&mut shop, json!({"kind": "receipt", "id": sold["sale"]["id"]}));
     assert_eq!(receipt["lines"][0], shop_name_line("Renamed"));
     assert_eq!(find_row(&receipt, "Cashier"), Some("owner"));
-    assert_eq!(find_row(&receipt, "Owed by Sara"), Some("3.00"));
+    assert_eq!(find_row(&receipt, "Owed by Sara"), Some(syp_en!("3.00")));
 }
 
 #[test]
@@ -451,14 +466,14 @@ fn the_close_out_shows_the_sums_the_difference_and_who_opened_and_closed_it() {
             row_tuple("Opened by", "owner", false),
             row_tuple("Closed", &local(&session["closed_at"]), false),
             row_tuple("Closed by", "cashier", false),
-            row_tuple("Start", "50,000.00", false),
-            row_tuple("Cash sales", "21,250.25", false),
-            row_tuple("Cash debt payments", "1,250.25", false),
-            row_tuple("Cash in", "20,000.00", false),
-            row_tuple("Cash out", "15,000.00", false),
-            row_tuple("Should have", "77,500.50", false),
-            row_tuple("Counted", "76,500.50", false),
-            row_tuple("Difference", "-1,000.00", true),
+            row_tuple("Start", syp_en!("50,000.00"), false),
+            row_tuple("Cash sales", syp_en!("21,250.25"), false),
+            row_tuple("Cash debt payments", syp_en!("1,250.25"), false),
+            row_tuple("Cash in", syp_en!("20,000.00"), false),
+            row_tuple("Cash out", syp_en!("15,000.00"), false),
+            row_tuple("Should have", syp_en!("77,500.50"), false),
+            row_tuple("Counted", syp_en!("76,500.50"), false),
+            row_tuple("Difference", syp_en!("-1,000.00"), true),
         ]
     );
 }
@@ -500,10 +515,10 @@ fn the_statement_lists_every_debt_and_payment_then_what_the_customer_owes_now() 
             row_tuple(&format!("{} Debt", at[1]), "2,500.50", false),
             row_tuple(&format!("{} Payment", at[2]), "400.25", false),
             row_tuple(&format!("{} Payment", at[3]), "100.00", false),
-            row_tuple("Total debts", "3,500.50", false),
-            row_tuple("Total paid", "500.25", false),
-            row_tuple("Total returned", "0.00", false),
-            row_tuple("Owes now", "3,000.25", true),
+            row_tuple("Total debts", syp_en!("3,500.50"), false),
+            row_tuple("Total paid", syp_en!("500.25"), false),
+            row_tuple("Total returned", syp_en!("0.00"), false),
+            row_tuple("Owes now", syp_en!("3,000.25"), true),
         ]
     );
 }
@@ -553,27 +568,25 @@ fn the_report_shows_the_split_and_what_was_collected_from_debts() {
             row_tuple("From", "22/11/2026", false),
             row_tuple("To", "22/11/2026", false),
             row_tuple("Printed", "22/11/2026 13:00", false),
-            row_tuple("Total sales", "18,500.00", true),
-            row_tuple("Orders", "5", false),
-            row_tuple("Items sold", "5", false),
-            row_tuple("Average order", "3,700.00", false),
-            row_tuple("Cash", "9,250.25", false),
-            row_tuple("Card", "4,000.00", false),
-            row_tuple("Pay later", "5,249.75", false),
-            row_tuple("Collected from debts", "250.25", false),
-            row_tuple("Returns", "1", false),
-            row_tuple("Returned value", "4,000.00", false),
-            row_tuple("Debt reduction", "0.00", false),
-            row_tuple("Cash refunds", "4,000.00", false),
-            row_tuple("Card refunds", "0.00", false),
-            row_tuple("Cancelled orders", "1 (4,000.00)", false),
-            row_tuple("Net sales", "14,500.00", true),
-            row_tuple("Manual debts", "0 (0.00)", false),
-            row_tuple("Sales", "5 (18,500.00)", false),
-            row_tuple("Returns", "1 (4,000.00)", false),
-            row_tuple("Cash taken", "9,500.50", false),
-            row_tuple("Card taken", "4,000.00", false),
-            row_tuple("Cash refunds", "4,000.00", false),
+            row_tuple("Total sales", syp_en!("14,500.00"), true),
+            row_tuple("Orders", "4", false),
+            row_tuple("Items sold", "4", false),
+            row_tuple("Average order", syp_en!("3,625.00"), false),
+            row_tuple("Cash", syp_en!("5,250.25"), false),
+            row_tuple("Card", syp_en!("4,000.00"), false),
+            row_tuple("Pay later", syp_en!("5,249.75"), false),
+            row_tuple("Collected from debts", syp_en!("250.25"), false),
+            row_tuple("Returns", "0", false),
+            row_tuple("Returned value", syp_en!("0.00"), false),
+            row_tuple("Debt reduction", syp_en!("0.00"), false),
+            row_tuple("Cash refunds", syp_en!("0.00"), false),
+            row_tuple("Card refunds", syp_en!("0.00"), false),
+            row_tuple("Cancelled orders", "1 (4,000.00 SYP)", false),
+            row_tuple("Net sales", syp_en!("14,500.00"), true),
+            row_tuple("Manual debts", "0 (0.00 SYP)", false),
+            row_tuple("Sales", "4 (14,500.00 SYP)", false),
+            row_tuple("Cash taken", syp_en!("5,500.50"), false),
+            row_tuple("Card taken", syp_en!("4,000.00"), false),
             row_tuple("Soap (Bar) × 3", "12,000.00", false),
             row_tuple("Water (Bottle) × 1", "2,500.00", false),
         ]
@@ -884,9 +897,9 @@ fn a_receipt_that_failed_to_print_is_reprinted_without_a_second_sale() {
         {"type": "text", "text": "Soap (Bar)", "align": "start", "size": "normal", "bold": false},
         {"type": "row", "label": "1 × 4,000.00", "value": "4,000.00", "bold": false},
         {"type": "rule"},
-        {"type": "row", "label": "المجموع", "value": "4,000.00", "bold": true},
-        {"type": "row", "label": "مدفوع نقداً", "value": "1,500.00", "bold": false},
-        {"type": "row", "label": "دين على محمد", "value": "2,500.00", "bold": false},
+        {"type": "row", "label": "المجموع", "value": syp_ar!("4,000.00"), "bold": true},
+        {"type": "row", "label": "مدفوع نقداً", "value": syp_ar!("1,500.00"), "bold": false},
+        {"type": "row", "label": "دين على محمد", "value": syp_ar!("2,500.00"), "bold": false},
         {"type": "rule"},
         {"type": "text", "text": "شكراً لكم", "align": "center", "size": "normal", "bold": false},
     ]});
@@ -1328,7 +1341,8 @@ fn printed_sales_report_shows_real_dates_all_figures_and_honors_cashier_and_shif
     .expect("return 2.00");
     shop.cancel(&card_sale["sale"]["id"]).expect("cancel 8.00 card");
 
-    // The whole day: four orders (2.00 + 12.00 + 10.00 + 8.00 = 32.00), 16 cups, 10.00 returned.
+    // The whole day: three orders (2.00 + 12.00 + 10.00 = 24.00), 12 cups sold and one returned
+    // (2.00). The cancelled 8.00 sale is no order and no return: it is only a cancelled order.
     let full = doc(&mut shop, json!({"kind": "report", "preset": "today"}));
     let text = doc_text(&full);
     for expected in ["Harbor Cafe", "Pier 4", "maya", OWNER] {
@@ -1340,22 +1354,22 @@ fn printed_sales_report_shows_real_dates_all_figures_and_honors_cashier_and_shif
             ("From", "15/06/2026"),
             ("To", "15/06/2026"),
             ("Printed", "15/06/2026 12:45"),
-            ("Total sales", "32.00"),
-            ("Orders", "4"),
-            ("Items sold", "16"),
-            ("Average order", "8.00"),
-            ("Cash", "12.00"),
-            ("Card", "10.00"),
-            ("Pay later", "10.00"),
-            ("Collected from debts", "4.00"),
-            ("Returns", "2"),
-            ("Returned value", "10.00"),
-            ("Debt reduction", "0.00"),
-            ("Cash refunds", "2.00"),
-            ("Card refunds", "8.00"),
-            ("Cancelled orders", "1 (8.00)"),
-            ("Net sales", "22.00"),
-            ("Manual debts", "1 (6.00)"),
+            ("Total sales", syp_en!("24.00")),
+            ("Orders", "3"),
+            ("Items sold", "11"),
+            ("Average order", syp_en!("8.00")),
+            ("Cash", syp_en!("12.00")),
+            ("Card", syp_en!("2.00")),
+            ("Pay later", syp_en!("10.00")),
+            ("Collected from debts", syp_en!("4.00")),
+            ("Returns", "1"),
+            ("Returned value", syp_en!("2.00")),
+            ("Debt reduction", syp_en!("0.00")),
+            ("Cash refunds", syp_en!("2.00")),
+            ("Card refunds", syp_en!("0.00")),
+            ("Cancelled orders", "1 (8.00 SYP)"),
+            ("Net sales", syp_en!("22.00")),
+            ("Manual debts", "1 (6.00 SYP)"),
             ("Tea (Cup) × 11", "22.00"),
         ],
     );
@@ -1369,24 +1383,25 @@ fn printed_sales_report_shows_real_dates_all_figures_and_honors_cashier_and_shif
         &maya,
         &[
             ("Cashier", "maya"),
-            ("Total sales", "22.00"),
+            ("Total sales", syp_en!("22.00")),
             ("Orders", "2"),
             ("Items sold", "11"),
-            ("Average order", "11.00"),
-            ("Cash", "12.00"),
-            ("Card", "0.00"),
-            ("Pay later", "10.00"),
-            ("Collected from debts", "4.00"),
+            ("Average order", syp_en!("11.00")),
+            ("Cash", syp_en!("12.00")),
+            ("Card", syp_en!("0.00")),
+            ("Pay later", syp_en!("10.00")),
+            ("Collected from debts", syp_en!("4.00")),
             ("Returns", "0"),
-            ("Returned value", "0.00"),
-            ("Cancelled orders", "0 (0.00)"),
-            ("Net sales", "22.00"),
-            ("Manual debts", "0 (0.00)"),
+            ("Returned value", syp_en!("0.00")),
+            ("Cancelled orders", "0 (0.00 SYP)"),
+            ("Net sales", syp_en!("22.00")),
+            ("Manual debts", "0 (0.00 SYP)"),
         ],
     );
     assert_ne!(find_row(&maya, "Total sales"), find_row(&full, "Total sales"));
 
-    // Maya's shift starts at 12:30, so the early 2.00 card sale is left out: 30.00 in three orders.
+    // Maya's shift starts at 12:30, so the early 2.00 card sale is left out: 22.00 in two orders
+    // (the cancelled 8.00 sale of the shift is only a cancelled order).
     let shift = doc(&mut shop, json!({"kind": "report", "shift_id": shift_id}));
     assert_rows(
         &shift,
@@ -1394,21 +1409,21 @@ fn printed_sales_report_shows_real_dates_all_figures_and_honors_cashier_and_shif
             ("Shift", &format!("#{shift_id} · maya")),
             ("From", "15/06/2026 12:30"),
             ("Printed", "15/06/2026 12:45"),
-            ("Total sales", "30.00"),
-            ("Orders", "3"),
-            ("Items sold", "15"),
-            ("Average order", "10.00"),
-            ("Cash", "12.00"),
-            ("Card", "8.00"),
-            ("Pay later", "10.00"),
-            ("Collected from debts", "4.00"),
-            ("Returns", "2"),
-            ("Returned value", "10.00"),
-            ("Cash refunds", "2.00"),
-            ("Card refunds", "8.00"),
-            ("Cancelled orders", "1 (8.00)"),
-            ("Net sales", "20.00"),
-            ("Manual debts", "1 (6.00)"),
+            ("Total sales", syp_en!("22.00")),
+            ("Orders", "2"),
+            ("Items sold", "10"),
+            ("Average order", syp_en!("11.00")),
+            ("Cash", syp_en!("12.00")),
+            ("Card", syp_en!("0.00")),
+            ("Pay later", syp_en!("10.00")),
+            ("Collected from debts", syp_en!("4.00")),
+            ("Returns", "1"),
+            ("Returned value", syp_en!("2.00")),
+            ("Cash refunds", syp_en!("2.00")),
+            ("Card refunds", syp_en!("0.00")),
+            ("Cancelled orders", "1 (8.00 SYP)"),
+            ("Net sales", syp_en!("20.00")),
+            ("Manual debts", "1 (6.00 SYP)"),
         ],
     );
     assert_eq!(find_row(&shift, "To"), None, "the shift is still open");
@@ -1489,11 +1504,11 @@ fn arabic_shop_renders_and_prints_all_five_document_kinds_with_exact_numbers_and
             vec![
                 ("التاريخ", "15/06/2026 12:30"),
                 ("2 × 3.50", "7.00"),
-                ("المجموع", "7.00"),
-                ("مدفوع نقداً", "3.00"),
-                ("المبلغ المستلم", "5.00"),
-                ("الباقي", "2.00"),
-                ("دين على سامي منصور · 0933112233", "4.00"),
+                ("المجموع", syp_ar!("7.00")),
+                ("مدفوع نقداً", syp_ar!("3.00")),
+                ("المبلغ المستلم", syp_ar!("5.00")),
+                ("الباقي", syp_ar!("2.00")),
+                ("دين على سامي منصور · 0933112233", syp_ar!("4.00")),
             ],
         ),
         (
@@ -1503,19 +1518,19 @@ fn arabic_shop_renders_and_prints_all_five_document_kinds_with_exact_numbers_and
                 ("التاريخ", "15/06/2026 12:30"),
                 ("الزبون", "سامي منصور · 0933112233"),
                 ("1 × 3.50", "3.50"),
-                ("قيمة المرتجعات", "3.50"),
-                ("تخفيض الدين", "3.50"),
+                ("قيمة المرتجعات", syp_ar!("3.50")),
+                ("تخفيض الدين", syp_ar!("3.50")),
             ],
         ),
         (
             "closeout",
             json!({"kind": "closeout", "id": drawer_id}),
             vec![
-                ("المبلغ الافتتاحي", "50.00"),
-                ("مبيعات نقدية", "3.00"),
-                ("المفروض أن يكون في الصندوق", "53.00"),
-                ("المعدود", "53.00"),
-                ("الفرق", "0.00"),
+                ("المبلغ الافتتاحي", syp_ar!("50.00")),
+                ("مبيعات نقدية", syp_ar!("3.00")),
+                ("المفروض أن يكون في الصندوق", syp_ar!("53.00")),
+                ("المعدود", syp_ar!("53.00")),
+                ("الفرق", syp_ar!("0.00")),
             ],
         ),
         (
@@ -1524,7 +1539,7 @@ fn arabic_shop_renders_and_prints_all_five_document_kinds_with_exact_numbers_and
             vec![
                 ("الزبون", "سامي منصور"),
                 ("الهاتف", "0933112233"),
-                ("المستحق الآن", "0.50"),
+                ("المستحق الآن", syp_ar!("0.50")),
             ],
         ),
         (
@@ -1534,13 +1549,13 @@ fn arabic_shop_renders_and_prints_all_five_document_kinds_with_exact_numbers_and
                 ("من", "15/06/2026"),
                 ("إلى", "15/06/2026"),
                 ("وقت الطباعة", "15/06/2026 12:30"),
-                ("إجمالي المبيعات", "7.00"),
-                ("نقدي", "3.00"),
-                ("بطاقة", "0.00"),
-                ("دفع لاحقاً", "4.00"),
-                ("قيمة المرتجعات", "3.50"),
-                ("تخفيض الدين", "3.50"),
-                ("صافي المبيعات", "3.50"),
+                ("إجمالي المبيعات", syp_ar!("7.00")),
+                ("نقدي", syp_ar!("3.00")),
+                ("بطاقة", syp_ar!("0.00")),
+                ("دفع لاحقاً", syp_ar!("4.00")),
+                ("قيمة المرتجعات", syp_ar!("3.50")),
+                ("تخفيض الدين", syp_ar!("3.50")),
+                ("صافي المبيعات", syp_ar!("3.50")),
             ],
         ),
     ];
@@ -1712,10 +1727,10 @@ fn a_return_on_credit_is_printed_on_both_statements_and_the_totals_add_up() {
             row_tuple("Customer", "Ali", false),
             row_tuple(&format!("22/11/2026 13:00 Debt #{order}"), "100.00", false),
             row_tuple(&format!("22/11/2026 14:00 Return #{order}"), "-40.00", false),
-            row_tuple("Total debts", "100.00", false),
-            row_tuple("Total paid", "0.00", false),
-            row_tuple("Total returned", "40.00", false),
-            row_tuple("Owes now", "60.00", true),
+            row_tuple("Total debts", syp_en!("100.00"), false),
+            row_tuple("Total paid", syp_en!("0.00"), false),
+            row_tuple("Total returned", syp_en!("40.00"), false),
+            row_tuple("Owes now", syp_en!("60.00"), true),
         ]
     );
 
@@ -1766,10 +1781,10 @@ fn a_cancelled_credit_sale_with_a_payment_prints_all_lines_and_counts_none_on_bo
                 "-70.00",
                 false
             ),
-            row_tuple("Total debts", "0.00", false),
-            row_tuple("Total paid", "0.00", false),
-            row_tuple("Total returned", "0.00", false),
-            row_tuple("Owes now", "0.00", true),
+            row_tuple("Total debts", syp_en!("0.00"), false),
+            row_tuple("Total paid", syp_en!("0.00"), false),
+            row_tuple("Total returned", syp_en!("0.00"), false),
+            row_tuple("Owes now", syp_en!("0.00"), true),
         ]
     );
 
@@ -1818,10 +1833,10 @@ fn an_arabic_statement_names_the_return_and_keeps_its_order_number_left_to_right
                 "-40.00",
                 false
             ),
-            row_tuple("إجمالي الديون", "100.00", false),
-            row_tuple("إجمالي المدفوع", "0.00", false),
-            row_tuple("إجمالي المرتجع", "40.00", false),
-            row_tuple("المستحق الآن", "60.00", true),
+            row_tuple("إجمالي الديون", syp_ar!("100.00"), false),
+            row_tuple("إجمالي المدفوع", syp_ar!("0.00"), false),
+            row_tuple("إجمالي المرتجع", syp_ar!("40.00"), false),
+            row_tuple("المستحق الآن", syp_ar!("60.00"), true),
         ]
     );
 }

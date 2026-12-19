@@ -334,7 +334,8 @@ fn imported_sale_collections_stay_off_checkout_reports_and_receipts() {
         .iter()
         .find(|line| line["type"] == "row" && line["label"] == paid_label)
         .unwrap();
-    assert_eq!(paid["value"], "4.00");
+    // A total-type line names the currency: the number isolated, then the symbol.
+    assert_eq!(paid["value"], "\u{200F}\u{2066}4.00\u{2069} ل.س");
 }
 
 #[test]

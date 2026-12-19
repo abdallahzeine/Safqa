@@ -608,15 +608,20 @@ pub struct CashMovementCreated {
     pub movement: RegisterMovement,
     pub duplicate: bool,
 }
+/// What the sales of the period that were not cancelled came to. `total_items_sold` is net: the
+/// units sold less the units returned (so it is below zero when the period only holds returns of
+/// earlier sales, as `net_sales` can be). `total_remaining` is what those sales still leave
+/// owing, less what their returns took off the debt.
 #[derive(Debug, Serialize)]
 pub struct SalesSummary {
     pub total_sales: String,
     pub order_count: u64,
     pub average_order: String,
-    pub total_items_sold: u64,
+    pub total_items_sold: i64,
     pub total_paid: String,
     pub total_remaining: String,
 }
+/// The sales that were cancelled, counted apart: they are not in any other total.
 #[derive(Debug, Serialize)]
 pub struct CancelledTotals {
     pub count: u64,
@@ -1240,8 +1245,8 @@ pub struct SaleFilter {
     pub offset: Option<serde_json::Value>,
 }
 /// One page of sales. `summary` is on the first page only (`offset` 0) and covers every sale
-/// the filters find, not just the page: the sales History counts and adds up, which leaves out
-/// an old cancelled sale that has no cancel record (the rule the report uses).
+/// the filters find, not just the page. It follows the report's rule: a cancelled sale, old or
+/// new, is not an order and adds no revenue; it is counted in `cancelled` instead.
 #[derive(Debug, Serialize)]
 pub struct SalesPage {
     #[serde(flatten)]
@@ -1252,6 +1257,7 @@ pub struct SalesPage {
 pub struct SalesListSummary {
     pub order_count: u64,
     pub total_sales: String,
+    pub cancelled: CancelledTotals,
 }
 /// Which document `document_get` builds.
 #[derive(Debug, Clone, Copy, Deserialize)]

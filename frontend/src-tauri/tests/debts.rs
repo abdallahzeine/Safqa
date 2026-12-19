@@ -135,10 +135,10 @@ fn correcting_a_manual_debt_preserves_the_payment_and_statement_after_restart() 
             {"type": "row", "label": "22/11/2026 13:00 دين", "value": "45.25", "bold": false},
             {"type": "row", "label": "23/11/2026 14:30 دفعة", "value": "20.00", "bold": false},
             {"type": "rule"},
-            {"type": "row", "label": "إجمالي الديون", "value": "45.25", "bold": false},
-            {"type": "row", "label": "إجمالي المدفوع", "value": "20.00", "bold": false},
-            {"type": "row", "label": "إجمالي المرتجع", "value": "0.00", "bold": false},
-            {"type": "row", "label": "المستحق الآن", "value": "25.25", "bold": true},
+            {"type": "row", "label": "إجمالي الديون", "value": "\u{200F}\u{2066}45.25\u{2069} ل.س", "bold": false},
+            {"type": "row", "label": "إجمالي المدفوع", "value": "\u{200F}\u{2066}20.00\u{2069} ل.س", "bold": false},
+            {"type": "row", "label": "إجمالي المرتجع", "value": "\u{200F}\u{2066}0.00\u{2069} ل.س", "bold": false},
+            {"type": "row", "label": "المستحق الآن", "value": "\u{200F}\u{2066}25.25\u{2069} ل.س", "bold": true},
             {"type": "rule"},
             {"type": "text", "text": "شكراً لكم", "align": "center", "size": "normal", "bold": false},
         ]})
@@ -1206,7 +1206,7 @@ fn two_customers_with_same_name_are_distinguished_by_phone_and_keep_separate_bal
     let stmt2 = doc_text(&statement2);
     assert_eq!(find_row(&statement2, "Phone"), Some("079222222"), "{stmt2}");
     // The 25.00 debt line alone would also show "25.00": the total is read from its own row.
-    assert_eq!(find_row(&statement2, "Owes now"), Some("25.00"), "{stmt2}");
+    assert_eq!(find_row(&statement2, "Owes now"), Some("25.00 SYP"), "{stmt2}");
     assert!(!stmt2.contains("10.00"), "statement shows the other customer's 10.00 debt:\n{stmt2}");
     assert!(!stmt2.contains("079111111"), "statement leaked other customer's phone:\n{stmt2}");
 }
@@ -1284,7 +1284,7 @@ fn editing_customer_updates_debts_and_statements_without_rewriting_old_sale_rece
     assert!(stmt.contains("Sami Haddad"), "statement missing updated name:\n{stmt}");
     assert!(stmt.contains("079999888"), "statement missing updated phone:\n{stmt}");
     // 12.00 sale debt + 8.00 manual debt; the total is read from its own row.
-    assert_eq!(find_row(&statement, "Owes now"), Some("20.00"), "{stmt}");
+    assert_eq!(find_row(&statement, "Owes now"), Some("20.00 SYP"), "{stmt}");
 
     // Old sale receipt keeps the customer name and phone frozen at sale time.
     let old_receipt = doc_text(

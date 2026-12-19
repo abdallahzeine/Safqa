@@ -359,8 +359,9 @@ test('client contract: history cancellation and the day report send the order an
     period_label: 'custom',
     from_date: '2026-11-21T21:00:00.000000Z',
     to_date: '2026-11-22T20:59:59.999999Z',
+    // Net units: the one returned (of a sale from before) is below zero, as the net sales are.
     summary: {
-      total_sales: '0.00', order_count: 0, average_order: '0.00', total_items_sold: 0,
+      total_sales: '0.00', order_count: 0, average_order: '0.00', total_items_sold: -1,
       total_paid: '0.00', total_remaining: '0.00',
     },
     cancelled: { count: 1, total: '10.00' },
@@ -381,7 +382,10 @@ test('client contract: history cancellation and the day report send the order an
   const cancelResult = { sale: { ...sale, is_cancelled: true }, return_entry: null, duplicate: true }
 
   fake.reply('operation_lookup', { state: 'committed', command: 'sale_create', result: foundAgain })
-  const firstPage = { rows: [sale], next_offset: null, summary: { order_count: 1, total_sales: '10.00' } }
+  const firstPage = {
+    rows: [sale], next_offset: null,
+    summary: { order_count: 1, total_sales: '10.00', cancelled: { count: 0, total: '0.00' } },
+  }
   fake.reply('sales_list', firstPage)
   fake.reply('sale_cancel', cancelResult)
   fake.reply('sales_report', report)

@@ -394,7 +394,8 @@ const salesReport = z.strictObject({
     total_sales: wireMoneySchema,
     order_count: count,
     average_order: wireMoneySchema,
-    total_items_sold: count,
+    // Net: the units sold less the units returned, so it can be below zero (like the net sales).
+    total_items_sold: z.int(),
     total_paid: wireMoneySchema,
     total_remaining: wireMoneySchema,
   }),
@@ -674,8 +675,9 @@ const saleFilter = period.safeExtend({
   ...paging,
 })
 // `summary` covers every sale the filters find. It comes with the first page and is null after.
+// A cancelled sale is not an order and adds no revenue; `cancelled` counts those, as the report does.
 const salesPage = page(sale).extend({
-  summary: z.strictObject({ order_count: uint32, total_sales: wireMoneySchema }).nullable(),
+  summary: z.strictObject({ order_count: uint32, total_sales: wireMoneySchema, cancelled: countAndTotal }).nullable(),
 })
 const saleLine = z.strictObject({
   variant: idSchema,

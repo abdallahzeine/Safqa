@@ -314,19 +314,27 @@ fn an_owner_returns_part_of_a_sale_debt_first_and_refunds_only_the_remainder() {
         shop.call("debt_get", json!({"id": debt})).unwrap()["status"],
         "paid"
     );
+    // The sale's own day keeps its revenue and its items: the return is counted the next day. Only
+    // what the sale still owes went down, by the 25.00 of debt the return reduced.
+    assert_eq!(original_report["summary"]["total_remaining"], "25.00");
+    let mut after_return = original_report["summary"].clone();
+    after_return["total_remaining"] = json!("0.00");
     assert_eq!(
         shop.call(
             "sales_report",
             json!({"from_date": "2026-11-22", "to_date": "2026-11-22"})
         )
         .unwrap()["summary"],
-        original_report["summary"]
+        after_return
     );
     let report = shop.today_report();
     assert_eq!(report["returns"]["count"], 1);
     assert_eq!(report["returns"]["total"], "30.00");
     assert_eq!(report["net_sales"], "-30.00");
     assert_eq!(report["best_sellers"][0]["quantity_sold"], -3);
+    // Items sold are net: nothing was sold this day and three were taken back.
+    assert_eq!(report["summary"]["order_count"], 0);
+    assert_eq!(report["summary"]["total_items_sold"], -3);
     let audit = shop
         .rows("audit_list", json!({"action": "return"}))
         .unwrap();
@@ -379,17 +387,25 @@ fn an_owner_returns_part_of_a_sale_debt_first_and_refunds_only_the_remainder() {
         .unwrap();
     assert_eq!(cancelled["return_entry"]["refund_card"], "10.00");
     assert_eq!(cancelled["sale"]["is_cancelled"], true);
+    // The sale is cancelled now, so it is no sale: not on its own day, and neither the return
+    // made on it nor the cancel counts as a return on the day they were made.
     let today = shop.today_report();
-    assert_eq!(today["net_sales"], "-40.00");
-    assert_eq!(today["cancelled"], json!({"count": 1, "total": "10.00"}));
-    assert_eq!(
-        shop.call(
+    assert_eq!(today["net_sales"], "0.00");
+    assert_eq!(today["returns"]["count"], 0);
+    assert_eq!(today["summary"]["total_items_sold"], 0);
+    assert_eq!(today["best_sellers"], json!([]));
+    assert_eq!(today["cancelled"], json!({"count": 0, "total": "0.00"}));
+    let sale_day = shop
+        .call(
             "sales_report",
-            json!({"from_date": "2026-11-22", "to_date": "2026-11-22"})
+            json!({"from_date": "2026-11-22", "to_date": "2026-11-22"}),
         )
-        .unwrap()["cancelled"]["count"],
-        0
-    );
+        .unwrap();
+    assert_eq!(sale_day["cancelled"], json!({"count": 1, "total": "40.00"}));
+    assert_eq!(sale_day["summary"]["order_count"], 0);
+    assert_eq!(sale_day["summary"]["total_sales"], "0.00");
+    assert_eq!(sale_day["summary"]["total_items_sold"], 0);
+    assert_eq!(sale_day["summary"]["total_remaining"], "0.00");
 }
 
 #[test]
@@ -452,11 +468,16 @@ fn a_return_splits_cash_and_card_and_refuses_to_overdraw_the_drawer() {
             .len(),
         2
     );
+    // The sale ended up cancelled, so neither the part returned first nor the cancel is a return in
+    // the report. The refunds are in the drawer (checked above).
     let report = shop.today_report();
-    assert_eq!(report["returns"]["cash"], "12.00");
-    assert_eq!(report["returns"]["card"], "8.00");
-    assert_eq!(report["returns"]["debt_reduced"], "10.00");
+    assert_eq!(report["returns"]["count"], 0);
+    assert_eq!(report["returns"]["cash"], "0.00");
+    assert_eq!(report["returns"]["card"], "0.00");
+    assert_eq!(report["returns"]["debt_reduced"], "0.00");
     assert_eq!(report["net_sales"], "0.00");
+    assert_eq!(report["summary"]["total_remaining"], "0.00");
+    assert_eq!(report["cancelled"], json!({"count": 1, "total": "30.00"}));
 }
 
 #[test]

@@ -35,6 +35,19 @@ pub(crate) fn paper_width(connection: &Connection) -> Result<&'static str> {
     })
 }
 
+/// The saved currency setting as it is now, for documents. Missing is empty; the document
+/// builders read an empty currency as SYP, like the screen.
+pub(crate) fn shop_currency(connection: &Connection) -> Result<String> {
+    Ok(connection
+        .query_row(
+            "SELECT value FROM settings WHERE key = 'currency'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?
+        .unwrap_or_default())
+}
+
 /// The shop's time zone and day end. A missing or invalid value reads as its default.
 pub(crate) fn shop_clock(connection: &Connection) -> Result<ShopClock> {
     let value = |key: &str| -> Result<Option<String>> {

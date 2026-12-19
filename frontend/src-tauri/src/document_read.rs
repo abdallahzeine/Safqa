@@ -86,6 +86,9 @@ pub fn document_with<T>(
     let language = language_of(&shop_language(&transaction)?);
     let clock = settings::shop_clock(&transaction)?;
     let zone = clock.zone;
+    // The currency as it is now. A saved receipt text keeps the shop's words, not the currency,
+    // so a reprint names the currency of the day it is printed.
+    let currency = settings::shop_currency(&transaction)?;
     let [name, header, footer] = receipt_settings(&transaction, &store.paths)?;
     let today = ShopText {
         name,
@@ -116,7 +119,7 @@ pub fn document_with<T>(
                 customer: customer.as_deref(),
                 paid,
             };
-            documents::receipt_doc(&receipt, &shop, language, zone)?
+            documents::receipt_doc(&receipt, &shop, language, &currency, zone)?
         }
         DocumentKind::ReturnReceipt => {
             let id = required_id(input)?;
@@ -150,7 +153,7 @@ pub fn document_with<T>(
                 cashier: cashier.as_deref(),
                 customer: customer.as_deref(),
             };
-            documents::return_doc(&receipt, &shop, language, zone)?
+            documents::return_doc(&receipt, &shop, language, &currency, zone)?
         }
         DocumentKind::Closeout => {
             let (session, summary) = session_with_summary(&transaction, required_id(input)?)?
@@ -158,7 +161,7 @@ pub fn document_with<T>(
             if matches!(session.status, RegisterStatus::Open) && !actor.is_admin {
                 return Err(ApiError::new("forbidden", "Owner permission is required."));
             }
-            documents::closeout_doc(&session, &summary, &today, language, zone)?
+            documents::closeout_doc(&session, &summary, &today, language, &currency, zone)?
         }
         DocumentKind::Statement => {
             let ledger = project_customer_ledger(
@@ -166,7 +169,7 @@ pub fn document_with<T>(
                 input.customer_id,
                 input.customer.as_deref().unwrap_or_default(),
             )?;
-            documents::statement_doc(&ledger, &today, language, zone)?
+            documents::statement_doc(&ledger, &today, language, &currency, zone)?
         }
         DocumentKind::Report => {
             let scope = ReportInput {
@@ -177,7 +180,7 @@ pub fn document_with<T>(
                 shift_id: input.shift_id,
             };
             let report = report_for(&transaction, &scope, now, clock)?;
-            documents::report_doc(&report, &today, language, zone, now)?
+            documents::report_doc(&report, &today, language, &currency, zone, now)?
         }
         DocumentKind::Test => documents::test_doc(
             &today.name,

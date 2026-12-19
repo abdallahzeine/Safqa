@@ -447,23 +447,22 @@ fn every_ordering_gives_the_same_sequence_page_by_page_as_in_one_piece() {
     }
 }
 
-/// What History used to add up from the rows it had loaded: every sale except a cancelled one
-/// that has no cancel record. Returns the count and the total in cents.
-fn client_sums(rows: &Value) -> (u64, i64) {
-    let mut count = 0;
-    let mut cents = 0;
+/// What History's rows add up to by hand: the sales that were not cancelled are the orders and
+/// the revenue, and the cancelled ones, however they were cancelled, are counted apart. Returns
+/// the count and the total in cents of each: (kept, cancelled).
+fn client_sums(rows: &Value) -> ((u64, i64), (u64, i64)) {
+    let mut kept = (0, 0);
+    let mut cancelled = (0, 0);
     for sale in rows.as_array().expect("sales") {
-        let cancel_record = sale["returns"]
-            .as_array()
-            .expect("returns")
-            .iter()
-            .any(|entry| entry["is_cancel"] == true);
-        if sale["is_cancelled"] == false || cancel_record {
-            count += 1;
-            cents += sale["total"].as_str().unwrap().replace('.', "").parse::<i64>().unwrap();
-        }
+        let sums = if sale["is_cancelled"] == true { &mut cancelled } else { &mut kept };
+        sums.0 += 1;
+        sums.1 += sale["total"].as_str().unwrap().replace('.', "").parse::<i64>().unwrap();
     }
-    (count, cents)
+    (kept, cancelled)
+}
+
+fn money_text(cents: i64) -> String {
+    format!("{}.{:02}", cents / 100, cents % 100)
 }
 
 #[test]
@@ -490,9 +489,13 @@ fn the_first_page_summary_covers_the_whole_filtered_list_and_later_pages_have_no
     shop.start();
     shop.login(OWNER, OWNER_PASSWORD);
 
-    // Every sale but #6 counts, a cancelled #5 included, as the report counts them.
+    // Only #1 to #4 are orders and revenue, as the report counts them. #5 (cancelled now) and #6
+    // (an old cancelled sale) are not sales: they are two cancelled orders, 110.00 between them.
     let everything = shop.call("sales_list", json!({"limit": 2})).unwrap();
-    assert_eq!(everything["summary"], json!({"order_count": 5, "total_sales": "150.00"}));
+    assert_eq!(
+        everything["summary"],
+        json!({"order_count": 4, "total_sales": "100.00", "cancelled": {"count": 2, "total": "110.00"}})
+    );
     assert_eq!(order_numbers_of(&everything["rows"]), vec![6, 5]);
     assert_eq!(everything["next_offset"], 2);
 
@@ -513,13 +516,16 @@ fn the_first_page_summary_covers_the_whole_filtered_list_and_later_pages_have_no
                 all
             })
             .unwrap();
-        let (count, cents) = client_sums(&all);
+        let ((count, cents), (cancelled_count, cancelled_cents)) = client_sums(&all);
         let mut small = filter.clone();
         small["limit"] = json!(1);
         let first = shop.call("sales_list", small.clone()).unwrap();
         assert_eq!(
             first["summary"],
-            json!({"order_count": count, "total_sales": format!("{}.{:02}", cents / 100, cents % 100)}),
+            json!({
+                "order_count": count, "total_sales": money_text(cents),
+                "cancelled": {"count": cancelled_count, "total": money_text(cancelled_cents)}
+            }),
             "summary for {filter}"
         );
         // Later pages carry none.
@@ -532,12 +538,25 @@ fn the_first_page_summary_covers_the_whole_filtered_list_and_later_pages_have_no
     let none = shop.call("sales_list", json!({"search": "no-such-match"})).unwrap();
     assert_eq!(
         none,
-        json!({"rows": [], "next_offset": null, "summary": {"order_count": 0, "total_sales": "0.00"}})
+        json!({
+            "rows": [], "next_offset": null,
+            "summary": {"order_count": 0, "total_sales": "0.00", "cancelled": {"count": 0, "total": "0.00"}}
+        })
     );
-    // Only the old cancelled sale found: it is listed, and it adds nothing to the summary.
+    // Only the old cancelled sale found: it is listed, it adds nothing to the orders and revenue,
+    // and it is one cancelled order, exactly as a sale cancelled now (#5) is.
     let only_old = shop.call("sales_list", json!({"search": "6"})).unwrap();
     assert_eq!(order_numbers_of(&only_old["rows"]), vec![6]);
-    assert_eq!(only_old["summary"], json!({"order_count": 0, "total_sales": "0.00"}));
+    assert_eq!(
+        only_old["summary"],
+        json!({"order_count": 0, "total_sales": "0.00", "cancelled": {"count": 1, "total": "60.00"}})
+    );
+    let only_new = shop.call("sales_list", json!({"search": "5"})).unwrap();
+    assert_eq!(order_numbers_of(&only_new["rows"]), vec![5]);
+    assert_eq!(
+        only_new["summary"],
+        json!({"order_count": 0, "total_sales": "0.00", "cancelled": {"count": 1, "total": "50.00"}})
+    );
 }
 
 #[test]
@@ -570,7 +589,7 @@ fn history_search_folds_arabic_customer_names_for_rows_and_summary() {
     assert_eq!(order_numbers_of(&found["rows"]), vec![1]);
     assert_eq!(
         found["summary"],
-        json!({"order_count": 1, "total_sales": "10.00"})
+        json!({"order_count": 1, "total_sales": "10.00", "cancelled": {"count": 0, "total": "0.00"}})
     );
 
     let found_tatweel = shop
@@ -579,7 +598,7 @@ fn history_search_folds_arabic_customer_names_for_rows_and_summary() {
     assert_eq!(order_numbers_of(&found_tatweel["rows"]), vec![1]);
     assert_eq!(
         found_tatweel["summary"],
-        json!({"order_count": 1, "total_sales": "10.00"})
+        json!({"order_count": 1, "total_sales": "10.00", "cancelled": {"count": 0, "total": "0.00"}})
     );
 
     // Phone, order number, and cashier search stay unchanged.
@@ -623,7 +642,7 @@ fn assert_finds_only(shop: &mut Shop, search: &str, order: i64, total: &str) -> 
     );
     assert_eq!(
         page["summary"],
-        json!({"order_count": 1, "total_sales": total}),
+        json!({"order_count": 1, "total_sales": total, "cancelled": {"count": 0, "total": "0.00"}}),
         "summary for {search:?}"
     );
     page["rows"][0].clone()

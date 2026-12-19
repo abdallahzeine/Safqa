@@ -6,8 +6,8 @@ use rusqlite::{Row, Statement, Transaction, TransactionBehavior, params};
 use crate::{
     checkout::check_tender,
     dto::{
-        Id, MAX_SAFE_ID, Method, OperationResult, Page, Paging, Sale, SaleFilter, SaleItem,
-        SalePayment, SaleStatus, SalesListSummary, SalesPage,
+        CancelledTotals, Id, MAX_SAFE_ID, Method, OperationResult, Page, Paging, Sale,
+        SaleFilter, SaleItem, SalePayment, SaleStatus, SalesListSummary, SalesPage,
     },
     error::{ApiError, Result},
     money::{Money, format_cents},
@@ -46,18 +46,21 @@ fn sale_filters() -> String {
     )
 }
 
-// A sale counts unless it is cancelled and has no cancel record (an old cancelled sale): the
-// rule of the sales report, and the one History used on the rows it had loaded.
-const SALE_COUNTS: &str =
-    "(s.is_cancelled=0 OR EXISTS(SELECT 1 FROM sale_returns r WHERE r.sale_id=s.id AND r.is_cancel=1))";
+// A cancelled sale is not a sale, however it was cancelled (an old one has no cancel record, a new
+// one has): the rule of the sales report. It is not an order and adds no revenue. It is counted
+// apart, with what it came to, as the report's cancelled orders are.
+const SALE_COUNTS: &str = "s.is_cancelled=0";
 
-// The count of every sale the filters find, how many of them count, and what those add up to.
+// The count of every sale the filters find, how many of them count and what those add up to, and
+// how many were cancelled and what those came to.
 fn summary_sql() -> String {
     let filters = sale_filters();
     format!(
         "SELECT COUNT(*),
                 COALESCE(SUM(CASE WHEN {SALE_COUNTS} THEN 1 END), 0),
-                COALESCE(SUM(CASE WHEN {SALE_COUNTS} THEN s.total_cents END), 0)
+                COALESCE(SUM(CASE WHEN {SALE_COUNTS} THEN s.total_cents END), 0),
+                COALESCE(SUM(CASE WHEN {SALE_COUNTS} THEN 0 ELSE 1 END), 0),
+                COALESCE(SUM(CASE WHEN {SALE_COUNTS} THEN 0 ELSE s.total_cents END), 0)
          FROM sales s LEFT JOIN users u ON u.id=s.created_by
          WHERE {filters}"
     )
@@ -127,13 +130,24 @@ pub fn sales_list(
                 search,
                 input.on_credit,
             ],
-            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?)),
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, i64>(3)?,
+                    row.get::<_, i64>(4)?,
+                ))
+            },
         )?;
-        let (found, counted, total_cents) = totals;
-        let order_count = u64::try_from(counted).map_err(|_| storage_error())?;
+        let (found, counted, total_cents, cancelled, cancelled_cents) = totals;
         let summary = SalesListSummary {
-            order_count,
+            order_count: u64::try_from(counted).map_err(|_| storage_error())?,
             total_sales: format_cents(i128::from(total_cents)),
+            cancelled: CancelledTotals {
+                count: u64::try_from(cancelled).map_err(|_| storage_error())?,
+                total: format_cents(i128::from(cancelled_cents)),
+            },
         };
         (Some(summary), found > 0)
     } else {

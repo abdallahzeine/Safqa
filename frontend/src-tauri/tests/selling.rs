@@ -253,8 +253,9 @@ fn a_cashier_recovers_a_lost_checkout_after_restart_and_the_owner_refunds_it_onc
     let report = shop
         .call("sales_report", json!({"preset": "allTime"}))
         .unwrap();
-    assert_eq!(report["summary"]["order_count"], 1);
-    assert_eq!(report["summary"]["total_sales"], "7.05");
+    // A cancelled sale is not a sale: it is counted only as cancelled.
+    assert_eq!(report["summary"]["order_count"], 0);
+    assert_eq!(report["summary"]["total_sales"], "0.00");
     assert_eq!(report["net_sales"], "0.00");
     assert_eq!(report["cancelled"], json!({"count": 1, "total": "7.05"}));
 }

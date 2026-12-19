@@ -249,13 +249,13 @@
           "bold": true,
           "label": "قيمة المرتجعات",
           "type": "row",
-          "value": "2.35"
+          "value": "‏⁦2.35⁩ ل.س"
         },
         {
           "bold": false,
           "label": "المبالغ المستردة نقداً",
           "type": "row",
-          "value": "2.35"
+          "value": "‏⁦2.35⁩ ل.س"
         },
         {
           "type": "rule"
@@ -748,32 +748,21 @@
         }
       ],
       "summary": {
-        "order_count": 2,
-        "total_sales": "14.10"
+        "cancelled": {
+          "count": 1,
+          "total": "7.05"
+        },
+        "order_count": 1,
+        "total_sales": "7.05"
       }
     },
     "sales_report": {
       "best_sellers": [],
-      "by_cashier": [
-        {
-          "card_refunded": "0.00",
-          "card_taken": "0.00",
-          "cash_refunded": "7.05",
-          "cash_taken": "7.05",
-          "order_count": 1,
-          "return_count": 2,
-          "returns_total": "7.05",
-          "total_sales": "7.05",
-          "user_id": 1,
-          "username": "owner"
-        }
-      ],
-      "by_status": {
-        "paid": "7.05"
-      },
+      "by_cashier": [],
+      "by_status": {},
       "cancelled": {
         "count": 1,
-        "total": "4.70"
+        "total": "7.05"
       },
       "cashier": null,
       "cashiers": [
@@ -796,26 +785,26 @@
       "period_label": "today",
       "returns": {
         "card": "0.00",
-        "cash": "7.05",
-        "count": 2,
+        "cash": "0.00",
+        "count": 0,
         "debt_reduced": "0.00",
         "other": "0.00",
-        "total": "7.05"
+        "total": "0.00"
       },
       "shift": null,
       "split": {
         "card": "0.00",
-        "cash": "7.05",
+        "cash": "0.00",
         "other": "0.00",
         "pay_later": "0.00"
       },
       "summary": {
-        "average_order": "7.05",
-        "order_count": 1,
-        "total_items_sold": 3,
-        "total_paid": "7.05",
+        "average_order": "0.00",
+        "order_count": 0,
+        "total_items_sold": 0,
+        "total_paid": "0.00",
         "total_remaining": "0.00",
-        "total_sales": "7.05"
+        "total_sales": "0.00"
       },
       "to_date": "2026-11-29T20:59:59.999999Z"
     },

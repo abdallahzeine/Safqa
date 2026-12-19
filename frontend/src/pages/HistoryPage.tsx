@@ -170,8 +170,12 @@ export default function HistoryPage({ openPrinterSettings }: PrinterSettingsLink
 
       {dateParams && (
         <Stats>
+          {/* A cancelled sale is not an order and adds no revenue, as in Reports. They are counted apart. */}
           <Stat title={t.dashboard.totalOrders} value={summary ? summary.order_count : '—'} />
           <Stat title={t.dashboard.totalRevenue} value={summary ? money(summary.total_sales) : '—'} tone="text-primary" />
+          {summary && summary.cancelled.count > 0 && (
+            <Stat title={t.reports.cancelledOrders} value={summary.cancelled.count} desc={money(summary.cancelled.total)} tone="text-error" />
+          )}
         </Stats>
       )}
 

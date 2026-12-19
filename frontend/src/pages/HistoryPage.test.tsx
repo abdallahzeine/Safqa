@@ -6,7 +6,7 @@ import { en } from '../i18n/en'
 import HistoryPage from './HistoryPage'
 
 // The page reads its sales from the paged loader. These tests give it two sales and look at what it draws.
-const shown = vi.hoisted(() => ({ rows: [] as unknown[] }))
+const shown = vi.hoisted(() => ({ rows: [] as unknown[], first: null as unknown }))
 
 vi.mock('../auth/AuthContext', () => ({ useAuth: () => ({ isAdmin: false, recorder: null }) }))
 vi.mock('../components/PendingBanner', () => ({
@@ -21,7 +21,7 @@ vi.mock('../settings/ShopSettingsProvider', () => ({ useShopSettings: () => ({ s
 vi.mock('../hooks', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../hooks')>()),
   usePagedLoad: () => ({
-    rows: shown.rows, first: null, nextOffset: null, loading: false, loadingMore: false, error: null,
+    rows: shown.rows, first: shown.first, nextOffset: null, loading: false, loadingMore: false, error: null,
     loadMore: async () => {}, reload: async () => {},
   }),
 }))
@@ -112,8 +112,48 @@ test('a credit sale that is not paid yet still shows Pay later or Part paid', ()
   expect(methodBadge(html, 2).text).toBe('Part paid')
 })
 
+// The figures above the list: title, value and the small line under it, in the order they are drawn.
+function figures(html: string): Array<{ title: string; value: string; desc: string | undefined }> {
+  const stat = /<div class="stat-title">([^<]*)<\/div><div class="stat-value[^"]*">([^<]*)<\/div>(?:<div class="stat-desc">([^<]*)<\/div>)?/g
+  return [...html.matchAll(stat)].map(([, title, value, desc]) => ({ title, value, desc }))
+}
+
+function summaryOf(order_count: number, total_sales: string, cancelled: { count: number; total: string }) {
+  return { rows: [], next_offset: null, summary: { order_count, total_sales, cancelled } }
+}
+
+test('a cancelled sale is no order and no revenue, and the cancelled ones are counted on their own', () => {
+  shown.rows = [makeSale(1, { is_cancelled: true, total: '50.00' })]
+  shown.first = summaryOf(0, '0.00', { count: 1, total: '50.00' })
+
+  expect(figures(page())).toEqual([
+    { title: 'Orders', value: '0', desc: undefined },
+    { title: 'Total revenue', value: '0.00 USD', desc: undefined },
+    { title: 'Cancelled orders', value: '1', desc: '50.00 USD' },
+  ])
+})
+
+test('with a sale kept and one cancelled, the orders and the revenue are the kept one', () => {
+  shown.rows = [makeSale(1, { total: '150.00' }), makeSale(2, { is_cancelled: true, total: '30.00' })]
+  shown.first = summaryOf(1, '150.00', { count: 1, total: '30.00' })
+
+  expect(figures(page())).toEqual([
+    { title: 'Orders', value: '1', desc: undefined },
+    { title: 'Total revenue', value: '150.00 USD', desc: undefined },
+    { title: 'Cancelled orders', value: '1', desc: '30.00 USD' },
+  ])
+})
+
+test('when nothing was cancelled there is no cancelled figure', () => {
+  shown.rows = [makeSale(1, { total: '150.00' })]
+  shown.first = summaryOf(1, '150.00', { count: 0, total: '0.00' })
+
+  expect(figures(page()).map(({ title }) => title)).toEqual(['Orders', 'Total revenue'])
+})
+
 test('the filter list offers Debt paid off right after Part paid', () => {
   shown.rows = []
+  shown.first = null
 
   const html = page()
 

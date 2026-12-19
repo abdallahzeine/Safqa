@@ -1063,8 +1063,9 @@ fn restore_preview_shows_the_same_date_name_and_counts_from_settings_first_open_
     let report = recovery_shop
         .call("sales_report", json!({"preset": "allTime"}))
         .unwrap();
-    assert_eq!(report["summary"]["order_count"], 4);
-    assert_eq!(report["summary"]["total_sales"], "300.00");
+    // Four sales, one of them cancelled: the cancelled one is no order and adds no revenue.
+    assert_eq!(report["summary"]["order_count"], 3);
+    assert_eq!(report["summary"]["total_sales"], "250.00");
     assert_eq!(report["net_sales"], "250.00");
     assert_eq!(report["cancelled"], json!({"count": 1, "total": "50.00"}));
     let accounts = recovery_shop

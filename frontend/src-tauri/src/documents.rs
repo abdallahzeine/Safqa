@@ -10,7 +10,7 @@ use chrono_tz::Tz;
 use serde::Serialize;
 
 use crate::{
-    document_format::{money_text, time_text},
+    document_format::{currency_label, money_text, money_with_currency, time_text},
     document_texts::{Texts, texts},
     dto::{
         CustomerLedger, DebtStatus, Language, LedgerEntry, Method, RegisterSession, RegisterStatus,
@@ -82,14 +82,28 @@ pub struct ReceiptSale<'a> {
     pub paid: Money,
 }
 
-// Collects lines in order.
+// Collects lines in order, and writes amounts in the shop's currency.
 struct Builder {
     lines: Vec<Line>,
+    language: Language,
+    // The shop's currency as this document's language names it ("SYP", "ل.س").
+    currency: String,
 }
 
 impl Builder {
-    fn new() -> Self {
-        Self { lines: Vec::new() }
+    // `currency` is the saved currency setting; an empty one reads as SYP.
+    fn new(language: Language, currency: &str) -> Self {
+        Self {
+            lines: Vec::new(),
+            language,
+            currency: currency_label(currency, language),
+        }
+    }
+
+    // A wire amount with the currency, for a total-type line. Item and statement entry lines
+    // stay bare numbers (`money_text`) so they never wrap on narrow paper.
+    fn money(&self, wire: &str) -> String {
+        money_with_currency(wire, &self.currency, self.language)
     }
 
     fn text(&mut self, text: &str, align: Align, size: Size, bold: bool) {
@@ -183,11 +197,12 @@ pub fn receipt_doc(
     receipt: &ReceiptSale<'_>,
     shop: &ShopText,
     language: Language,
+    currency: &str,
     zone: Tz,
 ) -> Result<Doc> {
     let sale = receipt.sale;
     let t = texts(language);
-    let mut b = Builder::new();
+    let mut b = Builder::new(language, currency);
     b.head(shop);
     if sale.is_cancelled {
         b.text(t.cancelled, Align::Center, Size::Normal, true);
@@ -202,21 +217,21 @@ pub fn receipt_doc(
         item_lines(&mut b, item, item.quantity, item.line_total);
     }
     b.rule();
-    b.row(t.total, money_text(&sale.total.to_string()), true);
+    b.row(t.total, b.money(&sale.total.to_string()), true);
 
     // What each method paid at checkout, the cash handed over and its change, then the rest.
     if receipt.paid != Money::ZERO {
         b.row(
             paid_text(t, sale.method),
-            money_text(&receipt.paid.to_string()),
+            b.money(&receipt.paid.to_string()),
             false,
         );
     }
     if let (Method::Cash, Some(received), Some(change)) =
         (sale.method, sale.cash_received, sale.change)
     {
-        b.row(t.cash_received, money_text(&received.to_string()), false);
-        b.row(t.change, money_text(&change.to_string()), false);
+        b.row(t.cash_received, b.money(&received.to_string()), false);
+        b.row(t.change, b.money(&change.to_string()), false);
     }
     let owed_cents = i128::from(sale.total.cents()) - i128::from(receipt.paid.cents());
     if owed_cents > 0 {
@@ -224,7 +239,7 @@ pub fn receipt_doc(
             || t.owed_by.to_owned(),
             |name| format!("{} {name}", t.owed_by),
         );
-        b.row(owed_by, money_text(&format_cents(owed_cents)), false);
+        b.row(owed_by, b.money(&format_cents(owed_cents)), false);
     }
     b.foot(shop);
     Ok(b.finish())
@@ -235,11 +250,12 @@ pub fn closeout_doc(
     summary: &RegisterSummary,
     shop: &ShopText,
     language: Language,
+    currency: &str,
     zone: Tz,
 ) -> Result<Doc> {
     let t = texts(language);
     let name = |user: &Option<String>| user.clone().unwrap_or_else(|| "-".to_owned());
-    let mut b = Builder::new();
+    let mut b = Builder::new(language, currency);
     b.head(shop);
     b.text(t.closeout_title, Align::Center, Size::Normal, true);
     b.rule();
@@ -254,26 +270,26 @@ pub fn closeout_doc(
         b.row(t.closed_by, name(&session.closed_by_username), false);
     }
     b.rule();
-    b.row(t.start, money_text(&summary.opening), false);
+    b.row(t.start, b.money(&summary.opening), false);
     if let Some(difference) = &session.opening_difference {
-        b.row(t.opening_difference, money_text(difference), false);
+        b.row(t.opening_difference, b.money(difference), false);
     }
-    b.row(t.cash_sales, money_text(&summary.sales_cash_total), false);
+    b.row(t.cash_sales, b.money(&summary.sales_cash_total), false);
     b.row(
         t.cash_debt_payments,
-        money_text(&summary.debt_cash_total),
+        b.money(&summary.debt_cash_total),
         false,
     );
-    b.row(t.cash_in, money_text(&summary.cash_in_total), false);
-    b.row(t.cash_out, money_text(&summary.cash_out_total), false);
+    b.row(t.cash_in, b.money(&summary.cash_in_total), false);
+    b.row(t.cash_out, b.money(&summary.cash_out_total), false);
     b.rule();
-    b.row(t.should_have, money_text(&summary.expected), false);
+    b.row(t.should_have, b.money(&summary.expected), false);
     // An open drawer has no count and no difference yet.
     if let Some(counted) = &summary.counted {
-        b.row(t.counted, money_text(counted), false);
+        b.row(t.counted, b.money(counted), false);
     }
     if let Some(difference) = &summary.difference {
-        b.row(t.difference, money_text(difference), true);
+        b.row(t.difference, b.money(difference), true);
     }
     b.foot(shop);
     Ok(b.finish())
@@ -283,10 +299,11 @@ pub fn statement_doc(
     ledger: &CustomerLedger,
     shop: &ShopText,
     language: Language,
+    currency: &str,
     zone: Tz,
 ) -> Result<Doc> {
     let t = texts(language);
-    let mut b = Builder::new();
+    let mut b = Builder::new(language, currency);
     b.head(shop);
     b.text(t.statement_title, Align::Center, Size::Normal, true);
     b.row(t.customer, ledger.customer_name.as_str(), false);
@@ -352,10 +369,11 @@ pub fn statement_doc(
     }
     b.rule();
     // The totals come with the ledger, so every view of the account prints the same numbers.
-    b.row(t.total_debts, money_text(&ledger.total_debts), false);
-    b.row(t.total_paid, money_text(&ledger.total_paid), false);
-    b.row(t.total_returned, money_text(&ledger.total_returned), false);
-    b.row(t.owes_now, money_text(&ledger.total_remaining), true);
+    // The entries above are bare numbers; the totals say which currency they are in.
+    b.row(t.total_debts, b.money(&ledger.total_debts), false);
+    b.row(t.total_paid, b.money(&ledger.total_paid), false);
+    b.row(t.total_returned, b.money(&ledger.total_returned), false);
+    b.row(t.owes_now, b.money(&ledger.total_remaining), true);
     b.foot(shop);
     Ok(b.finish())
 }
@@ -391,11 +409,12 @@ pub fn return_doc(
     receipt: &ReturnReceipt<'_>,
     shop: &ShopText,
     language: Language,
+    currency: &str,
     zone: Tz,
 ) -> Result<Doc> {
     let (sale, entry) = (receipt.sale, receipt.entry);
     let t = texts(language);
-    let mut b = Builder::new();
+    let mut b = Builder::new(language, currency);
     b.head(shop);
     b.text(t.return_receipt, Align::Center, Size::Normal, true);
     if entry.is_cancel {
@@ -420,7 +439,7 @@ pub fn return_doc(
         item_lines(&mut b, item, line.quantity, line.value);
     }
     b.rule();
-    b.row(t.return_value, money_text(&entry.total.to_string()), true);
+    b.row(t.return_value, b.money(&entry.total.to_string()), true);
     for (label, amount) in [
         (t.debt_reduced, entry.debt_reduced),
         (t.refund_cash, entry.refund_cash),
@@ -428,7 +447,7 @@ pub fn return_doc(
         (t.refund_other, entry.refund_other),
     ] {
         if amount != Money::ZERO {
-            b.row(label, money_text(&amount.to_string()), false);
+            b.row(label, b.money(&amount.to_string()), false);
         }
     }
     b.foot(shop);
@@ -468,8 +487,9 @@ fn bound_text(wire: &str, last: bool, zone: Tz) -> Result<Option<String>> {
     )?))
 }
 
-fn count_and_money(count: u64, total: &str) -> String {
-    format!("{count} ({})", money_text(total))
+// "3 (12,000.00 SYP)": how many, and what they came to.
+fn count_and_money(b: &Builder, count: u64, total: &str) -> String {
+    format!("{count} ({})", b.money(total))
 }
 
 fn non_zero(amount: &str) -> bool {
@@ -480,11 +500,12 @@ pub fn report_doc(
     report: &SalesReport,
     shop: &ShopText,
     language: Language,
+    currency: &str,
     zone: Tz,
     printed_at: UtcMicros,
 ) -> Result<Doc> {
     let t = texts(language);
-    let mut b = Builder::new();
+    let mut b = Builder::new(language, currency);
     b.head(shop);
     b.text(t.report_title, Align::Center, Size::Normal, true);
     b.text(
@@ -508,7 +529,7 @@ pub fn report_doc(
         b.row(t.shift, format!("#{} · {opener}", shift.id.value()), false);
     }
     b.rule();
-    b.row(t.total_sales, money_text(&report.summary.total_sales), true);
+    b.row(t.total_sales, b.money(&report.summary.total_sales), true);
     b.row(t.orders, report.summary.order_count.to_string(), false);
     b.row(
         t.items_sold,
@@ -517,44 +538,40 @@ pub fn report_doc(
     );
     b.row(
         t.average_order,
-        money_text(&report.summary.average_order),
+        b.money(&report.summary.average_order),
         false,
     );
     b.rule();
-    b.row(t.cash, money_text(&report.split.cash), false);
-    b.row(t.card, money_text(&report.split.card), false);
+    b.row(t.cash, b.money(&report.split.cash), false);
+    b.row(t.card, b.money(&report.split.card), false);
     // "Other" only shows when something was paid that way (old imported sales).
     if non_zero(&report.split.other) {
-        b.row(t.other, money_text(&report.split.other), false);
+        b.row(t.other, b.money(&report.split.other), false);
     }
-    b.row(t.pay_later, money_text(&report.split.pay_later), false);
+    b.row(t.pay_later, b.money(&report.split.pay_later), false);
     b.row(
         t.collected_from_debts,
-        money_text(&report.collections.total),
+        b.money(&report.collections.total),
         false,
     );
     b.rule();
     b.row(t.return_count, report.returns.count.to_string(), false);
-    b.row(t.return_value, money_text(&report.returns.total), false);
-    b.row(
-        t.debt_reduced,
-        money_text(&report.returns.debt_reduced),
-        false,
-    );
-    b.row(t.refund_cash, money_text(&report.returns.cash), false);
-    b.row(t.refund_card, money_text(&report.returns.card), false);
+    b.row(t.return_value, b.money(&report.returns.total), false);
+    b.row(t.debt_reduced, b.money(&report.returns.debt_reduced), false);
+    b.row(t.refund_cash, b.money(&report.returns.cash), false);
+    b.row(t.refund_card, b.money(&report.returns.card), false);
     if non_zero(&report.returns.other) {
-        b.row(t.refund_other, money_text(&report.returns.other), false);
+        b.row(t.refund_other, b.money(&report.returns.other), false);
     }
     b.row(
         t.cancelled_orders,
-        count_and_money(report.cancelled.count, &report.cancelled.total),
+        count_and_money(&b, report.cancelled.count, &report.cancelled.total),
         false,
     );
-    b.row(t.net_sales, money_text(&report.net_sales), true);
+    b.row(t.net_sales, b.money(&report.net_sales), true);
     b.row(
         t.manual_debts,
-        count_and_money(report.manual_debts.count, &report.manual_debts.total),
+        count_and_money(&b, report.manual_debts.count, &report.manual_debts.total),
         false,
     );
     if !report.by_cashier.is_empty() {
@@ -569,23 +586,23 @@ pub fn report_doc(
             );
             b.row(
                 t.sales,
-                count_and_money(person.order_count, &person.total_sales),
+                count_and_money(&b, person.order_count, &person.total_sales),
                 false,
             );
             if person.return_count > 0 {
                 b.row(
                     t.return_count,
-                    count_and_money(person.return_count, &person.returns_total),
+                    count_and_money(&b, person.return_count, &person.returns_total),
                     false,
                 );
             }
-            b.row(t.cash_taken, money_text(&person.cash_taken), false);
-            b.row(t.card_taken, money_text(&person.card_taken), false);
+            b.row(t.cash_taken, b.money(&person.cash_taken), false);
+            b.row(t.card_taken, b.money(&person.card_taken), false);
             if non_zero(&person.cash_refunded) {
-                b.row(t.refund_cash, money_text(&person.cash_refunded), false);
+                b.row(t.refund_cash, b.money(&person.cash_refunded), false);
             }
             if non_zero(&person.card_refunded) {
-                b.row(t.refund_card, money_text(&person.card_refunded), false);
+                b.row(t.refund_card, b.money(&person.card_refunded), false);
             }
         }
     }
@@ -612,7 +629,8 @@ pub fn test_doc(
     paper_width: &str,
 ) -> Result<Doc> {
     let t = texts(language);
-    let mut b = Builder::new();
+    // The test print has no amounts, so it needs no currency.
+    let mut b = Builder::new(language, "");
     b.text(shop_name.trim(), Align::Center, Size::Large, true);
     b.text(t.test_print, Align::Center, Size::Normal, true);
     b.row(t.date, time_text(now, zone)?, false);

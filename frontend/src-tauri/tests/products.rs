@@ -176,8 +176,8 @@ fn removing_a_sold_product_preserves_its_receipt_and_hides_its_sizes() {
         {"type": "text", "text": "Tea (Large)", "align": "start", "size": "normal", "bold": false},
         {"type": "row", "label": "3 × 2.00", "value": "6.00", "bold": false},
         {"type": "rule"},
-        {"type": "row", "label": "المجموع", "value": "6.00", "bold": true},
-        {"type": "row", "label": "مدفوع بالبطاقة", "value": "6.00", "bold": false},
+        {"type": "row", "label": "المجموع", "value": "\u{200F}\u{2066}6.00\u{2069} ل.س", "bold": true},
+        {"type": "row", "label": "مدفوع بالبطاقة", "value": "\u{200F}\u{2066}6.00\u{2069} ل.س", "bold": false},
         {"type": "rule"},
         {"type": "text", "text": "شكراً لكم", "align": "center", "size": "normal", "bold": false},
     ]});

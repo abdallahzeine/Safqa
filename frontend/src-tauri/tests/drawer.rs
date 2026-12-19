@@ -289,20 +289,24 @@ fn a_full_shift_with_every_way_of_paying_closes_to_the_same_money_the_report_sho
     assert_eq!(refunds.len(), 1);
     assert_eq!(refunds[0]["reason"], "إلغاء البيع #5");
 
+    // The cancelled 40.00 sale is no sale: it is not an order, not revenue, not paid, and its
+    // refund is no return. The drawer still shows the cash that came in and went out (above), and
+    // together they leave the drawer where the report's cash says (27.50 of sales and 5.00 collected).
     let report = shop.today_report();
     assert_eq!(
         report["summary"],
         json!({
-            "total_sales": "149.25", "order_count": 5, "average_order": "29.85",
-            "total_items_sold": 9, "total_paid": "127.00", "total_remaining": "22.25"
+            "total_sales": "109.25", "order_count": 4, "average_order": "27.31",
+            "total_items_sold": 8, "total_paid": "87.00", "total_remaining": "22.25"
         })
     );
     assert_eq!(report["cancelled"], json!({"count": 1, "total": "40.00"}));
     assert_eq!(report["net_sales"], "109.25");
-    assert_eq!(report["returns"]["cash"], "40.00");
+    assert_eq!(report["returns"]["count"], 0);
+    assert_eq!(report["returns"]["cash"], "0.00");
     assert_eq!(
         report["split"],
-        json!({"cash": "67.50", "card": "14.50", "other": "40.00", "pay_later": "27.25"})
+        json!({"cash": "27.50", "card": "14.50", "other": "40.00", "pay_later": "27.25"})
     );
     assert_eq!(
         report["collections"],
@@ -342,31 +346,26 @@ fn a_full_shift_with_every_way_of_paying_closes_to_the_same_money_the_report_sho
             ("من", "22/11/2026"),
             ("إلى", "22/11/2026"),
             ("وقت الطباعة", "22/11/2026 18:00"),
-            ("إجمالي المبيعات", "149.25"),
-            ("عدد الطلبات", "5"),
-            ("القطع المباعة", "9"),
-            ("متوسط الطلب", "29.85"),
-            ("نقدي", "67.50"),
-            ("بطاقة", "14.50"),
-            ("أخرى", "40.00"),
-            ("دفع لاحقاً", "27.25"),
-            ("المحصّل من الديون", "5.00"),
-            ("المرتجعات", "1"),
-            ("قيمة المرتجعات", "40.00"),
-            ("تخفيض الدين", "0.00"),
-            ("المبالغ المستردة نقداً", "40.00"),
-            ("المبالغ المستردة بالبطاقة", "0.00"),
-            ("الطلبات الملغاة", "1 (40.00)"),
-            ("صافي المبيعات", "109.25"),
-            ("ديون مضافة يدوياً", "0 (0.00)"),
-            ("المبيعات", "0 (0.00)"),
-            ("المرتجعات", "1 (40.00)"),
-            ("المقبوض نقداً", "0.00"),
-            ("المقبوض بالبطاقة", "0.00"),
-            ("المبالغ المستردة نقداً", "40.00"),
-            ("المبيعات", "5 (149.25)"),
-            ("المقبوض نقداً", "72.50"),
-            ("المقبوض بالبطاقة", "14.50"),
+            ("إجمالي المبيعات", "\u{200F}\u{2066}109.25\u{2069} ل.س"),
+            ("عدد الطلبات", "4"),
+            ("القطع المباعة", "8"),
+            ("متوسط الطلب", "\u{200F}\u{2066}27.31\u{2069} ل.س"),
+            ("نقدي", "\u{200F}\u{2066}27.50\u{2069} ل.س"),
+            ("بطاقة", "\u{200F}\u{2066}14.50\u{2069} ل.س"),
+            ("أخرى", "\u{200F}\u{2066}40.00\u{2069} ل.س"),
+            ("دفع لاحقاً", "\u{200F}\u{2066}27.25\u{2069} ل.س"),
+            ("المحصّل من الديون", "\u{200F}\u{2066}5.00\u{2069} ل.س"),
+            ("المرتجعات", "0"),
+            ("قيمة المرتجعات", "\u{200F}\u{2066}0.00\u{2069} ل.س"),
+            ("تخفيض الدين", "\u{200F}\u{2066}0.00\u{2069} ل.س"),
+            ("المبالغ المستردة نقداً", "\u{200F}\u{2066}0.00\u{2069} ل.س"),
+            ("المبالغ المستردة بالبطاقة", "\u{200F}\u{2066}0.00\u{2069} ل.س"),
+            ("الطلبات الملغاة", "1 (\u{200F}\u{2066}40.00\u{2069} ل.س)"),
+            ("صافي المبيعات", "\u{200F}\u{2066}109.25\u{2069} ل.س"),
+            ("ديون مضافة يدوياً", "0 (\u{200F}\u{2066}0.00\u{2069} ل.س)"),
+            ("المبيعات", "4 (\u{200F}\u{2066}109.25\u{2069} ل.س)"),
+            ("المقبوض نقداً", "\u{200F}\u{2066}32.50\u{2069} ل.س"),
+            ("المقبوض بالبطاقة", "\u{200F}\u{2066}14.50\u{2069} ل.س"),
             ("حليب (علبة) × 3", "21.75"),
             ("خبز (ربطة) × 3", "7.50"),
             ("زيت (ليتر) × 2", "80.00"),
@@ -385,14 +384,14 @@ fn a_full_shift_with_every_way_of_paying_closes_to_the_same_money_the_report_sho
             ("فُتحت بواسطة", "sara"),
             ("أُغلقت", "22/11/2026 18:00"),
             ("أُغلقت بواسطة", "sara"),
-            ("المبلغ الافتتاحي", "100.00"),
-            ("مبيعات نقدية", "67.50"),
-            ("تحصيل الديون نقداً", "5.00"),
-            ("إدخال نقدي", "0.00"),
-            ("إخراج نقدي", "43.00"),
-            ("المفروض أن يكون في الصندوق", "129.50"),
-            ("المعدود", "129.00"),
-            ("الفرق", "-0.50"),
+            ("المبلغ الافتتاحي", "\u{200F}\u{2066}100.00\u{2069} ل.س"),
+            ("مبيعات نقدية", "\u{200F}\u{2066}67.50\u{2069} ل.س"),
+            ("تحصيل الديون نقداً", "\u{200F}\u{2066}5.00\u{2069} ل.س"),
+            ("إدخال نقدي", "\u{200F}\u{2066}0.00\u{2069} ل.س"),
+            ("إخراج نقدي", "\u{200F}\u{2066}43.00\u{2069} ل.س"),
+            ("المفروض أن يكون في الصندوق", "\u{200F}\u{2066}129.50\u{2069} ل.س"),
+            ("المعدود", "\u{200F}\u{2066}129.00\u{2069} ل.س"),
+            ("الفرق", "\u{200F}\u{2066}-0.50\u{2069} ل.س"),
         ])
     );
 }
@@ -1016,22 +1015,25 @@ fn full_shop_day_reconciles_sales_debts_returns_cancel_payouts_and_reversals_acr
     shop.login(OWNER, OWNER_PASSWORD);
 
     let report = shop.today_report();
-    assert_eq!(report["summary"]["order_count"], 5);
-    assert_eq!(report["summary"]["total_sales"], "37.57");
-    assert_eq!(report["summary"]["average_order"], "7.51");
-    assert_eq!(report["summary"]["total_items_sold"], 17);
+    // Sale 2 was cancelled, so it is no sale: 4 orders and 31.42 of revenue, and the
+    // cancelled one is counted on its own. Items sold are net of the returned ones: 14 - 3.
+    assert_eq!(report["summary"]["order_count"], 4);
+    assert_eq!(report["summary"]["total_sales"], "31.42");
+    assert_eq!(report["summary"]["average_order"], "7.86");
+    assert_eq!(report["summary"]["total_items_sold"], 11);
     assert_eq!(report["split"]["cash"], "9.72");
-    assert_eq!(report["split"]["card"], "7.67");
+    assert_eq!(report["split"]["card"], "1.52");
     assert_eq!(report["split"]["other"], "0.00");
     assert_eq!(report["split"]["pay_later"], "20.18");
     assert_eq!(report["collections"]["sale_payments"], "6.00");
     assert_eq!(report["collections"]["debt_payments"], "0.00");
     assert_eq!(report["collections"]["total"], "6.00");
-    assert_eq!(report["returns"]["count"], 3);
-    assert_eq!(report["returns"]["total"], "11.00");
+    // The cancel's refund is not a return: only the two real returns are counted.
+    assert_eq!(report["returns"]["count"], 2);
+    assert_eq!(report["returns"]["total"], "4.85");
     assert_eq!(report["returns"]["debt_reduced"], "2.50");
     assert_eq!(report["returns"]["cash"], "1.75");
-    assert_eq!(report["returns"]["card"], "6.75");
+    assert_eq!(report["returns"]["card"], "0.60");
     assert_eq!(report["cancelled"]["count"], 1);
     assert_eq!(report["cancelled"]["total"], "6.15");
     assert_eq!(report["net_sales"], "26.57");
@@ -1052,24 +1054,24 @@ fn full_shop_day_reconciles_sales_debts_returns_cancel_payouts_and_reversals_acr
     // Per-cashier breakdown: Nadia sold and collected; owner handled returns and cancellations.
     let by_cashier = report["by_cashier"].as_array().unwrap();
     let nadia_row = find_by_str(by_cashier, "username", "nadia");
-    assert_eq!(nadia_row["order_count"], 5);
-    assert_eq!(nadia_row["total_sales"], "37.57");
+    assert_eq!(nadia_row["order_count"], 4);
+    assert_eq!(nadia_row["total_sales"], "31.42");
     assert_eq!(nadia_row["return_count"], 0);
     assert_eq!(nadia_row["returns_total"], "0.00");
     assert_eq!(nadia_row["cash_taken"], "13.72");
-    assert_eq!(nadia_row["card_taken"], "9.67");
+    assert_eq!(nadia_row["card_taken"], "3.52");
     assert_eq!(nadia_row["cash_refunded"], "0.00");
     assert_eq!(nadia_row["card_refunded"], "0.00");
 
     let owner_row = find_by_str(by_cashier, "username", OWNER);
     assert_eq!(owner_row["order_count"], 0);
     assert_eq!(owner_row["total_sales"], "0.00");
-    assert_eq!(owner_row["return_count"], 3);
-    assert_eq!(owner_row["returns_total"], "11.00");
+    assert_eq!(owner_row["return_count"], 2);
+    assert_eq!(owner_row["returns_total"], "4.85");
     assert_eq!(owner_row["cash_taken"], "0.00");
     assert_eq!(owner_row["card_taken"], "0.00");
     assert_eq!(owner_row["cash_refunded"], "1.75");
-    assert_eq!(owner_row["card_refunded"], "6.75");
+    assert_eq!(owner_row["card_refunded"], "0.60");
 
     // Tariq's balance: 8.68 (sale 3) + 0.00 (sale 4) + 3.00 (sale 5) + 10.00 (manual) = 21.68.
     let ledger = shop
@@ -1140,7 +1142,7 @@ fn two_shifts_in_one_day_track_opening_difference_and_isolate_shift_reports() {
         .call("document_get", json!({"kind": "closeout", "id": shift2}))
         .expect("shift 2 closeout");
     let text = doc_text(&closeout);
-    assert_eq!(find_row(&closeout, "Opening difference"), Some("-2.00"), "{text}");
+    assert_eq!(find_row(&closeout, "Opening difference"), Some("-2.00 SYP"), "{text}");
     // basel both opened and closed this drawer, so "basel" alone would match either row.
     assert_eq!(find_row(&closeout, "Opened by"), Some("basel"), "{text}");
     assert_eq!(find_row(&closeout, "Closed by"), Some("basel"), "{text}");
@@ -1871,6 +1873,15 @@ fn register_receipt_and_closeout_document_show_the_fixed_count() {
         .call("document_get", json!({"kind": "closeout", "id": d1}))
         .expect("closeout");
     let text = doc_text(&closeout);
-    assert_eq!(find_row(&closeout, "المعدود"), Some("150.00"), "{text}");
-    assert_eq!(find_row(&closeout, "الفرق"), Some("0.00"), "{text}");
+    // A total-type line names the currency: the number isolated, then the symbol.
+    assert_eq!(
+        find_row(&closeout, "المعدود"),
+        Some("\u{200F}\u{2066}150.00\u{2069} ل.س"),
+        "{text}"
+    );
+    assert_eq!(
+        find_row(&closeout, "الفرق"),
+        Some("\u{200F}\u{2066}0.00\u{2069} ل.س"),
+        "{text}"
+    );
 }

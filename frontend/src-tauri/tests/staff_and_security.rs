@@ -1548,10 +1548,11 @@ fn a_cashier_can_sell_manage_drawer_look_up_history_create_customer_and_collect_
         .iter()
         .find(|line| line["type"] == "row" && line["bold"] == true)
         .expect("a bold total row");
-    assert_eq!(total_row["value"], "7.00");
+    // Total-type lines name the currency: the number isolated, then the symbol.
+    assert_eq!(total_row["value"], "\u{200F}\u{2066}7.00\u{2069} ل.س");
     let receipt_values = row_values(&receipt);
-    assert!(receipt_values.contains(&"10.00".to_owned()), "{receipt_values:?}");
-    assert!(receipt_values.contains(&"3.00".to_owned()), "{receipt_values:?}");
+    assert!(receipt_values.contains(&"\u{200F}\u{2066}10.00\u{2069} ل.س".to_owned()), "{receipt_values:?}");
+    assert!(receipt_values.contains(&"\u{200F}\u{2066}3.00\u{2069} ل.س".to_owned()), "{receipt_values:?}");
 
     // Look up debt and collect cash & card payments.
     let debts = shop.rows("debts_list", json!({})).expect("debts_list");
@@ -1590,7 +1591,16 @@ fn a_cashier_can_sell_manage_drawer_look_up_history_create_customer_and_collect_
     assert_eq!(values.iter().filter(|value| *value == "layla").count(), 2, "{values:?}");
     assert_eq!(
         values[values.len() - 8..],
-        ["25.00", "7.00", "4.00", "0.00", "5.00", "31.00", "31.00", "0.00"],
+        [
+            "\u{200F}\u{2066}25.00\u{2069} ل.س",
+            "\u{200F}\u{2066}7.00\u{2069} ل.س",
+            "\u{200F}\u{2066}4.00\u{2069} ل.س",
+            "\u{200F}\u{2066}0.00\u{2069} ل.س",
+            "\u{200F}\u{2066}5.00\u{2069} ل.س",
+            "\u{200F}\u{2066}31.00\u{2069} ل.س",
+            "\u{200F}\u{2066}31.00\u{2069} ل.س",
+            "\u{200F}\u{2066}0.00\u{2069} ل.س",
+        ],
         "{values:?}"
     );
 }

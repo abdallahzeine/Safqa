@@ -250,7 +250,7 @@ pub(crate) fn project_sales_report(
     let returns = return_totals(transaction, &scope)?;
     let (total_items_sold, best_sellers) = sale_items(transaction, &scope)?;
     // Only the money collected on a sale's debt. What the sale took at checkout is a sale
-    // (see `checkout_split`), not a collection.
+    // (see `checkout_split`), not a collection. A cancelled sale has neither.
     let sale_payments = collection_cents(transaction, &scope, &scope.sql.sale_collections)?;
     let debt_payments = collection_cents(transaction, &scope, &scope.sql.debt_collections)?;
     let collections_total = sale_payments
@@ -274,8 +274,8 @@ pub(crate) fn project_sales_report(
             total_remaining: format_cents(sales.remaining),
         },
         cancelled: CancelledTotals {
-            count: sales.cancelled_count + returns.cancelled_count,
-            total: format_cents(sales.cancelled_total + returns.cancelled_total),
+            count: sales.cancelled_count,
+            total: format_cents(sales.cancelled_total),
         },
         net_sales: format_cents(sales.total - returns.total),
         returns: ReturnTotals {
@@ -348,6 +348,15 @@ fn within(column: &str, bounded: bool) -> String {
     }
 }
 
+// A cancelled sale is not a sale, however it was cancelled (an old one has no cancel record, a new
+// one has). Every query of the report that reads sales, what was paid on them or what came back
+// from them leaves the cancelled ones out, and only `sale_totals` counts them, as cancelled
+// orders. For a return that rule is this: the sale it was made on was not cancelled, so neither
+// a part taken back earlier nor the cancel itself counts. `sale_id` is the return's column.
+fn kept_sale(sale_id: &str) -> String {
+    format!("EXISTS(SELECT 1 FROM sales k WHERE k.id={sale_id} AND k.is_cancelled=0)")
+}
+
 // Every query of the report, with `?1` the first instant, `?2` the end and `?3` the person.
 struct ReportSql {
     sale_totals: String,
@@ -369,7 +378,7 @@ impl ReportSql {
             format!(
                 "SELECT {columns}
                  FROM sale_payments p JOIN sales s ON s.id=p.sale_id
-                 WHERE (s.is_cancelled=0 OR EXISTS(SELECT 1 FROM sale_returns r WHERE r.sale_id=s.id AND r.is_cancel=1))
+                 WHERE s.is_cancelled=0
                    AND EXISTS(SELECT 1 FROM debt_payments dp WHERE dp.id=p.debt_payment_id AND dp.reversed_at IS NULL)
                    AND {} AND (?3 IS NULL OR p.recorded_by=?3)",
                 period("p.occurred_at")
@@ -387,10 +396,14 @@ impl ReportSql {
         let cashier_columns = "p.recorded_by, p.method, p.amount_cents";
         Self {
             // `amount_paid_cents` grows when a debt is collected, so the checkout part is what is
-            // left after taking every collection on that sale away.
+            // left after taking every collection on that sale away. `remaining_cents` shrinks
+            // when a debt is collected but not when a return takes money off the debt, so what is
+            // still owed is what is left after the returns' `debt_reduced_cents` are taken off.
             sale_totals: format!(
-                "SELECT is_cancelled AND NOT EXISTS(SELECT 1 FROM sale_returns r WHERE r.sale_id=sales.id AND r.is_cancel=1),
-                        total_cents, amount_paid_cents, remaining_cents, method, status,
+                "SELECT is_cancelled, total_cents, amount_paid_cents,
+                        remaining_cents - (SELECT COALESCE(SUM(r.debt_reduced_cents), 0) FROM sale_returns r
+                                           WHERE r.sale_id=sales.id),
+                        method, status,
                         (SELECT COALESCE(SUM(p.amount_cents), 0) FROM sale_payments p
                          JOIN debt_payments dp ON dp.id=p.debt_payment_id
                          WHERE p.sale_id=sales.id AND dp.reversed_at IS NULL)
@@ -399,25 +412,28 @@ impl ReportSql {
                 period("occurred_at")
             ),
             return_totals: format!(
-                "SELECT is_cancel, value_cents, debt_reduced_cents, cash_cents, card_cents, other_cents
+                "SELECT value_cents, debt_reduced_cents, cash_cents, card_cents, other_cents
                  FROM sale_returns
-                 WHERE {} AND (?3 IS NULL OR actor_id=?3)",
-                period("occurred_at")
+                 WHERE {} AND (?3 IS NULL OR actor_id=?3) AND {}",
+                period("occurred_at"),
+                kept_sale("sale_returns.sale_id")
             ),
+            // The units sold, and the units taken back as negative ones (their sum is the net).
             sale_items: format!(
                 "SELECT i.product_id, i.variant_id, i.product_name, i.variant_name,
                         i.quantity, i.line_total_cents
                  FROM sale_items i JOIN sales s ON s.id=i.sale_id
-                 WHERE (s.is_cancelled=0 OR EXISTS(SELECT 1 FROM sale_returns r WHERE r.sale_id=s.id AND r.is_cancel=1))
+                 WHERE s.is_cancelled=0
                    AND {} AND (?3 IS NULL OR s.created_by=?3)
                  UNION ALL
                  SELECT i.product_id, i.variant_id, i.product_name, i.variant_name,
                         -l.quantity, l.value_cents
                  FROM sale_return_lines l JOIN sale_returns r ON r.id=l.return_id
                       JOIN sale_items i ON i.id=l.item_id
-                 WHERE {} AND (?3 IS NULL OR r.actor_id=?3)",
+                 WHERE {} AND (?3 IS NULL OR r.actor_id=?3) AND {}",
                 period("s.occurred_at"),
-                period("r.occurred_at")
+                period("r.occurred_at"),
+                kept_sale("r.sale_id")
             ),
             sale_collections: sale_collections("p.amount_cents"),
             debt_collections: debt_collections("p.amount_cents"),
@@ -432,7 +448,7 @@ impl ReportSql {
                          JOIN debt_payments dp ON dp.id=p.debt_payment_id
                          WHERE p.sale_id=sales.id AND dp.reversed_at IS NULL)
                  FROM sales
-                 WHERE (is_cancelled=0 OR EXISTS(SELECT 1 FROM sale_returns r WHERE r.sale_id=sales.id AND r.is_cancel=1))
+                 WHERE is_cancelled=0
                    AND {} AND (?3 IS NULL OR created_by=?3)",
                 period("occurred_at")
             ),
@@ -443,8 +459,9 @@ impl ReportSql {
             ),
             cashier_returns: format!(
                 "SELECT actor_id, value_cents, cash_cents, card_cents FROM sale_returns
-                 WHERE {} AND (?3 IS NULL OR actor_id=?3)",
-                period("occurred_at")
+                 WHERE {} AND (?3 IS NULL OR actor_id=?3) AND {}",
+                period("occurred_at"),
+                kept_sale("sale_returns.sale_id")
             ),
         }
     }
@@ -583,34 +600,33 @@ struct ReturnCents {
     cash: i128,
     card: i128,
     other: i128,
-    cancelled_count: u64,
-    cancelled_total: i128,
 }
 
+// The returns made in the period on sales that were not cancelled. The sale a return was made on
+// can be from an earlier period.
 fn return_totals(transaction: &Transaction<'_>, scope: &Scope) -> Result<ReturnCents> {
     let mut statement = transaction.prepare(&scope.sql.return_totals)?;
     let mut rows = scope.query(&mut statement)?;
     let mut totals = ReturnCents::default();
     while let Some(row) = rows.next()? {
-        let value = read_cents(row, 1)?;
         add_count(&mut totals.count, 1)?;
-        add_cents(&mut totals.total, value)?;
-        add_cents(&mut totals.debt, read_cents(row, 2)?)?;
-        add_cents(&mut totals.cash, read_cents(row, 3)?)?;
-        add_cents(&mut totals.card, read_cents(row, 4)?)?;
-        add_cents(&mut totals.other, read_cents(row, 5)?)?;
-        if row.get::<_, bool>(0)? {
-            add_count(&mut totals.cancelled_count, 1)?;
-            add_cents(&mut totals.cancelled_total, value)?;
-        }
+        add_cents(&mut totals.total, read_cents(row, 0)?)?;
+        add_cents(&mut totals.debt, read_cents(row, 1)?)?;
+        add_cents(&mut totals.cash, read_cents(row, 2)?)?;
+        add_cents(&mut totals.card, read_cents(row, 3)?)?;
+        add_cents(&mut totals.other, read_cents(row, 4)?)?;
     }
     Ok(totals)
 }
 
+// What the sales of the period came to. Only the sales that were not cancelled are in `total`,
+// `paid`, `remaining`, `count`, `checkout_rows` and `by_status`; the cancelled ones are only
+// counted, with what they were worth, in `cancelled_count` and `cancelled_total`.
 #[derive(Default)]
 struct SaleTotals {
     total: i128,
     paid: i128,
+    // What the sales still leave owing, less what their returns took off the debt.
     remaining: i128,
     count: u64,
     cancelled_total: i128,
@@ -707,10 +723,12 @@ struct ItemSnapshot {
     variant_name: String,
 }
 
-fn sale_items(transaction: &Transaction<'_>, scope: &Scope) -> Result<(u64, Vec<BestSeller>)> {
+// The net units sold (the units sold less the units returned, as in the best sellers) and the best
+// sellers. A cancelled sale, and the returns made on it, are in neither.
+fn sale_items(transaction: &Transaction<'_>, scope: &Scope) -> Result<(i64, Vec<BestSeller>)> {
     let mut statement = transaction.prepare(&scope.sql.sale_items)?;
     let mut rows = scope.query(&mut statement)?;
-    let mut total_quantity = 0;
+    let mut total_quantity = 0i64;
     let mut groups = BTreeMap::<ItemSnapshot, (i64, i128)>::new();
     while let Some(row) = rows.next()? {
         let snapshot = ItemSnapshot {
@@ -728,9 +746,9 @@ fn sale_items(transaction: &Transaction<'_>, scope: &Scope) -> Result<(u64, Vec<
             return Err(storage_error());
         }
         let (group_quantity, revenue) = groups.entry(snapshot).or_default();
-        if quantity > 0 {
-            add_count(&mut total_quantity, quantity as u64)?;
-        }
+        total_quantity = total_quantity
+            .checked_add(quantity)
+            .ok_or_else(storage_error)?;
         *group_quantity = group_quantity
             .checked_add(quantity)
             .ok_or_else(storage_error)?;

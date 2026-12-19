@@ -124,7 +124,7 @@ fn sales_report_splits_sales_by_method_and_keeps_debt_collections_separate() {
 }
 
 #[test]
-fn cancelled_sales_stay_in_gross_sales_and_reduce_net_sales() {
+fn a_cancelled_sale_is_left_out_of_gross_and_net_sales_and_counted_as_cancelled() {
     let (mut shop, tea, cake) = shop_with_two_products();
     let juice = shop.product("Juice", &[("Standard", "30.00")])[0];
     shop.sell(&[(tea, 1, "100.00")], "100.00", "cash", None);
@@ -134,13 +134,13 @@ fn cancelled_sales_stay_in_gross_sales_and_reduce_net_sales() {
 
     let report = shop.today_report();
 
-    assert_eq!(report["summary"]["total_sales"], "180.00");
-    assert_eq!(report["summary"]["order_count"], 3);
-    assert_eq!(report["summary"]["average_order"], "60.00");
-    assert_eq!(report["split"]["cash"], "130.00");
+    assert_eq!(report["summary"]["total_sales"], "150.00");
+    assert_eq!(report["summary"]["order_count"], 2);
+    assert_eq!(report["summary"]["average_order"], "75.00");
+    assert_eq!(report["split"]["cash"], "100.00");
     assert_eq!(report["split"]["card"], "50.00");
     assert_eq!(report["net_sales"], "150.00");
-    assert_eq!(report["returns"]["cash"], "30.00");
+    assert_eq!(report["returns"]["cash"], "0.00");
     assert_eq!(report["cancelled"], json!({"count": 1, "total": "30.00"}));
 }
 
@@ -527,8 +527,11 @@ fn reports_filter_by_cashier_and_shift_and_break_down_each_cashier() {
     let late = shop.sell(&[(soap, 2, "2.00")], "4.00", "card", None);
     shop.cancel(&late["sale"]["id"]).expect("cancel");
 
+    // The owner's second sale (4.00 by card) was cancelled: it is no sale, so the owner has one
+    // order and took no card money, and no refund or return is theirs.
     let report = shop.today_report();
-    assert_eq!(report["summary"]["total_sales"], "16.00");
+    assert_eq!(report["summary"]["total_sales"], "12.00");
+    assert_eq!(report["cancelled"], json!({"count": 1, "total": "4.00"}));
     assert_eq!(report["cashier"], Value::Null);
     assert_eq!(report["shift"], Value::Null);
     assert_eq!(
@@ -538,9 +541,9 @@ fn reports_filter_by_cashier_and_shift_and_break_down_each_cashier() {
     assert_eq!(
         report["by_cashier"],
         json!([
-            {"user_id": owner_id, "username": "owner", "order_count": 2, "total_sales": "8.00",
-             "return_count": 1, "returns_total": "4.00", "cash_taken": "4.00", "card_taken": "4.00",
-             "cash_refunded": "0.00", "card_refunded": "4.00"},
+            {"user_id": owner_id, "username": "owner", "order_count": 1, "total_sales": "4.00",
+             "return_count": 0, "returns_total": "0.00", "cash_taken": "4.00", "card_taken": "0.00",
+             "cash_refunded": "0.00", "card_refunded": "0.00"},
             {"user_id": sara_id, "username": "sara", "order_count": 2, "total_sales": "8.00",
              "return_count": 0, "returns_total": "0.00", "cash_taken": "2.00", "card_taken": "6.00",
              "cash_refunded": "0.00", "card_refunded": "0.00"},
@@ -621,8 +624,8 @@ fn reports_filter_by_cashier_and_shift_and_break_down_each_cashier() {
     );
     assert!(lines.contains(&json!({"type": "text", "text": "By cashier", "align": "center", "size": "normal", "bold": true})));
     assert!(lines.contains(&json!({"type": "text", "text": "sara", "align": "start", "size": "normal", "bold": true})));
-    assert_eq!(find_row(&printed, "Cash taken"), Some("2.00"));
-    assert_eq!(find_row(&printed, "Card taken"), Some("6.00"));
+    assert_eq!(find_row(&printed, "Cash taken"), Some("2.00 SYP"));
+    assert_eq!(find_row(&printed, "Card taken"), Some("6.00 SYP"));
 }
 
 // docs/level-understanding.md — "What the owner does -> 4. See sales" (returns & collections on the day they happen)
@@ -1056,9 +1059,11 @@ fn a_report_gives_the_same_figures_with_no_period_a_wide_period_or_one_open_end(
             );
         }
         if cashier.is_none() {
-            // The figures are real, not an empty report that is equal to itself.
-            assert_eq!(all_time["summary"]["order_count"], 5);
-            assert_eq!(all_time["returns"]["count"], 2);
+            // The figures are real, not an empty report that is equal to itself. Of the five sales,
+            // the one cancelled is not an order, and neither is it one of the returns.
+            assert_eq!(all_time["summary"]["order_count"], 4);
+            assert_eq!(all_time["cancelled"]["count"], 1);
+            assert_eq!(all_time["returns"]["count"], 1);
             assert_eq!(all_time["manual_debts"]["total"], "12.00");
             assert_eq!(all_time["collections"]["total"], "12.00");
             assert_eq!(all_time["by_cashier"].as_array().unwrap().len(), 2);
@@ -1324,5 +1329,340 @@ fn a_payments_range_reversed_or_given_twice_is_still_refused_when_paging() {
     assert_eq!(
         shop.call_err("payments_history", json!({"from_date": "2026-11-23", "to_date": "2026-11-22", "limit": 5})).0,
         "validation"
+    );
+}
+
+// ---- A cancelled sale is not a sale -----------------------------------------------------------
+//
+// The rules every screen follows (Reports, the printed report and History):
+//  1. A cancelled sale, an old one or a new one, is left out of the order count, the revenue, the
+//     average order, the items sold, what was paid, what is still owed, the checkout split and
+//     the status shares. Neither it nor any return made on it counts as a return. It is only
+//     counted under "cancelled orders" (how many, and what they came to).
+//  2. Revenue stays gross (the sales that were kept). Net sales is revenue less the returns.
+//     Items sold is net: the units sold less the units returned.
+//  3. What is still owed on a sale is what it was left owing, less what its returns took off the
+//     debt. It matches the Debts screen.
+//  4. For the same dates, History's order count and revenue are the report's.
+
+fn no_sales_summary() -> Value {
+    json!({
+        "total_sales": "0.00", "order_count": 0, "average_order": "0.00",
+        "total_items_sold": 0, "total_paid": "0.00", "total_remaining": "0.00"
+    })
+}
+
+// What every customer still owes on the Debts screen, in cents.
+fn owed_on_the_debts_screen(shop: &mut Shop) -> i64 {
+    shop.call("debts_outstanding", json!({}))
+        .expect("debts_outstanding")
+        .as_array()
+        .expect("customers")
+        .iter()
+        .map(|customer| cents(&customer["total_outstanding"]))
+        .sum()
+}
+
+fn user_id(shop: &mut Shop, name: &str) -> Value {
+    shop.call("users_list", json!({}))
+        .expect("users")
+        .as_array()
+        .expect("users")
+        .iter()
+        .find(|user| user["username"] == name)
+        .unwrap_or_else(|| panic!("no user {name}"))["id"]
+        .clone()
+}
+
+#[test]
+fn a_sale_cancelled_at_once_is_no_sale_in_the_report_or_in_history() {
+    let (mut shop, _tea, _cake) = shop_with_two_products();
+    let water = shop.product("Water", &[("Bottle", "10.00")])[0];
+    let sold = shop.sell(&[(water, 5, "10.00")], "50.00", "cash", None);
+    shop.cancel(&sold["sale"]["id"]).expect("sale_cancel");
+
+    let report = shop.today_report();
+    assert_eq!(report["summary"], no_sales_summary());
+    assert_eq!(report["net_sales"], "0.00");
+    assert_eq!(report["cancelled"], json!({"count": 1, "total": "50.00"}));
+    assert_eq!(report["returns"]["count"], 0);
+    assert_eq!(report["returns"]["total"], "0.00");
+    assert_eq!(report["returns"]["cash"], "0.00");
+    assert_eq!(
+        report["split"],
+        json!({"cash": "0.00", "card": "0.00", "other": "0.00", "pay_later": "0.00"})
+    );
+    assert_eq!(report["by_status"], json!({}));
+    assert_eq!(report["best_sellers"], json!([]));
+    assert_eq!(report["by_cashier"], json!([]));
+
+    // History still lists the sale, marked cancelled, and adds nothing up for it. It says how many
+    // sales were cancelled, as the report does.
+    let no_revenue = json!({
+        "order_count": 0, "total_sales": "0.00", "cancelled": {"count": 1, "total": "50.00"}
+    });
+    let everything = shop.call("sales_list", json!({"preset": "today"})).expect("sales_list");
+    assert_eq!(everything["rows"].as_array().unwrap().len(), 1);
+    assert_eq!(everything["summary"], no_revenue);
+    let cancelled = shop
+        .call("sales_list", json!({"preset": "today", "is_cancelled": true}))
+        .expect("sales_list cancelled");
+    assert_eq!(cancelled["rows"].as_array().unwrap().len(), 1);
+    assert_eq!(cancelled["summary"], no_revenue);
+    let kept = shop
+        .call("sales_list", json!({"preset": "today", "is_cancelled": false}))
+        .expect("sales_list not cancelled");
+    assert_eq!(kept["rows"], json!([]));
+    assert_eq!(
+        kept["summary"],
+        json!({"order_count": 0, "total_sales": "0.00", "cancelled": {"count": 0, "total": "0.00"}})
+    );
+}
+
+#[test]
+fn with_a_kept_sale_and_a_cancelled_one_on_a_day_both_screens_count_only_the_kept_one() {
+    let (mut shop, tea, cake) = shop_with_two_products();
+    let juice = shop.product("Juice", &[("Standard", "30.00")])[0];
+    shop.call("settings_save", json!({"values": {"language": "en"}}))
+        .expect("language");
+    shop.sell(&[(tea, 1, "100.00")], "100.00", "cash", None);
+    shop.sell(&[(cake, 1, "50.00")], "50.00", "card", None);
+    let mistake = shop.sell(&[(juice, 1, "30.00")], "30.00", "cash", None);
+    shop.cancel(&mistake["sale"]["id"]).expect("sale_cancel");
+
+    let day = json!({"from_date": "2026-11-22", "to_date": "2026-11-22"});
+    let report = shop.call("sales_report", day.clone()).expect("sales_report");
+    assert_eq!(
+        report["summary"],
+        json!({
+            "total_sales": "150.00", "order_count": 2, "average_order": "75.00",
+            "total_items_sold": 2, "total_paid": "150.00", "total_remaining": "0.00"
+        })
+    );
+    assert_eq!(report["net_sales"], "150.00");
+    assert_eq!(report["split"]["cash"], "100.00");
+    assert_eq!(report["split"]["card"], "50.00");
+    assert_eq!(report["by_status"], json!({"paid": "150.00"}));
+    assert_eq!(report["returns"]["count"], 0);
+    assert_eq!(report["cancelled"], json!({"count": 1, "total": "30.00"}));
+    assert_eq!(report["best_sellers"].as_array().unwrap().len(), 2);
+
+    let history = shop.call("sales_list", day).expect("sales_list");
+    assert_eq!(history["rows"].as_array().unwrap().len(), 3);
+    assert_eq!(history["summary"]["order_count"], report["summary"]["order_count"]);
+    assert_eq!(history["summary"]["total_sales"], report["summary"]["total_sales"]);
+    assert_eq!(history["summary"]["cancelled"], report["cancelled"]);
+
+    // The printed report reads the same figures (money may carry the currency after it).
+    let printed = shop
+        .call("document_get", json!({"kind": "report", "preset": "today"}))
+        .expect("printed report");
+    let printed_row = |label: &str| find_row(&printed, label).unwrap_or_else(|| panic!("no {label} row"));
+    assert!(printed_row("Total sales").starts_with("150.00"));
+    assert_eq!(printed_row("Orders"), "2");
+    assert_eq!(printed_row("Items sold"), "2");
+    assert!(printed_row("Average order").starts_with("75.00"));
+    assert_eq!(printed_row("Returns"), "0");
+    assert!(printed_row("Cancelled orders").starts_with("1 (30.00"));
+    assert!(printed_row("Net sales").starts_with("150.00"));
+}
+
+#[test]
+fn a_partial_return_on_a_credit_sale_takes_the_debt_it_reduced_off_what_is_owed() {
+    let (mut shop, _tea, _cake) = shop_with_two_products();
+    let cup = shop.product("Cup", &[("Standard", "10.00")])[0];
+    let sold = shop.sell(&[(cup, 4, "10.00")], "15.00", "cash", Some("Ali"));
+    let cup_line = sold["sale"]["items"][0]["id"].clone();
+
+    let before = shop.today_report();
+    assert_eq!(before["summary"]["total_sales"], "40.00");
+    assert_eq!(before["summary"]["total_items_sold"], 4);
+    assert_eq!(before["summary"]["total_paid"], "15.00");
+    assert_eq!(before["summary"]["total_remaining"], "25.00");
+    assert_eq!(owed_on_the_debts_screen(&mut shop), 2500);
+
+    // One cup comes back: its 10.00 comes off the debt, so nothing is refunded.
+    let returned = shop
+        .call(
+            "sale_return",
+            json!({
+                "id": sold["sale"]["id"], "lines": [{"item_id": cup_line, "quantity": 1}],
+                "reason": "Wrong size", "client_reference": Uuid::new_v4().to_string(),
+            }),
+        )
+        .expect("sale_return");
+    assert_eq!(returned["return_entry"]["debt_reduced"], "10.00");
+
+    let report = shop.today_report();
+    // Revenue stays gross. Items sold is net. Owing goes down by the debt reduced.
+    assert_eq!(report["summary"]["total_sales"], "40.00");
+    assert_eq!(report["summary"]["order_count"], 1);
+    assert_eq!(report["summary"]["total_items_sold"], 3);
+    assert_eq!(report["summary"]["total_paid"], "15.00");
+    assert_eq!(report["summary"]["total_remaining"], "15.00");
+    assert_eq!(report["returns"]["debt_reduced"], "10.00");
+    assert_eq!(report["net_sales"], "30.00");
+    assert_eq!(report["best_sellers"][0]["quantity_sold"], 3);
+    assert_eq!(owed_on_the_debts_screen(&mut shop), 1500);
+
+    // A collection on what is left lowers it again, in the report and on the Debts screen.
+    let debt = shop.rows("debts_list", json!({})).expect("debts_list")[0]["id"]
+        .as_i64()
+        .expect("debt id");
+    shop.receive(debt, "5.00", "cash");
+    let paid = shop.today_report();
+    assert_eq!(paid["summary"]["total_paid"], "20.00");
+    assert_eq!(paid["summary"]["total_remaining"], "10.00");
+    assert_eq!(owed_on_the_debts_screen(&mut shop), 1000);
+}
+
+#[test]
+fn a_cancelled_credit_sale_owes_nothing_and_the_kept_one_still_does() {
+    let (mut shop, _tea, _cake) = shop_with_two_products();
+    let cup = shop.product("Cup", &[("Standard", "10.00")])[0];
+    let mistake = shop.sell(&[(cup, 3, "10.00")], "5.00", "cash", Some("Ali"));
+    shop.sell(&[(cup, 2, "10.00")], "0.00", "cash", Some("Omar"));
+    shop.cancel(&mistake["sale"]["id"]).expect("sale_cancel");
+
+    let report = shop.today_report();
+    assert_eq!(report["summary"]["order_count"], 1);
+    assert_eq!(report["summary"]["total_sales"], "20.00");
+    assert_eq!(report["summary"]["total_paid"], "0.00");
+    assert_eq!(report["summary"]["total_remaining"], "20.00");
+    assert_eq!(report["split"]["pay_later"], "20.00");
+    assert_eq!(report["by_status"], json!({"debt": "20.00"}));
+    assert_eq!(report["cancelled"], json!({"count": 1, "total": "30.00"}));
+    assert_eq!(owed_on_the_debts_screen(&mut shop), 2000);
+}
+
+#[test]
+fn a_return_made_on_a_sale_that_was_cancelled_later_does_not_count() {
+    let (mut shop, _tea, _cake) = shop_with_two_products();
+    let cup = shop.product("Cup", &[("Standard", "10.00")])[0];
+    let sold = shop.sell(&[(cup, 4, "10.00")], "40.00", "cash", None);
+    let cup_line = sold["sale"]["items"][0]["id"].clone();
+    shop.call(
+        "sale_return",
+        json!({
+            "id": sold["sale"]["id"], "lines": [{"item_id": cup_line, "quantity": 1}],
+            "reason": "One back", "client_reference": Uuid::new_v4().to_string(),
+        }),
+    )
+    .expect("sale_return");
+    assert_eq!(shop.today_report()["net_sales"], "30.00");
+    shop.cancel(&sold["sale"]["id"]).expect("sale_cancel");
+
+    let report = shop.today_report();
+    assert_eq!(report["summary"], no_sales_summary());
+    assert_eq!(report["returns"]["count"], 0);
+    assert_eq!(report["returns"]["total"], "0.00");
+    assert_eq!(report["returns"]["cash"], "0.00");
+    assert_eq!(report["net_sales"], "0.00");
+    assert_eq!(report["best_sellers"], json!([]));
+    assert_eq!(report["by_cashier"], json!([]));
+    assert_eq!(report["cancelled"], json!({"count": 1, "total": "40.00"}));
+}
+
+#[test]
+fn a_cashier_filter_gives_the_same_totals_in_the_report_and_in_history() {
+    let mut shop = Shop::new();
+    shop.freeze_clock(NOON);
+    shop.add_cashier("maya");
+    let plate = shop.product("Meal", &[("Plate", "10.00")])[0];
+    shop.open_drawer("100.00");
+    let owner_id = user_id(&mut shop, OWNER);
+    let maya_id = user_id(&mut shop, "maya");
+
+    shop.sell(&[(plate, 3, "10.00")], "30.00", "cash", None);
+    let owner_mistake = shop.sell(&[(plate, 2, "10.00")], "20.00", "cash", None);
+    shop.login("maya", "password2");
+    shop.sell(&[(plate, 5, "10.00")], "50.00", "card", None);
+    let maya_mistake = shop.sell(&[(plate, 1, "10.00")], "10.00", "card", None);
+    shop.login(OWNER, OWNER_PASSWORD);
+    shop.cancel(&owner_mistake["sale"]["id"]).expect("cancel owner's");
+    shop.cancel(&maya_mistake["sale"]["id"]).expect("cancel maya's");
+
+    let everyone = shop.today_report();
+    assert_eq!(everyone["summary"]["order_count"], 2);
+    assert_eq!(everyone["summary"]["total_sales"], "80.00");
+    assert_eq!(everyone["summary"]["total_items_sold"], 8);
+    assert_eq!(everyone["cancelled"], json!({"count": 2, "total": "30.00"}));
+
+    for (name, id, orders, total, items, cancelled) in [
+        ("maya", &maya_id, 1, "50.00", 5, json!({"count": 1, "total": "10.00"})),
+        (OWNER, &owner_id, 1, "30.00", 3, json!({"count": 1, "total": "20.00"})),
+    ] {
+        let report = shop
+            .call("sales_report", json!({"preset": "today", "cashier_id": id}))
+            .expect("cashier report");
+        assert_eq!(report["summary"]["order_count"], orders, "{name}");
+        assert_eq!(report["summary"]["total_sales"], total, "{name}");
+        assert_eq!(report["summary"]["total_items_sold"], items, "{name}");
+        assert_eq!(report["net_sales"], total, "{name}");
+        assert_eq!(report["cancelled"], cancelled, "{name}");
+        // The cashier's line in the everyone report says the same.
+        let line = find_by_str(everyone["by_cashier"].as_array().unwrap(), "username", name);
+        assert_eq!(line["order_count"], orders, "{name}");
+        assert_eq!(line["total_sales"], total, "{name}");
+        // And History, searched by that cashier, adds up the same sales.
+        let history = shop
+            .call("sales_list", json!({"preset": "today", "search": name}))
+            .expect("sales_list");
+        assert_eq!(history["rows"].as_array().unwrap().len(), 2, "{name}: both sales are listed");
+        assert_eq!(
+            history["summary"],
+            json!({"order_count": orders, "total_sales": total, "cancelled": cancelled}),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn an_old_cancelled_sale_and_a_new_one_count_the_same_everywhere() {
+    let (mut shop, tea, cake) = shop_with_two_products();
+    let juice = shop.product("Juice", &[("Standard", "30.00")])[0];
+    shop.sell(&[(tea, 1, "100.00")], "100.00", "cash", None); // #1 kept
+    let new = shop.sell(&[(cake, 1, "50.00")], "50.00", "card", None); // #2 cancelled now
+    shop.cancel(&new["sale"]["id"]).expect("sale_cancel");
+    let old = shop.sell(&[(juice, 1, "30.00")], "30.00", "cash", None)["sale"]["id"]
+        .as_i64()
+        .expect("sale id"); // #3 becomes a cancelled sale with no cancel record, as an old shop has
+
+    shop.stop();
+    let database = Connection::open(&shop.paths.database).expect("open the test shop");
+    database
+        .execute("UPDATE sales SET is_cancelled=1 WHERE id=?1", [old])
+        .expect("cancel the sale without a cancel record");
+    database.close().expect("close the test shop");
+    shop.start();
+    shop.login(OWNER, OWNER_PASSWORD);
+
+    let report = shop.today_report();
+    assert_eq!(
+        report["summary"],
+        json!({
+            "total_sales": "100.00", "order_count": 1, "average_order": "100.00",
+            "total_items_sold": 1, "total_paid": "100.00", "total_remaining": "0.00"
+        })
+    );
+    assert_eq!(report["net_sales"], "100.00");
+    assert_eq!(report["split"]["cash"], "100.00");
+    assert_eq!(report["split"]["card"], "0.00");
+    assert_eq!(report["returns"]["count"], 0);
+    assert_eq!(report["best_sellers"].as_array().unwrap().len(), 1);
+    // Both are cancelled orders, whichever way they were cancelled.
+    assert_eq!(report["cancelled"], json!({"count": 2, "total": "80.00"}));
+
+    let history = shop.call("sales_list", json!({"preset": "today"})).expect("sales_list");
+    assert_eq!(
+        history["summary"],
+        json!({"order_count": 1, "total_sales": "100.00", "cancelled": {"count": 2, "total": "80.00"}})
+    );
+    let cancelled = shop
+        .call("sales_list", json!({"preset": "today", "is_cancelled": true}))
+        .expect("sales_list cancelled");
+    assert_eq!(
+        cancelled["summary"],
+        json!({"order_count": 0, "total_sales": "0.00", "cancelled": {"count": 2, "total": "80.00"}})
     );
 }
