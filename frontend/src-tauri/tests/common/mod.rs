@@ -67,10 +67,38 @@ pub fn remove_return_schema(connection: &rusqlite::Connection) {
          {table}STRICT;
          INSERT INTO operation_receipts SELECT * FROM adjusted_operation_receipts;
          DROP TABLE adjusted_operation_receipts;
-         UPDATE operation_receipts SET response_json=json_remove(response_json, '$.sale.returns')
+         UPDATE operation_receipts SET response_json=json_remove(response_json, '$.sale.returns', '$.sale.on_credit')
          WHERE command IN ('sale_create', 'debt_payment_create');"
         ))
         .expect("restore the old operation schema");
+}
+
+/// Make the saved receipts look like the ones the release before `Sale.on_credit` saved: every
+/// field is there except `on_credit`. Edit a shop that is stopped.
+pub fn forget_on_credit(connection: &rusqlite::Connection) {
+    connection
+        .execute_batch(
+            "UPDATE operation_receipts SET response_json=json_remove(response_json, '$.sale.on_credit')
+             WHERE command IN ('sale_create', 'debt_payment_create', 'sale_return', 'sale_cancel');",
+        )
+        .expect("forget on_credit in the saved receipts");
+}
+
+/// Make the saved receipts look like the ones the first release saved: none of the fields added
+/// since (cash received and change, returns, on_credit, the drawer's opening difference and the
+/// names of who opened and closed it). Edit a shop that is stopped.
+pub fn forget_every_later_field(connection: &rusqlite::Connection) {
+    connection
+        .execute_batch(
+            "UPDATE operation_receipts SET response_json=json_remove(response_json,
+                 '$.sale.cash_received', '$.sale.change', '$.sale.returns', '$.sale.on_credit')
+             WHERE command IN ('sale_create', 'debt_payment_create');
+             UPDATE operation_receipts SET response_json=json_remove(response_json,
+                 '$.session.opening_difference', '$.session.opened_by_username',
+                 '$.session.closed_by_username')
+             WHERE command = 'register_open';",
+        )
+        .expect("forget every later field in the saved receipts");
 }
 
 // Commands that need no login: they are sent as {"input": ...}.

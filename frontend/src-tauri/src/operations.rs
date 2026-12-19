@@ -214,27 +214,43 @@ pub(crate) fn decode_saved_result(command: &str, response: &str) -> Result<Opera
     }
     .map_err(|_| storage_error())?;
 
-    // Require the saved projection, including object shapes and explicit null fields.
-    let mut saved: Value = serde_json::from_str(response).map_err(|_| storage_error())?;
-    // Pre-tender receipts omit both fields. Keep their stored bytes and validate the rest.
-    if matches!(command, SALE_CREATE | DEBT_PAYMENT_CREATE)
-        && let Some(sale) = saved.get_mut("sale").and_then(Value::as_object_mut)
-        && !sale.contains_key("cash_received")
-        && !sale.contains_key("change")
-    {
-        sale.insert("cash_received".into(), Value::Null);
-        sale.insert("change".into(), Value::Null);
-    }
-    if matches!(command, SALE_CREATE | DEBT_PAYMENT_CREATE)
-        && let Some(sale) = saved.get_mut("sale").and_then(Value::as_object_mut)
-    {
-        sale.entry("returns").or_insert_with(|| json!([]));
-    }
-    if serde_json::to_value(&result).map_err(|_| storage_error())? != saved {
+    // Require the saved projection, including object shapes and explicit null fields. A receipt
+    // saved before a field existed has no such key: see `is_saved_form_of`.
+    let saved: Value = serde_json::from_str(response).map_err(|_| storage_error())?;
+    let current = serde_json::to_value(&result).map_err(|_| storage_error())?;
+    if !is_saved_form_of(&saved, &current) {
         return Err(storage_error());
     }
 
     Ok(result)
+}
+
+/// Whether `saved` is what this app writes for `current`, the same result written today.
+///
+/// Everything `saved` has must match exactly: every value and type, every list length, and no key
+/// that `current` lacks. The one thing it may do is leave a key out, at any depth. A receipt saved
+/// by an older version has no key for a field added since; reading it filled that field with its
+/// `serde` default (false, an empty list, null for an optional field), and `current` has the key.
+/// So a field added to a saved result later, with a default, needs nothing done here: not a list
+/// of fields, not a patch for the receipts that lack it. A field that is not optional and has no
+/// default cannot be left out (the receipt would not have been read), and a key that is there
+/// cannot be the wrong type for its field, or null when the field is not optional (the same).
+fn is_saved_form_of(saved: &Value, current: &Value) -> bool {
+    match (saved, current) {
+        (Value::Object(saved), Value::Object(current)) => saved.iter().all(|(key, saved)| {
+            current
+                .get(key)
+                .is_some_and(|current| is_saved_form_of(saved, current))
+        }),
+        (Value::Array(saved), Value::Array(current)) => {
+            saved.len() == current.len()
+                && saved
+                    .iter()
+                    .zip(current)
+                    .all(|(saved, current)| is_saved_form_of(saved, current))
+        }
+        (saved, current) => saved == current,
+    }
 }
 
 fn reference_conflict() -> ApiError {
@@ -246,4 +262,213 @@ fn reference_conflict() -> ApiError {
 
 fn storage_error() -> ApiError {
     ApiError::new("storage_error", "Storage is unavailable.")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde::{Deserialize, Serialize};
+
+    // A saved result as the app writes it today, with a field added after the first release of
+    // each kind: a defaulted flag, a defaulted list, an optional name, a defaulted nested record.
+    #[derive(Debug, Serialize, Deserialize)]
+    struct Line {
+        id: u32,
+        #[serde(default)]
+        gift: bool,
+    }
+    #[derive(Debug, Serialize, Deserialize)]
+    struct Saved {
+        id: u32,
+        total: String,
+        #[serde(default)]
+        on_credit: bool,
+        #[serde(default)]
+        returns: Vec<Line>,
+        cashier: Option<String>,
+        lines: Vec<Line>,
+        #[serde(default)]
+        extra: Option<Line>,
+    }
+
+    fn written_today() -> Value {
+        json!({
+            "id": 7, "total": "10.00", "on_credit": true, "returns": [{"id": 1, "gift": true}],
+            "cashier": "ali", "lines": [{"id": 2, "gift": false}, {"id": 3, "gift": true}],
+            "extra": {"id": 9, "gift": true},
+        })
+    }
+
+    // What an older version saved for the same result: the later fields are not there at all.
+    fn written_long_ago() -> Value {
+        json!({"id": 7, "total": "10.00", "lines": [{"id": 2}, {"id": 3}]})
+    }
+
+    fn rewritten(saved: &Value) -> Value {
+        let read: Saved = serde_json::from_value(saved.clone()).expect("readable");
+        serde_json::to_value(read).expect("writable")
+    }
+
+    #[test]
+    fn a_result_saved_as_written_today_matches() {
+        let saved = written_today();
+        assert!(is_saved_form_of(&saved, &rewritten(&saved)));
+    }
+
+    #[test]
+    fn a_result_saved_before_fields_were_added_matches_at_every_depth() {
+        let saved = written_long_ago();
+        let current = rewritten(&saved);
+        // The re-written result has the later fields, the saved one has none of them.
+        assert_eq!(current["on_credit"], false);
+        assert_eq!(current["lines"][0]["gift"], false);
+        assert!(is_saved_form_of(&saved, &current));
+    }
+
+    #[test]
+    fn a_field_added_to_a_saved_result_needs_no_list_to_be_left_out() {
+        // Each field of today's result, left out on its own, still matches whenever the result
+        // can be read without it: the next field anyone adds with a default is covered.
+        fn without(value: &Value, path: &[&str]) -> Value {
+            let mut copy = value.clone();
+            let mut at = &mut copy;
+            for key in &path[..path.len() - 1] {
+                at = match key.parse::<usize>() {
+                    Ok(index) => &mut at[index],
+                    Err(_) => &mut at[*key],
+                };
+            }
+            match path[path.len() - 1].parse::<usize>() {
+                Ok(index) => {
+                    at.as_array_mut().expect("a list").remove(index);
+                }
+                Err(_) => {
+                    at.as_object_mut()
+                        .expect("a record")
+                        .remove(path[path.len() - 1]);
+                }
+            }
+            copy
+        }
+        let today = written_today();
+        let paths: [&[&str]; 11] = [
+            &["id"],
+            &["total"],
+            &["on_credit"],
+            &["returns"],
+            &["cashier"],
+            &["lines"],
+            &["extra"],
+            &["lines", "0", "gift"],
+            &["lines", "1", "id"],
+            &["returns", "0", "gift"],
+            &["extra", "gift"],
+        ];
+        let mut readable_without = Vec::new();
+        for path in paths {
+            let saved = without(&today, path);
+            if serde_json::from_value::<Saved>(saved.clone()).is_ok() {
+                readable_without.push(path.join("."));
+                assert!(
+                    is_saved_form_of(&saved, &rewritten(&saved)),
+                    "without {path:?}"
+                );
+            }
+        }
+        // `id`, `total`, `lines` and a line's `id` cannot be left out; the rest can.
+        assert_eq!(
+            readable_without,
+            [
+                "on_credit",
+                "returns",
+                "cashier",
+                "extra",
+                "lines.0.gift",
+                "returns.0.gift",
+                "extra.gift"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_saved_result_that_differs_from_what_the_app_writes_is_refused() {
+        let today = written_today();
+        let current = rewritten(&today);
+        let damaged = [
+            ("a changed value", json!({"total": "11.00"})),
+            ("a value written differently", json!({"total": "10"})),
+            ("an extra field", json!({"discount": "1.00"})),
+            ("null for a flag", json!({"on_credit": null})),
+            ("text for a flag", json!({"on_credit": "true"})),
+            ("a flag that differs", json!({"on_credit": false})),
+            ("null for a list", json!({"returns": null})),
+            (
+                "a list of another length",
+                json!({"lines": [{"id": 2, "gift": false}]}),
+            ),
+            ("a record for a list", json!({"lines": {"id": 2}})),
+            (
+                "an extra field in a line",
+                json!({"lines": [{"id": 2, "gift": false, "tip": 1}, {"id": 3, "gift": true}]}),
+            ),
+            (
+                "a changed value in a line",
+                json!({"lines": [{"id": 2, "gift": true}, {"id": 3, "gift": true}]}),
+            ),
+        ];
+        for (what, change) in damaged {
+            let mut saved = today.clone();
+            for (key, value) in change.as_object().expect("changes").clone() {
+                saved[key] = value;
+            }
+            assert!(!is_saved_form_of(&saved, &current), "{what}");
+        }
+    }
+
+    #[test]
+    fn an_old_saved_result_with_one_field_changed_is_refused() {
+        let current = rewritten(&written_long_ago());
+        let mut saved = written_long_ago();
+        saved["total"] = json!("11.00");
+        assert!(!is_saved_form_of(&saved, &current));
+        let mut saved = written_long_ago();
+        saved["lines"][0]["tip"] = json!(1);
+        assert!(!is_saved_form_of(&saved, &current));
+        let mut saved = written_long_ago();
+        saved["on_credit"] = json!(null);
+        assert!(!is_saved_form_of(&saved, &current));
+    }
+
+    #[test]
+    fn a_saved_register_opening_without_the_later_fields_is_read_and_a_damaged_one_is_not() {
+        // The first release saved a drawer's opening without the opening difference or the names
+        // of who opened and closed it.
+        let old = json!({
+            "session": {
+                "id": 3, "status": "open", "opened_at": "2026-12-19T08:30:00.000000Z",
+                "closed_at": null, "opening_float": "100.00", "closing_count": null,
+                "expected_total": null, "difference": null, "opened_by": 1, "closed_by": null,
+                "opening_note": "", "closing_note": ""
+            },
+            "duplicate": false,
+        });
+        let read = decode_saved_result(REGISTER_OPEN, &old.to_string()).expect("an old opening");
+        let OperationResult::Register(opened) = read else {
+            panic!("expected a register opening");
+        };
+        assert_eq!(opened.session.opening_float.to_string(), "100.00");
+
+        let mut extra = old.clone();
+        extra["session"]["float_note"] = json!("x");
+        assert!(decode_saved_result(REGISTER_OPEN, &extra.to_string()).is_err());
+        let mut written_differently = old.clone();
+        written_differently["session"]["opening_float"] = json!("100");
+        assert!(decode_saved_result(REGISTER_OPEN, &written_differently.to_string()).is_err());
+        let mut no_float = old;
+        no_float["session"]
+            .as_object_mut()
+            .unwrap()
+            .remove("opening_float");
+        assert!(decode_saved_result(REGISTER_OPEN, &no_float.to_string()).is_err());
+    }
 }

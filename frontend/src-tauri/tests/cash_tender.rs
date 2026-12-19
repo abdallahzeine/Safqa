@@ -114,15 +114,11 @@ fn backup_from_before_cash_tender_restores_an_old_sale() {
              ALTER TABLE register_sessions DROP COLUMN opening_difference_cents;
              DELETE FROM schema_migrations WHERE version > 1;
              PRAGMA user_version = 1;
-             UPDATE operation_receipts SET response_json =
-                 json_remove(response_json, '$.sale.cash_received', '$.sale.change')
-                 WHERE command = 'sale_create';
-             UPDATE operation_receipts SET response_json =
-                 json_remove(response_json, '$.session.opening_difference')
-                 WHERE command = 'register_open';
              COMMIT;",
         )
         .expect("recreate v1 backup");
+    // The saved receipts get the shape the first release wrote, not just without cash tender.
+    common::forget_every_later_field(&connection);
     connection.close().expect("close backup fixture");
 
     let mut shop = Shop::new();
@@ -143,6 +139,14 @@ fn backup_from_before_cash_tender_restores_an_old_sale() {
     assert_eq!(sales[0]["id"], old_sale["sale"]["id"]);
     assert_eq!(sales[0].get("cash_received"), Some(&Value::Null));
     assert_eq!(sales[0].get("change"), Some(&Value::Null));
+    // The old sale is not only listed: its receipt prints and it can be cancelled.
+    let receipt = shop.call(
+        "document_get",
+        json!({"kind": "receipt", "id": old_sale["sale"]["id"]}),
+    );
+    assert!(receipt.is_ok(), "the old sale's receipt: {receipt:?}");
+    let cancelled = shop.cancel(&old_sale["sale"]["id"]);
+    assert_eq!(cancelled.expect("cancel the old sale")["sale"]["is_cancelled"], true);
 }
 
 // Soap at 10.00, for the pay-later cases below.
@@ -238,7 +242,7 @@ fn an_old_sale_with_cash_received_and_nothing_paid_shows_no_change() {
         .iter()
         .find(|line| line["label"].as_str() == Some("Owed by Ali"))
         .unwrap_or_else(|| panic!("no 'Owed by Ali' row in {labels:?}"));
-    assert_eq!(owed_row["value"], "10.00");
+    assert_eq!(owed_row["value"], "10.00 SYP");
 }
 
 // docs/level-understanding.md — "Take payment" (exact cash tender, partial cash change, short cash)
