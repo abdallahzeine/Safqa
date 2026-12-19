@@ -135,7 +135,7 @@ function QtyInput({ value, onQtyChange, ariaLabel }: { value: number; onQtyChang
       onKeyDown={(e) => {
         if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
       }}
-      className="input h-[44px] w-14 px-1 text-center font-bold"
+      className="input input-lg w-14 px-1 text-center font-bold"
     />
   );
 }
@@ -301,7 +301,7 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
         <span className="font-bold">{t.sales.drawerClosed}</span>
         <span>{t.sales.drawerClosedHint}</span>
       </div>
-      <button type="button" className="btn btn-sm" onClick={() => setOpenDrawerDialog(true)}>
+      <button type="button" className="btn btn-lg" onClick={() => setOpenDrawerDialog(true)}>
         {t.sales.openDrawer}
       </button>
     </div>
@@ -537,7 +537,7 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
         {!loaded && failed && (
           <div role="alert" className="alert alert-warning alert-soft py-2 text-sm">
             <span>{t.sales.settingsFailed}</span>
-            <button type="button" className="btn btn-sm" onClick={() => void reload()}>
+            <button type="button" className="btn btn-lg" onClick={() => void reload()}>
               {t.common.retry}
             </button>
           </div>
@@ -570,7 +570,7 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
                       />
                     </QtyStepper>
                   </div>
-                  <button type="button" aria-label={`${t.common.delete} ${label}`} className="btn btn-square btn-ghost size-[44px]" onClick={() => setQty(line.variant, 0)}>
+                  <button type="button" aria-label={`${t.common.delete} ${label}`} className="btn btn-square btn-ghost btn-lg" onClick={() => setQty(line.variant, 0)}>
                     <X aria-hidden="true" className="size-4" />
                   </button>
                 </li>
@@ -580,7 +580,8 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
         )}
       </div>
       <footer className="grid shrink-0 gap-2">
-        <div className="flex flex-col gap-2 border-t border-dashed border-base-300 pt-3 text-sm">
+        <div className="divider my-0" />
+        <div className="flex flex-col gap-2 text-sm">
           <Row label={t.sales.subtotal}>{moneyCents(totalCents)}</Row>
           <Row label={t.sales.total} className="text-lg">
             {moneyCents(totalCents)}
@@ -589,12 +590,12 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
         {payButton}
         {salePending && <p className="text-xs opacity-70">{t.sales.payBlockedPending}</p>}
         {(lines.length > 0 || showUndo) && (
-          <div className={showUndo ? 'flex items-center justify-center gap-1 rounded-box bg-base-100 text-sm' : undefined}>
+          <div className={showUndo ? 'alert alert-info alert-soft flex justify-center gap-1 py-2 text-sm' : undefined}>
             <span role="status" className={showUndo ? undefined : 'sr-only'}>{showUndo && t.sales.cartCleared}</span>
             {showUndo && <span aria-hidden="true">·</span>}
             <button
               type="button"
-              className={`btn btn-ghost btn-sm ${showUndo ? '' : 'btn-block'}`}
+              className={`btn btn-ghost btn-lg ${showUndo ? '' : 'btn-block'}`}
               disabled={saleOutstanding}
               onClick={showUndo ? undoClear : clearCart}
             >
@@ -607,7 +608,7 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
   );
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-4 [&_button]:min-h-[44px]">
+    <div className="flex min-h-0 flex-1 flex-col gap-4">
       {printing.failure && <div className="shrink-0"><PrintWarning printing={printing} openPrinterSettings={openPrinterSettings} /></div>}
       {pageDrawerNotice === 'open_drawer' && <div className="shrink-0">{drawerAlert}</div>}
 
@@ -617,16 +618,16 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
           {lastSale && (
             <Panel
               title={`${t.sales.lastSale} #${lastSale.orderNumber}`}
-              className="min-h-0 max-h-[min(45%,18rem)] shrink-0 [&>.card-body]:min-h-0 [&>.card-body]:p-3"
+              className="card-sm min-h-0 max-h-[min(45%,18rem)] shrink-0 [&>.card-body]:min-h-0"
             >
               <div className="min-h-0 overflow-auto">
                 <DocumentPreview input={lastSale.receipt} />
               </div>
               <div className="card-actions grid shrink-0 grid-cols-2">
-                <Button className="btn-sm" loading={printing.isPrinting(lastSale.receipt)} onClick={() => void printing.print(lastSale.receipt)}>
+                <Button className="btn-lg" loading={printing.isPrinting(lastSale.receipt)} onClick={() => void printing.print(lastSale.receipt)}>
                   {t.common.print}
                 </Button>
-                <button type="button" className="btn btn-primary btn-sm" onClick={handleNewSale}>
+                <button type="button" className="btn btn-primary btn-lg" onClick={handleNewSale}>
                   {t.actions.newSale}
                 </button>
               </div>
@@ -647,20 +648,21 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
               />
             </label>
 
-            <div className="flex flex-wrap gap-2">
+            <ul className="menu menu-horizontal menu-lg w-full flex-wrap gap-1 rounded-box bg-base-200">
               {chips.map((chip) => (
-                <button
-                  key={chip.key}
-                  type="button"
-                  aria-pressed={activeCat === chip.key}
-                  onClick={() => setActiveCat(chip.key)}
-                  className={`btn h-auto max-w-full py-1 text-start whitespace-normal ${activeCat === chip.key ? 'btn-primary btn-soft' : ''}`}
-                >
-                  <span className="min-w-0 wrap-anywhere">{chip.key === 'all' ? t.sales.allProducts : chip.name}</span>
-                  <span className="shrink-0 text-xs opacity-60">{countText(chip.count)}</span>
-                </button>
+                <li key={chip.key} className="max-w-full">
+                  <button
+                    type="button"
+                    aria-pressed={activeCat === chip.key}
+                    onClick={() => setActiveCat(chip.key)}
+                    className={activeCat === chip.key ? 'flex menu-active' : 'flex'}
+                  >
+                    <span className="min-w-0 wrap-anywhere">{chip.key === 'all' ? t.sales.allProducts : chip.name}</span>
+                    <span className="shrink-0 text-xs opacity-60">{countText(chip.count)}</span>
+                  </button>
+                </li>
               ))}
-            </div>
+            </ul>
 
             {/* Product grid with inline steppers */}
             <Async
@@ -677,45 +679,45 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
                   const qty = qtyByProduct.get(product.id) ?? 0;
                   const single = actives.length === 1 ? actives[0] : null;
                   return (
-                    <div
-                      key={product.id}
-                      title={product.name}
-                      onClick={() => handleProductClick(product)}
-                      onContextMenu={(e) => {
-                        e.preventDefault();
-                        // Per-variant decrement only: multi-variant cards use the picker instead.
-                        if (single) step(product, single, -1);
-                      }}
-                      className={`card card-sm min-h-[44px] min-w-0 cursor-pointer select-none ${qty > 0 ? 'card-border border-primary' : 'bg-base-200'}`}
-                    >
-                      <div className="card-body">
-                        <div className="flex min-h-10 flex-col gap-1.5">
-                          <p className="line-clamp-2 font-medium wrap-anywhere leading-tight">{product.name}</p>
-                          {actives.length > 1 && <p className="line-clamp-1 text-xs opacity-60">{actives.map((v) => v.name).join(' · ')}</p>}
-                        </div>
-                        <p className="text-base font-bold">{priceRange(actives, product.price)}</p>
-                        <div className="card-actions justify-end">
-                          {actives.length === 0 ? (
-                            <span className="badge badge-ghost badge-sm">{t.sales.unavailable}</span>
-                          ) : single ? (
-                            <QtyStepper
-                              label={product.name}
-                              value={qtyByVariant.get(single.id) ?? 0}
-                              onStep={(d) => step(product, single, d)}
-                            />
-                          ) : (
-                            <button
-                              type="button"
-                              className="btn btn-sm"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setVariantPicker(product);
-                              }}
-                            >
-                              {t.sales.chooseVariant}
-                              <span className="badge badge-sm">{qty}</span>
-                            </button>
-                          )}
+                    <div key={product.id} className="tooltip flex min-w-0" data-tip={product.name}>
+                      <div
+                        onClick={() => handleProductClick(product)}
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          // Per-variant decrement only: multi-variant cards use the picker instead.
+                          if (single) step(product, single, -1);
+                        }}
+                        className={`card card-sm w-full min-w-0 cursor-pointer select-none ${qty > 0 ? 'card-border border-primary' : 'bg-base-200'}`}
+                      >
+                        <div className="card-body">
+                          <div className="flex min-h-10 flex-col gap-1.5">
+                            <p className="line-clamp-2 font-medium wrap-anywhere leading-tight">{product.name}</p>
+                            {actives.length > 1 && <p className="line-clamp-1 text-xs opacity-60">{actives.map((v) => v.name).join(' · ')}</p>}
+                          </div>
+                          <p className="text-base font-bold">{priceRange(actives, product.price)}</p>
+                          <div className="card-actions justify-end">
+                            {actives.length === 0 ? (
+                              <span className="badge badge-ghost badge-sm">{t.sales.unavailable}</span>
+                            ) : single ? (
+                              <QtyStepper
+                                label={product.name}
+                                value={qtyByVariant.get(single.id) ?? 0}
+                                onStep={(d) => step(product, single, d)}
+                              />
+                            ) : (
+                              <button
+                                type="button"
+                                className="btn btn-lg"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setVariantPicker(product);
+                                }}
+                              >
+                                {t.sales.chooseVariant}
+                                <span className="badge badge-sm">{qty}</span>
+                              </button>
+                            )}
+                          </div>
                         </div>
                       </div>
                     </div>
@@ -729,7 +731,7 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
                   </span>
                   <button
                     type="button"
-                    className="btn btn-ghost btn-sm"
+                    className="btn btn-ghost btn-lg"
                     onClick={() => setVisibleCount(hasMore ? filteredProducts.length : GRID_LIMIT)}
                   >
                     {hasMore ? t.sales.showAll : t.sales.showLess}
@@ -753,15 +755,15 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
         </aside>
       </div>
 
-      <footer className="flex shrink-0 items-center gap-2 rounded-box bg-base-200 p-2 min-[1100px]:hidden">
+      <footer className="navbar shrink-0 gap-2 rounded-box bg-base-200 min-[1100px]:hidden">
         <button
           type="button"
-          className="btn btn-ghost h-auto min-w-0 flex-1 justify-between gap-2 px-2 text-start"
+          className="btn btn-ghost btn-lg min-w-0 flex-1 justify-between gap-2"
           aria-haspopup="dialog"
           aria-expanded={cartOpen}
           onClick={() => setCartOpen(true)}
         >
-          <span className="flex min-w-0 flex-wrap items-center gap-2">
+          <span className="flex min-w-0 truncate items-center gap-2">
             <span className="sr-only">{t.sales.cartTitle}</span>
             <span>{countText(cartCount)}</span>
             <span aria-hidden="true">·</span>
@@ -780,7 +782,7 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
           onClose={() => setCartOpen(false)}
           actions={
             <form method="dialog" noValidate>
-              <button type="submit" className="btn btn-sm">{t.common.close}</button>
+              <button type="submit" className="btn btn-lg">{t.common.close}</button>
             </form>
           }
         >
@@ -795,7 +797,7 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
           className="max-w-md"
           actions={
             <>
-              <button type="button" className="btn btn-sm" disabled={busy} onClick={() => setDraft({ checkoutOpen: false })}>
+              <button type="button" className="btn btn-lg" disabled={busy} onClick={() => setDraft({ checkoutOpen: false })}>
                 {t.common.cancel}
               </button>
               {payChoice !== null && payChoice !== 'card' && (
@@ -803,7 +805,7 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
                 <Button
                   type="submit"
                   form={payFormId}
-                  className="btn-primary btn-sm"
+                  className="btn-primary btn-lg"
                   loading={busy}
                   disabled={!canOpenCheckout || hasUnavailable || !validPayment || payDrawerNotice === 'open_drawer'}
                 >
@@ -815,7 +817,7 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
         >
           <form id={payFormId} onSubmit={handlePaySubmit} noValidate>
             <Row label={t.sales.total} className="py-2 text-sm">{moneyCents(totalCents)}</Row>
-            <fieldset disabled={busy} className="space-y-2">
+            <fieldset disabled={busy} className="fieldset gap-2 text-base">
               <div className="grid grid-cols-2 gap-2">
                 {choices.map(({ id, label }, index) => (
                   <Button
@@ -868,7 +870,7 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
                   <Field label={t.forms.method}>
                     <Choice
                       value={form.partMethod}
-                      itemClass="btn-sm min-h-[44px]"
+                      itemClass="btn-lg"
                       onChange={(method) => {
                         setDraft({ method });
                         forgetRefusal();
@@ -927,7 +929,7 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
           onClose={() => setVariantPicker(null)}
           className="max-w-sm"
           actions={
-            <button type="button" className="btn" onClick={() => setVariantPicker(null)}>
+            <button type="button" className="btn btn-lg" onClick={() => setVariantPicker(null)}>
               {t.common.close}
             </button>
           }

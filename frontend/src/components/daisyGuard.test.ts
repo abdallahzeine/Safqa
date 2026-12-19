@@ -11,6 +11,8 @@ export const BANNED_STRINGS: readonly string[] = [
   'keycap',
   'title={username}',
   'list-col-span-full',
+  '[44px]',
+  'title={product.name}',
 ];
 
 type DirEntry = { name: string; isDirectory: () => boolean; isFile: () => boolean };
