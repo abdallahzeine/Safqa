@@ -420,8 +420,74 @@ fn the_day_end_keeps_a_late_night_in_the_same_report_day() {
     assert_eq!(night["from_date"], "2026-12-04T23:00:00.000000Z");
     assert_eq!(night["to_date"], "2026-12-05T22:59:59.999999Z");
 
-    let custom = day_report(&mut shop, "2026-12-06");
-    assert_eq!(custom["summary"]["order_count"], 2);
+    // A picked date is a business day too: the 01:30 sale is on the 5th, the 02:30 sale on the 6th.
+    let fifth = day_report(&mut shop, "2026-12-05");
+    assert_eq!(fifth["summary"]["order_count"], 1);
+    assert_eq!(fifth["from_date"], "2026-12-04T23:00:00.000000Z");
+    let sixth = day_report(&mut shop, "2026-12-06");
+    assert_eq!(sixth["summary"]["order_count"], 1);
+    assert_eq!(sixth["from_date"], "2026-12-05T23:00:00.000000Z");
+}
+
+#[test]
+fn a_picked_date_ends_at_the_day_end_so_a_night_sale_stays_on_the_day_before() {
+    let mut shop = Shop::new();
+    shop.call(
+        "settings_save",
+        json!({"values": {"language": "en", "day_ends_at": "04:00"}}),
+    )
+    .expect("settings_save");
+    let cake = shop.product("Cake", &[("Slice", "50.00")])[0];
+    let tea = shop.product("Tea", &[("Cup", "20.00")])[0];
+    let mint = shop.product("Mint", &[("Tin", "7.00")])[0];
+    shop.freeze_clock("2026-12-18T09:00:00.000000Z"); // 12:00 on 18 December in Damascus
+    shop.sell(&[(tea, 1, "20.00")], "20.00", "card", None);
+    shop.freeze_clock("2026-12-18T22:30:00.000000Z"); // 01:30 on 19 December: still the 18th's day
+    shop.sell(&[(cake, 1, "50.00")], "50.00", "card", None);
+
+    // That night, "Today" and the picked 18th show the same thing.
+    let today = shop.today_report();
+    let night_of_18th = day_report(&mut shop, "2026-12-18");
+    assert_eq!(today["summary"]["total_sales"], "70.00");
+    assert_eq!(night_of_18th["summary"]["total_sales"], "70.00");
+    assert_eq!(night_of_18th["from_date"], today["from_date"]);
+    assert_eq!(night_of_18th["to_date"], today["to_date"]);
+
+    shop.freeze_clock("2026-12-19T02:00:00.000000Z"); // 05:00 on 19 December: the 19th has begun
+    shop.sell(&[(mint, 1, "7.00")], "7.00", "card", None);
+
+    // The next afternoon the owner reviews the 18th: the 01:30 sale is still on it.
+    shop.freeze_clock("2026-12-19T12:00:00.000000Z");
+    let eighteenth = day_report(&mut shop, "2026-12-18");
+    assert_eq!(eighteenth["summary"]["order_count"], 2);
+    assert_eq!(eighteenth["summary"]["total_sales"], "70.00");
+    assert_eq!(eighteenth["from_date"], "2026-12-18T01:00:00.000000Z");
+    assert_eq!(eighteenth["to_date"], "2026-12-19T00:59:59.999999Z");
+    assert_eq!(orders_on(&mut shop, "2026-12-18").len(), 2);
+
+    let nineteenth = day_report(&mut shop, "2026-12-19");
+    assert_eq!(nineteenth["summary"]["total_sales"], "7.00");
+    assert_eq!(orders_on(&mut shop, "2026-12-19").len(), 1);
+    let today = shop.today_report();
+    assert_eq!(today["summary"]["total_sales"], "7.00");
+    assert_eq!(nineteenth["from_date"], today["from_date"]);
+    assert_eq!(nineteenth["to_date"], today["to_date"]);
+
+    // Two picked days are two business days back to back.
+    let both = shop
+        .call("sales_report", json!({"from_date": "2026-12-18", "to_date": "2026-12-19"}))
+        .expect("sales_report");
+    assert_eq!(both["summary"]["total_sales"], "77.00");
+
+    // The printed report names the same window.
+    let printed = shop
+        .call(
+            "document_get",
+            json!({"kind": "report", "from_date": "2026-12-18", "to_date": "2026-12-18"}),
+        )
+        .unwrap();
+    assert_eq!(find_row(&printed, "From"), Some("18/12/2026 04:00"));
+    assert_eq!(find_row(&printed, "To"), Some("19/12/2026 03:59"));
 }
 
 #[test]
@@ -1001,7 +1067,7 @@ fn a_report_gives_the_same_figures_with_no_period_a_wide_period_or_one_open_end(
 }
 
 // ESSENTIALS-PLAN.md Phase 6 — "One shop time" & "Day end for late shops"
-// Bad day-end values, the 02:00 window with its printed From/To rows, calendar-day dates, a bad time
+// Bad day-end values, the 02:00 window with its printed From/To rows, picked dates, a bad time
 // zone and the refused `utc_offset_minutes` are checked in `the_day_end_keeps_a_late_night_in_the_same_report_day`
 // and `a_sale_near_midnight_has_one_date_everywhere_in_the_shop_zone`; this test keeps what they do not.
 #[test]
