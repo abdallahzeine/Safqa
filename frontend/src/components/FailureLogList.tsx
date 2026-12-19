@@ -4,7 +4,7 @@ import { useLanguage } from '../i18n/useLanguage';
 import { useShopSettings } from '../settings/ShopSettingsProvider';
 import { formatDateTime } from '../utils/dates';
 import { failureLogSentence } from '../utils/failureLogSentence';
-import { Async, Button, TableBox } from './ui';
+import { Async, Button, EmptyBox, TableBox } from './ui';
 
 const EMPTY: Awaited<ReturnType<typeof api.failureLogList>> = [];
 
@@ -20,7 +20,7 @@ export default function FailureLogList() {
       </Button>
       <Async loading={loading} error={error} onRetry={() => void reload()} rows={2}>
         {data.length === 0 ? (
-          <p className="text-sm text-base-content/70">{t.failureLog.empty}</p>
+          <EmptyBox message={t.failureLog.empty} />
         ) : (
           <TableBox>
             <table className="table table-sm align-top" aria-label={t.nav.failureLog}>
