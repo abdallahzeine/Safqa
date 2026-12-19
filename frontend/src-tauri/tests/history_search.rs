@@ -448,15 +448,26 @@ fn every_ordering_gives_the_same_sequence_page_by_page_as_in_one_piece() {
 }
 
 /// What History's rows add up to by hand: the sales that were not cancelled are the orders and
-/// the revenue, and the cancelled ones, however they were cancelled, are counted apart. Returns
-/// the count and the total in cents of each: (kept, cancelled).
-fn client_sums(rows: &Value) -> ((u64, i64), (u64, i64)) {
-    let mut kept = (0, 0);
+/// the sales total (with their non-cancel returns subtracted in `net_sales`), and the cancelled
+/// ones, however they were cancelled, are counted apart. Returns ((count, sales_cents,
+/// returned_cents), (cancelled_count, cancelled_cents)).
+fn client_sums(rows: &Value) -> ((u64, i64, i64), (u64, i64)) {
+    let mut kept = (0, 0, 0);
     let mut cancelled = (0, 0);
     for sale in rows.as_array().expect("sales") {
-        let sums = if sale["is_cancelled"] == true { &mut cancelled } else { &mut kept };
-        sums.0 += 1;
-        sums.1 += sale["total"].as_str().unwrap().replace('.', "").parse::<i64>().unwrap();
+        let total = sale["total"].as_str().unwrap().replace('.', "").parse::<i64>().unwrap();
+        if sale["is_cancelled"] == true {
+            cancelled.0 += 1;
+            cancelled.1 += total;
+        } else {
+            kept.0 += 1;
+            kept.1 += total;
+            for entry in sale["returns"].as_array().expect("returns") {
+                if entry["is_cancel"] != true {
+                    kept.2 += entry["total"].as_str().unwrap().replace('.', "").parse::<i64>().unwrap();
+                }
+            }
+        }
     }
     (kept, cancelled)
 }
@@ -471,7 +482,17 @@ fn the_first_page_summary_covers_the_whole_filtered_list_and_later_pages_have_no
     let tea = shop.product("Tea", &[("Cup", "10.00")])[0];
     shop.open_drawer("100.00");
     shop.sell(&[(tea, 1, "10.00")], "10.00", "cash", None); // #1 paid cash, 10.00
-    shop.sell(&[(tea, 3, "10.00")], "30.00", "card", None); // #2 paid card, 30.00
+    let sale2 = shop.sell(&[(tea, 3, "10.00")], "30.00", "card", None)["sale"].clone(); // #2 paid card, 30.00
+    shop.call(
+        "sale_return",
+        json!({
+            "id": sale2["id"],
+            "lines": [{"item_id": sale2["items"][0]["id"], "quantity": 1}],
+            "reason": "Damaged",
+            "client_reference": Uuid::new_v4().to_string(),
+        }),
+    )
+    .expect("return 10.00 on #2");
     shop.sell(&[(tea, 2, "10.00")], "5.00", "cash", Some("Ali")); // #3 partly paid, 20.00
     shop.sell(&[(tea, 4, "10.00")], "0.00", "cash", Some("Nour")); // #4 on credit, 40.00
     let cancelled = shop.sell(&[(tea, 5, "10.00")], "50.00", "cash", None)["sale"]["id"].clone();
@@ -489,12 +510,15 @@ fn the_first_page_summary_covers_the_whole_filtered_list_and_later_pages_have_no
     shop.start();
     shop.login(OWNER, OWNER_PASSWORD);
 
-    // Only #1 to #4 are orders and revenue, as the report counts them. #5 (cancelled now) and #6
-    // (an old cancelled sale) are not sales: they are two cancelled orders, 110.00 between them.
+    // Only #1 to #4 are orders and sales; #2 has a 10.00 return so net is 90.00. #5 (cancelled
+    // now) and #6 (an old cancelled sale) are not sales: they are two cancelled orders, 110.00.
     let everything = shop.call("sales_list", json!({"limit": 2})).unwrap();
     assert_eq!(
         everything["summary"],
-        json!({"order_count": 4, "total_sales": "100.00", "cancelled": {"count": 2, "total": "110.00"}})
+        json!({
+            "order_count": 4, "total_sales": "100.00", "returned_total": "10.00", "net_sales": "90.00",
+            "cancelled": {"count": 2, "total": "110.00"}
+        })
     );
     assert_eq!(order_numbers_of(&everything["rows"]), vec![6, 5]);
     assert_eq!(everything["next_offset"], 2);
@@ -516,14 +540,17 @@ fn the_first_page_summary_covers_the_whole_filtered_list_and_later_pages_have_no
                 all
             })
             .unwrap();
-        let ((count, cents), (cancelled_count, cancelled_cents)) = client_sums(&all);
+        let ((count, cents, returned_cents), (cancelled_count, cancelled_cents)) = client_sums(&all);
         let mut small = filter.clone();
         small["limit"] = json!(1);
         let first = shop.call("sales_list", small.clone()).unwrap();
         assert_eq!(
             first["summary"],
             json!({
-                "order_count": count, "total_sales": money_text(cents),
+                "order_count": count,
+                "total_sales": money_text(cents),
+                "returned_total": money_text(returned_cents),
+                "net_sales": money_text(cents - returned_cents),
                 "cancelled": {"count": cancelled_count, "total": money_text(cancelled_cents)}
             }),
             "summary for {filter}"
@@ -540,22 +567,31 @@ fn the_first_page_summary_covers_the_whole_filtered_list_and_later_pages_have_no
         none,
         json!({
             "rows": [], "next_offset": null,
-            "summary": {"order_count": 0, "total_sales": "0.00", "cancelled": {"count": 0, "total": "0.00"}}
+            "summary": {
+                "order_count": 0, "total_sales": "0.00", "returned_total": "0.00", "net_sales": "0.00",
+                "cancelled": {"count": 0, "total": "0.00"}
+            }
         })
     );
-    // Only the old cancelled sale found: it is listed, it adds nothing to the orders and revenue,
+    // Only the old cancelled sale found: it is listed, it adds nothing to the orders and sales,
     // and it is one cancelled order, exactly as a sale cancelled now (#5) is.
     let only_old = shop.call("sales_list", json!({"search": "6"})).unwrap();
     assert_eq!(order_numbers_of(&only_old["rows"]), vec![6]);
     assert_eq!(
         only_old["summary"],
-        json!({"order_count": 0, "total_sales": "0.00", "cancelled": {"count": 1, "total": "60.00"}})
+        json!({
+            "order_count": 0, "total_sales": "0.00", "returned_total": "0.00", "net_sales": "0.00",
+            "cancelled": {"count": 1, "total": "60.00"}
+        })
     );
     let only_new = shop.call("sales_list", json!({"search": "5"})).unwrap();
     assert_eq!(order_numbers_of(&only_new["rows"]), vec![5]);
     assert_eq!(
         only_new["summary"],
-        json!({"order_count": 0, "total_sales": "0.00", "cancelled": {"count": 1, "total": "50.00"}})
+        json!({
+            "order_count": 0, "total_sales": "0.00", "returned_total": "0.00", "net_sales": "0.00",
+            "cancelled": {"count": 1, "total": "50.00"}
+        })
     );
 }
 
@@ -589,7 +625,10 @@ fn history_search_folds_arabic_customer_names_for_rows_and_summary() {
     assert_eq!(order_numbers_of(&found["rows"]), vec![1]);
     assert_eq!(
         found["summary"],
-        json!({"order_count": 1, "total_sales": "10.00", "cancelled": {"count": 0, "total": "0.00"}})
+        json!({
+            "order_count": 1, "total_sales": "10.00", "returned_total": "0.00", "net_sales": "10.00",
+            "cancelled": {"count": 0, "total": "0.00"}
+        })
     );
 
     let found_tatweel = shop
@@ -598,7 +637,10 @@ fn history_search_folds_arabic_customer_names_for_rows_and_summary() {
     assert_eq!(order_numbers_of(&found_tatweel["rows"]), vec![1]);
     assert_eq!(
         found_tatweel["summary"],
-        json!({"order_count": 1, "total_sales": "10.00", "cancelled": {"count": 0, "total": "0.00"}})
+        json!({
+            "order_count": 1, "total_sales": "10.00", "returned_total": "0.00", "net_sales": "10.00",
+            "cancelled": {"count": 0, "total": "0.00"}
+        })
     );
 
     // Phone, order number, and cashier search stay unchanged.
@@ -642,7 +684,10 @@ fn assert_finds_only(shop: &mut Shop, search: &str, order: i64, total: &str) -> 
     );
     assert_eq!(
         page["summary"],
-        json!({"order_count": 1, "total_sales": total, "cancelled": {"count": 0, "total": "0.00"}}),
+        json!({
+            "order_count": 1, "total_sales": total, "returned_total": "0.00", "net_sales": total,
+            "cancelled": {"count": 0, "total": "0.00"}
+        }),
         "summary for {search:?}"
     );
     page["rows"][0].clone()
@@ -909,4 +954,58 @@ fn the_on_credit_filter_returns_only_the_sales_that_were_or_were_not_on_credit()
     assert_eq!(page["summary"]["total_sales"], "30.00");
     // A value that is not true or false is refused.
     assert_eq!(shop.call_err("sales_list", json!({"on_credit": "yes"})).0, "validation");
+}
+
+#[test]
+fn history_summary_subtracts_returns_made_at_any_time_and_ignores_cancelled_sales() {
+    let mut shop = Shop::new();
+    let item = shop.product("Jacket", &[("M", "20.00")])[0];
+    shop.open_drawer("500.00");
+
+    // Day 1: a 100.00 sale (5 × 20.00), and a 60.00 sale (3 × 20.00) that gets a return then cancel.
+    shop.freeze_clock("2026-06-10T10:00:00.000000Z");
+    let kept = shop.sell(&[(item, 5, "20.00")], "100.00", "cash", None)["sale"].clone();
+    let cancelled = shop.sell(&[(item, 3, "20.00")], "60.00", "cash", None)["sale"].clone();
+
+    // Day 2: 40.00 returned on the kept sale, and 20.00 returned on the other sale before cancelling it.
+    shop.freeze_clock("2026-06-15T12:00:00.000000Z");
+    shop.call(
+        "sale_return",
+        json!({
+            "id": kept["id"],
+            "lines": [{"item_id": kept["items"][0]["id"], "quantity": 2}],
+            "reason": "Too big",
+            "client_reference": Uuid::new_v4().to_string(),
+        }),
+    )
+    .expect("return 40.00");
+    shop.call(
+        "sale_return",
+        json!({
+            "id": cancelled["id"],
+            "lines": [{"item_id": cancelled["items"][0]["id"], "quantity": 1}],
+            "reason": "Partial return before cancel",
+            "client_reference": Uuid::new_v4().to_string(),
+        }),
+    )
+    .expect("return 20.00 before cancel");
+    shop.cancel(&cancelled["id"]).expect("cancel sale");
+
+    // Filtering to Day 1 still subtracts Day 2's return on the kept sale, and ignores the cancelled sale.
+    let page = shop
+        .call(
+            "sales_list",
+            json!({"from_date": "2026-06-10", "to_date": "2026-06-10"}),
+        )
+        .expect("sales_list");
+    assert_eq!(
+        page["summary"],
+        json!({
+            "order_count": 1,
+            "total_sales": "100.00",
+            "returned_total": "40.00",
+            "net_sales": "60.00",
+            "cancelled": {"count": 1, "total": "60.00"}
+        })
+    );
 }

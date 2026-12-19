@@ -147,12 +147,18 @@ export interface Strings {
     alreadyCancelled: string;
     cancelNeedsDrawer: string;
     allKinds: string;
+    salesTotal: string;
+    returnedTotal: string;
+    netAfterReturns: string;
+    /** Placeholder: {amount}. */
+    returnedAmount: string;
     kind: {
       cash: string;
       card: string;
       later: string;
       part: string;
       paid_off: string;
+      returned: string;
       other: string;
     };
     cancelAsk: string;
@@ -584,6 +590,7 @@ export interface Strings {
     paymentInterrupted: string;
     partialPayment: string;
     moveSearchHint: string;
+    clearedByReturn: string;
   };
   payments: {
     kindSale: string;

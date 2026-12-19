@@ -18,10 +18,10 @@ import { useLanguage } from '../i18n/useLanguage';
 import { useShopSettings } from '../settings/ShopSettingsProvider';
 import { remainingItems } from '../utils/returnAmounts';
 import { formatDateTime } from '../utils/dates';
-import { formatMoney } from '../utils/format';
+import { formatCents, formatMoney } from '../utils/format';
 import { wireToCents } from '../utils/money';
 import { DEFAULT_PERIOD, periodParams } from '../utils/period';
-import { saleKind } from '../utils/saleKind';
+import { returnedCents, saleKind } from '../utils/saleKind';
 import { salesRequest, type SaleKind } from '../utils/salesRequest';
 
 // What a custom range that is not finished yet asks for: nothing.
@@ -66,7 +66,7 @@ export default function HistoryPage({ openPrinterSettings }: PrinterSettingsLink
     return request ? api.salesPage(request) : Promise.resolve(NO_SALES);
   }, [dateParams, saleFilter, debouncedSearch]);
   const { rows: sales, first, nextOffset, loading, loadingMore, error, loadMore, reload } = usePagedLoad<Sale, SalesPage>(fetchSales);
-  // The two figures cover the whole period and filters, so they come with the first page and stay while more rows load.
+  // The summary figures cover the whole period and filters, so they come with the first page and stay while more rows load.
   const summary = first?.summary ?? null;
 
   const pendingReturnReferences = waiting
@@ -170,9 +170,19 @@ export default function HistoryPage({ openPrinterSettings }: PrinterSettingsLink
 
       {dateParams && (
         <Stats>
-          {/* A cancelled sale is not an order and adds no revenue, as in Reports. They are counted apart. */}
+          {/* A cancelled sale is not an order and adds no sales or returns, as in Reports. They are counted apart. */}
           <Stat title={t.dashboard.totalOrders} value={summary ? summary.order_count : '—'} />
-          <Stat title={t.dashboard.totalRevenue} value={summary ? money(summary.total_sales) : '—'} tone="text-primary" />
+          <Stat
+            title={t.historyPage.salesTotal}
+            value={summary ? money(summary.total_sales) : '—'}
+            tone={summary && wireToCents(summary.returned_total) > 0 ? '' : 'text-primary'}
+          />
+          {summary && wireToCents(summary.returned_total) > 0 && (
+            <>
+              <Stat title={t.historyPage.returnedTotal} value={money(summary.returned_total)} tone="text-warning" />
+              <Stat title={t.historyPage.netAfterReturns} value={money(summary.net_sales)} tone="text-primary" />
+            </>
+          )}
           {summary && summary.cancelled.count > 0 && (
             <Stat title={t.reports.cancelledOrders} value={summary.cancelled.count} desc={money(summary.cancelled.total)} tone="text-error" />
           )}
@@ -195,38 +205,50 @@ export default function HistoryPage({ openPrinterSettings }: PrinterSettingsLink
               </tr>
             </thead>
             <tbody>
-              {sales.map((sale) => (
-                <tr key={sale.id} className={sale.is_cancelled ? 'opacity-60' : ''}>
-                  <td className="font-mono font-bold">
-                    <span className={sale.is_cancelled ? 'text-error line-through' : ''}>#{sale.order_number}</span>
-                  </td>
-                  <td className="text-xs"><bdi dir="ltr">{formatDateTime(sale.occurred_at, settings.timeZone)}</bdi></td>
-                  <td>{sale.items.length}</td>
-                  <td className="font-bold">{money(sale.total)}</td>
-                  <td>
-                    {sale.is_cancelled ? (
-                      <Badge code="cancelled">{t.status.cancelled}</Badge>
-                    ) : (
-                      <Badge code={sale.status}>{fullyReturned(sale) ? t.returns.fullyReturned : t.status[sale.status]}</Badge>
-                    )}
-                  </td>
-                  <td>
-                    <Badge code={saleKind(sale)}>{kindLabel(sale)}</Badge>
-                  </td>
-                  <td className="text-xs">{cashierOf(sale)}</td>
-                  <td>
-                    <div className="flex flex-nowrap justify-end gap-1 whitespace-nowrap">
-                      <button type="button" className="btn btn-sm" onClick={() => setSelectedSale(sale)}>
-                        {t.common.view}
-                      </button>
-                      <button type="button" className="btn btn-primary btn-sm" onClick={() => openReceipt(sale)}>
-                        {t.receipt.title}
-                      </button>
-                      {cancelButton(sale, 'btn-ghost btn-sm text-error')}
-                    </div>
-                  </td>
-                </tr>
-              ))}
+              {sales.map((sale) => {
+                const returned = sale.is_cancelled ? 0 : returnedCents(sale);
+                return (
+                  <tr key={sale.id} className={sale.is_cancelled ? 'opacity-60' : ''}>
+                    <td className="font-mono font-bold">
+                      <span className={sale.is_cancelled ? 'text-error line-through' : ''}>#{sale.order_number}</span>
+                    </td>
+                    <td className="text-xs"><bdi dir="ltr">{formatDateTime(sale.occurred_at, settings.timeZone)}</bdi></td>
+                    <td>{sale.items.length}</td>
+                    <td className="font-bold">
+                      <div>{money(sale.total)}</div>
+                      {returned > 0 && (
+                        <div className="whitespace-nowrap text-xs font-normal text-base-content/60">
+                          {t.historyPage.returnedAmount.replace('{amount}', formatCents(returned, lang, currency))}
+                        </div>
+                      )}
+                    </td>
+                    <td>
+                      {sale.is_cancelled ? (
+                        <Badge code="cancelled">{t.status.cancelled}</Badge>
+                      ) : (
+                        <Badge code={fullyReturned(sale) ? 'returned' : sale.status}>
+                          {fullyReturned(sale) ? t.returns.fullyReturned : t.status[sale.status]}
+                        </Badge>
+                      )}
+                    </td>
+                    <td>
+                      <Badge code={saleKind(sale)}>{kindLabel(sale)}</Badge>
+                    </td>
+                    <td className="text-xs">{cashierOf(sale)}</td>
+                    <td>
+                      <div className="flex flex-nowrap justify-end gap-1 whitespace-nowrap">
+                        <button type="button" className="btn btn-sm" onClick={() => setSelectedSale(sale)}>
+                          {t.common.view}
+                        </button>
+                        <button type="button" className="btn btn-primary btn-sm" onClick={() => openReceipt(sale)}>
+                          {t.receipt.title}
+                        </button>
+                        {cancelButton(sale, 'btn-ghost btn-sm text-error')}
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </TableBox>

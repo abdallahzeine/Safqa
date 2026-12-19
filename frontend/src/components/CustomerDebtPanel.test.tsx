@@ -82,3 +82,70 @@ test('an account with no returns has no returns section', () => {
   const text = words(panel(ledger([debt], { returned: '0.00', owed: '100.00' })))
   expect(text).not.toContain('Returns and cancellations')
 })
+
+function debtBadge(html: string): { classes: string; text: string } {
+  const match = /<span class="([^"]*)">(Settled|Cleared by return|سُوّي بمرتجع)<\/span>/.exec(html)
+  return { classes: match?.[1] ?? '', text: match?.[2] ?? '' }
+}
+
+test('a debt cleared only by a return shows Cleared by return with a neutral badge, not Settled', () => {
+  const clearedDebt = { ...debt, status: 'paid', remaining_balance: '0.00' }
+  const fullReturn = { ...partialReturn, amount: '100.00' }
+  const html = panel(ledger([clearedDebt, fullReturn], { returned: '100.00', owed: '0.00' }))
+  const badge = debtBadge(html)
+
+  expect(badge.text).toBe('Cleared by return')
+  expect(badge.classes).toContain('badge-ghost')
+  expect(badge.classes).not.toContain('badge-success')
+  expect(words(html)).not.toContain('Settled')
+
+  const arabicHtml = panel(ledger([clearedDebt, fullReturn], { returned: '100.00', owed: '0.00' }), arabic)
+  expect(debtBadge(arabicHtml).text).toBe('سُوّي بمرتجع')
+})
+
+test('a debt cleared by both a payment and a return still shows Settled', () => {
+  const clearedDebt = { ...debt, status: 'paid', remaining_balance: '0.00' }
+  const payment = { kind: 'payment', id: 7, amount: '40.00', method: 'cash', occurred_at: LATER, debt_id: 4, recorded_by: 1 }
+  const restReturn = { ...partialReturn, amount: '60.00' }
+  const html = panel(parseCommandOutput('customer_ledger', {
+    customer_name: 'Ali', entries: [clearedDebt, payment, restReturn],
+    debt_count: 1, payment_count: 1, return_count: 1,
+    total_debts: '100.00', total_paid: '40.00', total_returned: '60.00', total_remaining: '0.00',
+  }))
+  const badge = debtBadge(html)
+
+  expect(badge.text).toBe('Settled')
+  expect(badge.classes).toContain('badge-success')
+})
+
+test('a debt cleared by a return after a reversed payment shows Cleared by return', () => {
+  const clearedDebt = { ...debt, status: 'paid', remaining_balance: '0.00' }
+  const reversedPayment = {
+    kind: 'payment', id: 7, amount: '40.00', method: 'cash', occurred_at: LATER,
+    debt_id: 4, recorded_by: 1, reversed_at: LATER,
+  }
+  const fullReturn = { ...partialReturn, amount: '100.00' }
+  const html = panel(parseCommandOutput('customer_ledger', {
+    customer_name: 'Ali', entries: [clearedDebt, reversedPayment, fullReturn],
+    debt_count: 1, payment_count: 1, return_count: 1,
+    total_debts: '100.00', total_paid: '0.00', total_returned: '100.00', total_remaining: '0.00',
+  }))
+
+  expect(debtBadge(html).text).toBe('Cleared by return')
+  expect(debtBadge(html).classes).not.toContain('badge-success')
+})
+
+test('a payment on another debt does not label a return-cleared debt as Settled', () => {
+  const paidByPayment = { ...debt, id: 1, status: 'paid', remaining_balance: '0.00', sale_id: 10, order_number: 1 }
+  const payment = { kind: 'payment', id: 7, amount: '100.00', method: 'cash', occurred_at: LATER, debt_id: 1, recorded_by: 1 }
+  const clearedByReturn = { ...debt, id: 2, status: 'paid', remaining_balance: '0.00', sale_id: 20, order_number: 2 }
+  const fullReturn = { ...partialReturn, debt_id: 2, sale_id: 20, order_number: 2, amount: '100.00' }
+  const html = panel(parseCommandOutput('customer_ledger', {
+    customer_name: 'Ali', entries: [paidByPayment, payment, clearedByReturn, fullReturn],
+    debt_count: 2, payment_count: 1, return_count: 1,
+    total_debts: '200.00', total_paid: '100.00', total_returned: '100.00', total_remaining: '0.00',
+  }))
+  const badges = [...html.matchAll(/<span class="([^"]*)">(Settled|Cleared by return)<\/span>/g)].map((m) => m[2])
+
+  expect(badges).toEqual(['Settled', 'Cleared by return'])
+})

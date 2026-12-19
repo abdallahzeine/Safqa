@@ -47,18 +47,20 @@ fn sale_filters() -> String {
 }
 
 // A cancelled sale is not a sale, however it was cancelled (an old one has no cancel record, a new
-// one has): the rule of the sales report. It is not an order and adds no revenue. It is counted
-// apart, with what it came to, as the report's cancelled orders are.
+// one has): the rule of the sales report. It is not an order and adds no sales or returns. It is
+// counted apart, with what it came to, as the report's cancelled orders are.
 const SALE_COUNTS: &str = "s.is_cancelled=0";
 
-// The count of every sale the filters find, how many of them count and what those add up to, and
-// how many were cancelled and what those came to.
+// The count of every sale the filters find, how many of them count, their gross total and what
+// non-cancel returns made at any time took off them, and how many were cancelled and what those
+// came to.
 fn summary_sql() -> String {
     let filters = sale_filters();
     format!(
         "SELECT COUNT(*),
                 COALESCE(SUM(CASE WHEN {SALE_COUNTS} THEN 1 END), 0),
                 COALESCE(SUM(CASE WHEN {SALE_COUNTS} THEN s.total_cents END), 0),
+                COALESCE(SUM(CASE WHEN {SALE_COUNTS} THEN COALESCE((SELECT SUM(r.value_cents) FROM sale_returns r WHERE r.sale_id=s.id AND r.is_cancel=0), 0) END), 0),
                 COALESCE(SUM(CASE WHEN {SALE_COUNTS} THEN 0 ELSE 1 END), 0),
                 COALESCE(SUM(CASE WHEN {SALE_COUNTS} THEN 0 ELSE s.total_cents END), 0)
          FROM sales s LEFT JOIN users u ON u.id=s.created_by
@@ -137,13 +139,17 @@ pub fn sales_list(
                     row.get::<_, i64>(2)?,
                     row.get::<_, i64>(3)?,
                     row.get::<_, i64>(4)?,
+                    row.get::<_, i64>(5)?,
                 ))
             },
         )?;
-        let (found, counted, total_cents, cancelled, cancelled_cents) = totals;
+        let (found, counted, total_cents, returned_cents, cancelled, cancelled_cents) = totals;
+        let net_cents = i128::from(total_cents) - i128::from(returned_cents);
         let summary = SalesListSummary {
             order_count: u64::try_from(counted).map_err(|_| storage_error())?,
             total_sales: format_cents(i128::from(total_cents)),
+            returned_total: format_cents(i128::from(returned_cents)),
+            net_sales: format_cents(net_cents),
             cancelled: CancelledTotals {
                 count: u64::try_from(cancelled).map_err(|_| storage_error())?,
                 total: format_cents(i128::from(cancelled_cents)),
@@ -469,6 +475,14 @@ mod tests {
         }
         let lines = plan(&connection, &summary_sql(), 7);
         assert!(lines.iter().any(|line| line == range), "{lines:?}");
+        assert!(
+            lines.iter().any(|line| line.contains("sale_returns_sale")),
+            "{lines:?}"
+        );
+        assert!(
+            !lines.iter().any(|line| line.contains("SCAN r")),
+            "{lines:?}"
+        );
     }
 
     // "On credit" is asked of every sale by its id: it must read the debts of that one sale from

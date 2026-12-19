@@ -1246,7 +1246,9 @@ pub struct SaleFilter {
 }
 /// One page of sales. `summary` is on the first page only (`offset` 0) and covers every sale
 /// the filters find, not just the page. It follows the report's rule: a cancelled sale, old or
-/// new, is not an order and adds no revenue; it is counted in `cancelled` instead.
+/// new, is not an order and adds no sales or returns; it is counted in `cancelled` instead.
+/// `returned_total` sums non-cancel returns made at any time on the listed non-cancelled sales,
+/// and `net_sales` is `total_sales - returned_total`.
 #[derive(Debug, Serialize)]
 pub struct SalesPage {
     #[serde(flatten)]
@@ -1257,6 +1259,8 @@ pub struct SalesPage {
 pub struct SalesListSummary {
     pub order_count: u64,
     pub total_sales: String,
+    pub returned_total: String,
+    pub net_sales: String,
     pub cancelled: CancelledTotals,
 }
 /// Which document `document_get` builds.

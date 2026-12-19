@@ -752,7 +752,9 @@
           "count": 1,
           "total": "7.05"
         },
+        "net_sales": "7.05",
         "order_count": 1,
+        "returned_total": "0.00",
         "total_sales": "7.05"
       }
     },

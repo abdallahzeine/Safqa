@@ -81,7 +81,9 @@ export default function CustomerDebtPanel({
               <h4 className="font-semibold">{t.debts.creditHistory}</h4>
               {history.debt_count === 0 ? <EmptyBox message={emptyMessage('customerDebts', false)} /> : (
                 <ul className="list rounded-box bg-base-100">
-                  {history.entries.filter((entry) => entry.kind === 'debt').map((entry) => (
+                  {history.entries.filter((entry) => entry.kind === 'debt').map((entry) => {
+                    const clearedByReturn = entry.status === 'paid' && clearedOnlyByReturn(entry.id, history.entries);
+                    return (
                     <li key={entry.id} className="list-row">
                       <div className="list-col-grow">
                         <div className="flex flex-wrap items-start justify-between gap-2">
@@ -94,7 +96,9 @@ export default function CustomerDebtPanel({
                             <p className="text-xs opacity-70"><bdi dir="ltr">{formatDateTime(entry.occurred_at, settings.timeZone)}</bdi></p>
                           </div>
                           <div className="flex flex-wrap items-center gap-2">
-                            <Badge code={entry.status}>{debtStatusLabel(entry.status, t.status)}</Badge>
+                            <Badge code={clearedByReturn ? 'cleared_by_return' : entry.status}>
+                              {clearedByReturn ? t.debts.clearedByReturn : debtStatusLabel(entry.status, t.status)}
+                            </Badge>
                             <bdi className="font-semibold tabular-nums">{money(entry.amount)}</bdi>
                           </div>
                         </div>
@@ -116,7 +120,8 @@ export default function CustomerDebtPanel({
                         )}
                       </div>
                     </li>
-                  ))}
+                    );
+                  })}
                 </ul>
               )}
             </section>
@@ -178,6 +183,12 @@ export default function CustomerDebtPanel({
       <div className="mt-4">{content}</div>
     </Modal>
   );
+}
+
+function clearedOnlyByReturn(debtId: number, entries: readonly LedgerEntry[]): boolean {
+  const hasReturn = entries.some((item) => item.kind === 'return' && item.debt_id === debtId && !item.is_cancel);
+  if (!hasReturn) return false;
+  return !entries.some((item) => item.kind === 'payment' && item.debt_id === debtId && !item.reversed_at);
 }
 
 function debtStatusLabel(

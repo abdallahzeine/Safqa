@@ -118,37 +118,96 @@ function figures(html: string): Array<{ title: string; value: string; desc: stri
   return [...html.matchAll(stat)].map(([, title, value, desc]) => ({ title, value, desc }))
 }
 
-function summaryOf(order_count: number, total_sales: string, cancelled: { count: number; total: string }) {
-  return { rows: [], next_offset: null, summary: { order_count, total_sales, cancelled } }
+function makeReturn(total: string, is_cancel = false, id = 1) {
+  return {
+    id, is_cancel, total, debt_reduced: '0.00', refund_cash: total, refund_card: '0.00', refund_other: '0.00',
+    drawer_cash: '0.00', reason: 'Wrong item', actor: 1, occurred_at: TIME, client_reference: `ref-${id}`,
+    lines: [],
+  }
 }
 
-test('a cancelled sale is no order and no revenue, and the cancelled ones are counted on their own', () => {
+function summaryOf(
+  order_count: number,
+  total_sales: string,
+  cancelled: { count: number; total: string },
+  returned_total = '0.00',
+  net_sales = total_sales,
+) {
+  return { rows: [], next_offset: null, summary: { order_count, total_sales, returned_total, net_sales, cancelled } }
+}
+
+function rowCell(html: string, order: number, index: number): string {
+  const row = html.split('<tr').find((part) => part.includes(`#${order}</span>`))
+  return row?.split('<td')[index] ?? ''
+}
+
+test('a cancelled sale is no order and no sales, and the cancelled ones are counted on their own', () => {
   shown.rows = [makeSale(1, { is_cancelled: true, total: '50.00' })]
   shown.first = summaryOf(0, '0.00', { count: 1, total: '50.00' })
 
   expect(figures(page())).toEqual([
     { title: 'Orders', value: '0', desc: undefined },
-    { title: 'Total revenue', value: '0.00 USD', desc: undefined },
+    { title: 'Sales', value: '0.00 USD', desc: undefined },
     { title: 'Cancelled orders', value: '1', desc: '50.00 USD' },
   ])
 })
 
-test('with a sale kept and one cancelled, the orders and the revenue are the kept one', () => {
+test('with a sale kept and one cancelled, the orders and the sales are the kept one', () => {
   shown.rows = [makeSale(1, { total: '150.00' }), makeSale(2, { is_cancelled: true, total: '30.00' })]
   shown.first = summaryOf(1, '150.00', { count: 1, total: '30.00' })
 
   expect(figures(page())).toEqual([
     { title: 'Orders', value: '1', desc: undefined },
-    { title: 'Total revenue', value: '150.00 USD', desc: undefined },
+    { title: 'Sales', value: '150.00 USD', desc: undefined },
     { title: 'Cancelled orders', value: '1', desc: '30.00 USD' },
   ])
 })
 
-test('when nothing was cancelled there is no cancelled figure', () => {
+test('when nothing was cancelled or returned those figures are hidden', () => {
   shown.rows = [makeSale(1, { total: '150.00' })]
   shown.first = summaryOf(1, '150.00', { count: 0, total: '0.00' })
 
-  expect(figures(page()).map(({ title }) => title)).toEqual(['Orders', 'Total revenue'])
+  expect(figures(page()).map(({ title }) => title)).toEqual(['Orders', 'Sales'])
+})
+
+test('returned and net after returns appear when there is a return', () => {
+  shown.rows = [makeSale(1, { total: '100.00', returns: [makeReturn('40.00')] })]
+  shown.first = summaryOf(1, '100.00', { count: 0, total: '0.00' }, '40.00', '60.00')
+
+  expect(figures(page())).toEqual([
+    { title: 'Orders', value: '1', desc: undefined },
+    { title: 'Sales', value: '100.00 USD', desc: undefined },
+    { title: 'Returned', value: '40.00 USD', desc: undefined },
+    { title: 'Net after returns', value: '60.00 USD', desc: undefined },
+  ])
+})
+
+test('a row with returns shows the returned amount next to the total, and cancelled rows do not', () => {
+  shown.rows = [
+    makeSale(1, { total: '100.00', returns: [makeReturn('40.00')] }),
+    makeSale(2, { total: '50.00', returns: [] }),
+    makeSale(3, { total: '30.00', is_cancelled: true, returns: [makeReturn('30.00', true, 2)] }),
+  ]
+  shown.first = summaryOf(2, '150.00', { count: 1, total: '30.00' }, '40.00', '110.00')
+
+  const html = page()
+  expect(rowCell(html, 1, 4)).toContain('Returned 40.00 USD')
+  expect(rowCell(html, 2, 4)).not.toContain('Returned')
+  expect(rowCell(html, 3, 4)).not.toContain('Returned')
+})
+
+test('a fully returned credit sale shows Fully returned with a neutral badge, not Debt paid off', () => {
+  shown.rows = [
+    makeSale(1, { method: 'cash', on_credit: true, status: 'paid', amount_paid: '0.00', total: '100.00', returns: [makeReturn('100.00')] }),
+    makeSale(2, { method: 'cash', on_credit: true, status: 'paid', amount_paid: '100.00', total: '100.00', returns: [] }),
+  ]
+  shown.first = summaryOf(2, '200.00', { count: 0, total: '0.00' }, '100.00', '100.00')
+
+  const html = page()
+  expect(methodBadge(html, 1).text).toBe('Fully returned')
+  expect(methodBadge(html, 1).classes).toContain('badge-ghost')
+  expect(methodBadge(html, 1).classes).not.toContain('badge-success')
+  expect(methodBadge(html, 2).text).toBe('Debt paid off')
 })
 
 test('the filter list offers Debt paid off right after Part paid', () => {

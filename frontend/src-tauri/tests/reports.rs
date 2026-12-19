@@ -1399,7 +1399,8 @@ fn a_sale_cancelled_at_once_is_no_sale_in_the_report_or_in_history() {
     // History still lists the sale, marked cancelled, and adds nothing up for it. It says how many
     // sales were cancelled, as the report does.
     let no_revenue = json!({
-        "order_count": 0, "total_sales": "0.00", "cancelled": {"count": 1, "total": "50.00"}
+        "order_count": 0, "total_sales": "0.00", "returned_total": "0.00", "net_sales": "0.00",
+        "cancelled": {"count": 1, "total": "50.00"}
     });
     let everything = shop.call("sales_list", json!({"preset": "today"})).expect("sales_list");
     assert_eq!(everything["rows"].as_array().unwrap().len(), 1);
@@ -1415,7 +1416,10 @@ fn a_sale_cancelled_at_once_is_no_sale_in_the_report_or_in_history() {
     assert_eq!(kept["rows"], json!([]));
     assert_eq!(
         kept["summary"],
-        json!({"order_count": 0, "total_sales": "0.00", "cancelled": {"count": 0, "total": "0.00"}})
+        json!({
+            "order_count": 0, "total_sales": "0.00", "returned_total": "0.00", "net_sales": "0.00",
+            "cancelled": {"count": 0, "total": "0.00"}
+        })
     );
 }
 
@@ -1611,7 +1615,10 @@ fn a_cashier_filter_gives_the_same_totals_in_the_report_and_in_history() {
         assert_eq!(history["rows"].as_array().unwrap().len(), 2, "{name}: both sales are listed");
         assert_eq!(
             history["summary"],
-            json!({"order_count": orders, "total_sales": total, "cancelled": cancelled}),
+            json!({
+                "order_count": orders, "total_sales": total, "returned_total": "0.00",
+                "net_sales": total, "cancelled": cancelled
+            }),
             "{name}"
         );
     }
@@ -1656,13 +1663,19 @@ fn an_old_cancelled_sale_and_a_new_one_count_the_same_everywhere() {
     let history = shop.call("sales_list", json!({"preset": "today"})).expect("sales_list");
     assert_eq!(
         history["summary"],
-        json!({"order_count": 1, "total_sales": "100.00", "cancelled": {"count": 2, "total": "80.00"}})
+        json!({
+            "order_count": 1, "total_sales": "100.00", "returned_total": "0.00", "net_sales": "100.00",
+            "cancelled": {"count": 2, "total": "80.00"}
+        })
     );
     let cancelled = shop
         .call("sales_list", json!({"preset": "today", "is_cancelled": true}))
         .expect("sales_list cancelled");
     assert_eq!(
         cancelled["summary"],
-        json!({"order_count": 0, "total_sales": "0.00", "cancelled": {"count": 2, "total": "80.00"}})
+        json!({
+            "order_count": 0, "total_sales": "0.00", "returned_total": "0.00", "net_sales": "0.00",
+            "cancelled": {"count": 2, "total": "80.00"}
+        })
     );
 }

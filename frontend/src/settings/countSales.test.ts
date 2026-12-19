@@ -22,7 +22,8 @@ beforeEach(() => {
 
 test('with no sale on record the count is 0, found by asking for a page of one', async () => {
   fake.reply('sales_list', {
-    rows: [], next_offset: null, summary: { order_count: 0, total_sales: '0.00', cancelled: { count: 0, total: '0.00' } },
+    rows: [], next_offset: null,
+    summary: { order_count: 0, total_sales: '0.00', returned_total: '0.00', net_sales: '0.00', cancelled: { count: 0, total: '0.00' } },
   })
 
   await expect(countSales()).resolves.toBe(0)
@@ -33,7 +34,8 @@ test('with no sale on record the count is 0, found by asking for a page of one',
 
 test('with a sale on record the count is 1 even when there are many', async () => {
   fake.reply('sales_list', {
-    rows: [sale], next_offset: 1, summary: { order_count: 90, total_sales: '900.00', cancelled: { count: 0, total: '0.00' } },
+    rows: [sale], next_offset: 1,
+    summary: { order_count: 90, total_sales: '900.00', returned_total: '0.00', net_sales: '900.00', cancelled: { count: 0, total: '0.00' } },
   })
 
   await expect(countSales()).resolves.toBe(1)

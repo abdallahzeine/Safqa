@@ -384,7 +384,7 @@ test('client contract: history cancellation and the day report send the order an
   fake.reply('operation_lookup', { state: 'committed', command: 'sale_create', result: foundAgain })
   const firstPage = {
     rows: [sale], next_offset: null,
-    summary: { order_count: 1, total_sales: '10.00', cancelled: { count: 0, total: '0.00' } },
+    summary: { order_count: 1, total_sales: '10.00', returned_total: '0.00', net_sales: '10.00', cancelled: { count: 0, total: '0.00' } },
   }
   fake.reply('sales_list', firstPage)
   fake.reply('sale_cancel', cancelResult)

@@ -42,14 +42,17 @@ const salesOutput = commandSchemas.sales_list.output
 const noneCancelled = { count: 0, total: '0.00' }
 
 test('a sales page carries a summary on the first page and null on the others', () => {
-  const first = { rows: [], next_offset: null, summary: { order_count: 0, total_sales: '0.00', cancelled: noneCancelled } }
-  expect(salesOutput.parse(first)).toEqual(first)
-  // Cancelled sales are counted apart from the orders and the revenue.
-  const withCancelled = {
+  const first = {
     rows: [], next_offset: null,
-    summary: { order_count: 2, total_sales: '150.00', cancelled: { count: 1, total: '30.00' } },
+    summary: { order_count: 0, total_sales: '0.00', returned_total: '0.00', net_sales: '0.00', cancelled: noneCancelled },
   }
-  expect(salesOutput.parse(withCancelled)).toEqual(withCancelled)
+  expect(salesOutput.parse(first)).toEqual(first)
+  // Cancelled sales are counted apart from the orders and sales; returns reduce net_sales.
+  const withCancelledAndReturns = {
+    rows: [], next_offset: null,
+    summary: { order_count: 2, total_sales: '150.00', returned_total: '40.00', net_sales: '110.00', cancelled: { count: 1, total: '30.00' } },
+  }
+  expect(salesOutput.parse(withCancelledAndReturns)).toEqual(withCancelledAndReturns)
   const later = { rows: [], next_offset: null, summary: null }
   expect(salesOutput.parse(later)).toEqual(later)
 })
@@ -59,14 +62,17 @@ test('a sales page refuses a missing or malformed summary', () => {
   for (const summary of [
     { order_count: 1 },
     { order_count: 1, total_sales: '1.00' },
-    { order_count: 1, total_sales: '1.00', cancelled: { count: -1, total: '0.00' } },
-    { order_count: 1, total_sales: '1.00', cancelled: { count: 0, total: '0.5' } },
-    { order_count: 1, total_sales: '1.00', cancelled: { count: 0 } },
-    { order_count: -1, total_sales: '1.00', cancelled: noneCancelled },
-    { order_count: 1.5, total_sales: '1.00', cancelled: noneCancelled },
-    { order_count: 1, total_sales: '1.5', cancelled: noneCancelled },
-    { order_count: 1, total_sales: 1, cancelled: noneCancelled },
-    { order_count: 1, total_sales: '1.00', cancelled: noneCancelled, average: '1.00' },
+    { order_count: 1, total_sales: '1.00', cancelled: noneCancelled },
+    { order_count: 1, total_sales: '1.00', returned_total: '0.00', net_sales: '1.00', cancelled: { count: -1, total: '0.00' } },
+    { order_count: 1, total_sales: '1.00', returned_total: '0.00', net_sales: '1.00', cancelled: { count: 0, total: '0.5' } },
+    { order_count: 1, total_sales: '1.00', returned_total: '0.00', net_sales: '1.00', cancelled: { count: 0 } },
+    { order_count: -1, total_sales: '1.00', returned_total: '0.00', net_sales: '1.00', cancelled: noneCancelled },
+    { order_count: 1.5, total_sales: '1.00', returned_total: '0.00', net_sales: '1.00', cancelled: noneCancelled },
+    { order_count: 1, total_sales: '1.5', returned_total: '0.00', net_sales: '1.00', cancelled: noneCancelled },
+    { order_count: 1, total_sales: 1, returned_total: '0.00', net_sales: '1.00', cancelled: noneCancelled },
+    { order_count: 1, total_sales: '1.00', returned_total: '-1.00', net_sales: '1.00', cancelled: noneCancelled },
+    { order_count: 1, total_sales: '1.00', returned_total: '0.00', net_sales: '1.5', cancelled: noneCancelled },
+    { order_count: 1, total_sales: '1.00', returned_total: '0.00', net_sales: '1.00', cancelled: noneCancelled, average: '1.00' },
   ]) {
     expect(salesOutput.safeParse({ rows: [], next_offset: null, summary }).success, JSON.stringify(summary)).toBe(false)
   }
