@@ -78,22 +78,24 @@ function ReportBody({ report }: { report: SalesReport }) {
         <Stat title={t.reports.averageOrder} value={money(report.summary.average_order)} tone="text-secondary" />
       </Stats>
 
-      <Panel title={t.reports.paymentBreakdown}>
-        {reportLines(report).map(({ key, cents }) => (
-          <Row key={key} label={lineLabels[key]} className="flex-wrap items-baseline">
-            <bdi className="text-2xl tabular-nums">{formatCents(cents, lang, currency)}</bdi>
-          </Row>
-        ))}
-      </Panel>
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+        <Panel title={t.reports.paymentBreakdown} className="min-w-0">
+          {reportLines(report).map(({ key, cents }) => (
+            <Row key={key} label={lineLabels[key]} className="flex-wrap items-baseline">
+              <bdi className="text-2xl tabular-nums">{formatCents(cents, lang, currency)}</bdi>
+            </Row>
+          ))}
+        </Panel>
 
-      <Panel title={`${t.returns.count} (${report.returns.count})`}>
-        <Row label={t.returns.value}>{money(report.returns.total)}</Row>
-        <Row label={t.returns.debtReduced}>{money(report.returns.debt_reduced)}</Row>
-        <Row label={t.returns.cash}>{money(report.returns.cash)}</Row>
-        <Row label={t.returns.card}>{money(report.returns.card)}</Row>
-        {wireToCents(report.returns.other) > 0 && <Row label={t.returns.other}>{money(report.returns.other)}</Row>}
-        <Row label={t.returns.netSales}>{money(report.net_sales)}</Row>
-      </Panel>
+        <Panel title={`${t.returns.count} (${report.returns.count})`} className="min-w-0">
+          <Row label={t.returns.value}>{money(report.returns.total)}</Row>
+          <Row label={t.returns.debtReduced}>{money(report.returns.debt_reduced)}</Row>
+          <Row label={t.returns.cash}>{money(report.returns.cash)}</Row>
+          <Row label={t.returns.card}>{money(report.returns.card)}</Row>
+          {wireToCents(report.returns.other) > 0 && <Row label={t.returns.other}>{money(report.returns.other)}</Row>}
+          <Row label={t.returns.netSales}>{money(report.net_sales)}</Row>
+        </Panel>
+      </div>
 
       <Panel title={t.reports.bestSellers}>
         {report.best_sellers.length === 0 ? (
@@ -126,18 +128,20 @@ function ReportBody({ report }: { report: SalesReport }) {
         )}
       </Panel>
 
-      <Panel title={<span className="text-error">{t.reports.cancelledOrders}</span>}>
-        <Stats>
-          <Stat title={t.reports.totalOrders} value={report.cancelled.count} />
-          <Stat title={t.reports.totalRevenue} value={money(report.cancelled.total)} tone="text-error" />
-        </Stats>
-      </Panel>
+      <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-2">
+        <Panel title={<span className="text-error">{t.reports.cancelledOrders}</span>} className="min-w-0">
+          <Stats>
+            <Stat title={t.reports.totalOrders} value={report.cancelled.count} />
+            <Stat title={t.reports.totalRevenue} value={money(report.cancelled.total)} tone="text-error" />
+          </Stats>
+        </Panel>
 
-      <Panel>
-        <Row label={t.reports.manualDebts}>
-          {report.manual_debts.count} ({money(report.manual_debts.total)})
-        </Row>
-      </Panel>
+        <Panel className="min-w-0">
+          <Row label={t.reports.manualDebts}>
+            {report.manual_debts.count} ({money(report.manual_debts.total)})
+          </Row>
+        </Panel>
+      </div>
 
       {report.by_cashier.length > 0 && (
         <Panel title={t.reports.byCashier}>
@@ -228,7 +232,7 @@ export default function ReportsPage({ openPrinterSettings }: PrinterSettingsLink
       <Panel>
         <PeriodFilter value={period} onChange={choosePeriod} unset={shiftId !== null} />
         <div className="divider my-0" />
-        <div className="grid grid-cols-1 items-end gap-4 sm:grid-cols-2">
+        <div className="grid max-w-2xl grid-cols-1 items-end gap-4 sm:grid-cols-2">
           <Field label={t.reports.cashier}>
             <select
               className="select select-sm w-full"
