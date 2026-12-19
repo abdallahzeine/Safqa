@@ -14,6 +14,7 @@ export const BANNED_STRINGS: readonly string[] = [
   '[44px]',
   'title={product.name}',
   'min-h-11',
+  'border-warning/40',
 ];
 
 type DirEntry = { name: string; isDirectory: () => boolean; isFile: () => boolean };

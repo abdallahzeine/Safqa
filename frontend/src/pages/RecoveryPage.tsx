@@ -109,12 +109,12 @@ export default function RecoveryPage() {
       <Button className="self-start" loading={working === 'file'} disabled={working !== null} onClick={() => void handlePrepare()}>
         {t.recovery.restoreUsb}
       </Button>
-      <Button className="self-start" aria-expanded={showFailures} aria-controls="recovery-failure-log" onClick={() => setShowFailures(!showFailures)}>
-        {showFailures ? t.failureLog.hide : t.failureLog.show}
-      </Button>
-      <div id="recovery-failure-log" className="max-h-72 overflow-y-auto" hidden={!showFailures}>
-        {showFailures && <FailureLogList />}
-      </div>
+      <details className="collapse collapse-arrow border border-base-300" open={showFailures} onToggle={(e) => setShowFailures(e.currentTarget.open)}>
+        <summary className="collapse-title font-medium">{showFailures ? t.failureLog.hide : t.failureLog.show}</summary>
+        <div className="collapse-content">
+          <div className="max-h-72 overflow-y-auto">{showFailures && <FailureLogList />}</div>
+        </div>
+      </details>
     </BootCard>
   );
 }

@@ -31,33 +31,31 @@ export default function LockScreen() {
   }
 
   return (
-    <div role="dialog" aria-modal="true" aria-labelledby="lock-title" className="fixed inset-0 z-50 flex items-center justify-center bg-base-100 p-4">
-      <form onSubmit={(e) => void handleSubmit(e)} className="card w-full max-w-sm bg-base-200" noValidate>
-        <div className="card-body">
-          <h1 id="lock-title" className="card-title">{t.auth.lockedTitle}</h1>
-          <p className="text-sm">{t.auth.lockedHint.replace('{username}', () => user?.username ?? '')}</p>
-          <Field label={t.auth.password}>
-            <input
-              type="password"
-              className={error === null ? 'input w-full' : 'input input-error w-full'}
-              value={password}
-              onChange={(e) => {
-                setPassword(e.target.value);
-                setError(null);
-              }}
-              autoComplete="current-password"
-              autoFocus
-              aria-invalid={error !== null}
-            />
-          </Field>
-          {error !== null && <p role="alert" className="text-sm text-error">{error}</p>}
-          <Button type="submit" className="btn-primary mt-2" loading={busy}>
-            {t.auth.unlock}
-          </Button>
-          <button type="button" className="btn btn-ghost btn-sm" disabled={busy} onClick={() => void logout()}>
-            {t.auth.switchUser}
-          </button>
-        </div>
+    <div role="dialog" aria-modal="true" aria-labelledby="lock-title" className="modal modal-open bg-base-100">
+      <form onSubmit={(e) => void handleSubmit(e)} className="modal-box flex max-w-sm flex-col gap-2 bg-base-200 text-sm" noValidate>
+        <h1 id="lock-title" className="text-lg font-bold">{t.auth.lockedTitle}</h1>
+        <p className="text-sm">{t.auth.lockedHint.replace('{username}', () => user?.username ?? '')}</p>
+        <Field label={t.auth.password}>
+          <input
+            type="password"
+            className={error === null ? 'input w-full' : 'input input-error w-full'}
+            value={password}
+            onChange={(e) => {
+              setPassword(e.target.value);
+              setError(null);
+            }}
+            autoComplete="current-password"
+            autoFocus
+            aria-invalid={error !== null}
+          />
+        </Field>
+        {error !== null && <p role="alert" className="text-sm text-error">{error}</p>}
+        <Button type="submit" className="btn-primary mt-2" loading={busy}>
+          {t.auth.unlock}
+        </Button>
+        <button type="button" className="btn btn-ghost btn-sm" disabled={busy} onClick={() => void logout()}>
+          {t.auth.switchUser}
+        </button>
       </form>
     </div>
   );

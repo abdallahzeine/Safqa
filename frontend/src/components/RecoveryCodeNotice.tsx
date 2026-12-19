@@ -11,13 +11,17 @@ export default function RecoveryCodeNotice({ code, intro, onDone }: { code: stri
       {intro}
       <h2 className="text-base font-bold">{t.recoveryCode.title}</h2>
       <p className="text-sm">{t.recoveryCode.notice}</p>
-      <output
-        dir="ltr"
-        aria-label={t.recoveryCode.label}
-        className="rounded-box bg-base-100 p-4 text-center font-mono text-2xl font-bold tracking-widest select-all"
-      >
-        {code}
-      </output>
+      <div className="card card-sm bg-base-100">
+        <div className="card-body">
+          <output
+            dir="ltr"
+            aria-label={t.recoveryCode.label}
+            className="text-center font-mono text-2xl font-bold tracking-widest select-all"
+          >
+            {code}
+          </output>
+        </div>
+      </div>
       <label className="label gap-3 text-base-content">
         <input type="checkbox" className="checkbox" checked={written} onChange={(e) => setWritten(e.target.checked)} />
         {t.recoveryCode.confirm}

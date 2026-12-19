@@ -85,22 +85,24 @@ export default function CandidateSummary({ candidate }: { candidate: Candidate }
         </details>
       )}
       {warnings.length > 0 && (
-        <div className="rounded-box border border-warning/40 bg-warning/10 p-3">
-          <p className="font-bold">{t.candidate.warningsTitle}</p>
-          <p className="text-xs opacity-70">{t.candidate.warningsHint}</p>
-          <ul className="mt-2 max-h-48 list-disc space-y-1 overflow-y-auto ps-5">
-            {warnings.map(({ code, count }) => (
-              <li key={code}>
-                {labelFor(t.candidate.warnings, code, t.candidate.unknownWarning)}
-                {count > 1 && (
-                  <span dir="ltr" className="opacity-70">
-                    {' '}
-                    ×{count}
-                  </span>
-                )}
-              </li>
-            ))}
-          </ul>
+        <div className="alert alert-warning alert-soft">
+          <div className="w-full min-w-0">
+            <p className="font-bold">{t.candidate.warningsTitle}</p>
+            <p className="text-xs opacity-70">{t.candidate.warningsHint}</p>
+            <ul className="mt-2 max-h-48 list-disc space-y-1 overflow-y-auto ps-5">
+              {warnings.map(({ code, count }) => (
+                <li key={code}>
+                  {labelFor(t.candidate.warnings, code, t.candidate.unknownWarning)}
+                  {count > 1 && (
+                    <span dir="ltr" className="opacity-70">
+                      {' '}
+                      ×{count}
+                    </span>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </div>
         </div>
       )}
     </div>

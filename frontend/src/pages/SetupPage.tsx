@@ -230,45 +230,47 @@ export default function SetupPage() {
   return (
     <BootCard title={t.setup.title}>
       <p className="text-sm opacity-70">{t.setup.intro}</p>
-      <button
-        type="button"
-        className="card card-border bg-base-100 text-start hover:border-primary"
-        disabled={picking !== null}
-        onClick={() => setView('new')}
-      >
-        <div className="card-body gap-1 p-4">
-          <h2 className="card-title text-base">{t.setup.newShop}</h2>
-          <p className="text-sm opacity-70">{t.setup.newShopHint}</p>
-        </div>
-      </button>
-      <button
-        type="button"
-        className="card card-border bg-base-100 text-start hover:border-primary"
-        disabled={picking !== null}
-        onClick={() => void handlePick('import')}
-      >
-        <div className="card-body gap-1 p-4">
-          <h2 className="card-title text-base">
-            {picking === 'import' && <span className="loading loading-spinner loading-xs" />}
-            {t.setup.importOld}
-          </h2>
-          <p className="text-sm opacity-70">{t.setup.importHint}</p>
-        </div>
-      </button>
-      <button
-        type="button"
-        className="card card-border bg-base-100 text-start hover:border-primary"
-        disabled={picking !== null}
-        onClick={() => void handlePick('restore')}
-      >
-        <div className="card-body gap-1 p-4">
-          <h2 className="card-title text-base">
-            {picking === 'restore' && <span className="loading loading-spinner loading-xs" />}
-            {t.setup.restoreBackup}
-          </h2>
-          <p className="text-sm opacity-70">{t.setup.restoreHint}</p>
-        </div>
-      </button>
+      <ul className="menu menu-lg w-full gap-1 rounded-box bg-base-100">
+        <li>
+          <button
+            type="button"
+            className="flex flex-col items-start gap-1 text-start"
+            disabled={picking !== null}
+            onClick={() => setView('new')}
+          >
+            <span className="font-bold">{t.setup.newShop}</span>
+            <span className="text-sm whitespace-normal opacity-70">{t.setup.newShopHint}</span>
+          </button>
+        </li>
+        <li>
+          <button
+            type="button"
+            className="flex flex-col items-start gap-1 text-start"
+            disabled={picking !== null}
+            onClick={() => void handlePick('import')}
+          >
+            <span className="flex items-center gap-2 font-bold">
+              {picking === 'import' && <span className="loading loading-spinner loading-xs" />}
+              {t.setup.importOld}
+            </span>
+            <span className="text-sm whitespace-normal opacity-70">{t.setup.importHint}</span>
+          </button>
+        </li>
+        <li>
+          <button
+            type="button"
+            className="flex flex-col items-start gap-1 text-start"
+            disabled={picking !== null}
+            onClick={() => void handlePick('restore')}
+          >
+            <span className="flex items-center gap-2 font-bold">
+              {picking === 'restore' && <span className="loading loading-spinner loading-xs" />}
+              {t.setup.restoreBackup}
+            </span>
+            <span className="text-sm whitespace-normal opacity-70">{t.setup.restoreHint}</span>
+          </button>
+        </li>
+      </ul>
     </BootCard>
   );
 }
