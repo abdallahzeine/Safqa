@@ -52,16 +52,16 @@ export default function CustomerPicker({ accounts, query, selected, disabled, in
         <input ref={inputRef} className="input w-full" type="search" value={query}
           disabled={disabled || saving} onChange={event => onSearch(event.target.value)} />
       </Field>
-      {chosen && <p className="text-sm">{accountLabel(chosen)} · {formatMoney(chosen.balance, lang, currency)}</p>}
+      {chosen && <p className="text-sm">{accountLabel(chosen)} · <bdi className="whitespace-nowrap">{formatMoney(chosen.balance, lang, currency)}</bdi></p>}
       {!draft && selected === undefined && (
         <>
-          <ul className="menu menu-lg w-full max-h-40 flex-nowrap overflow-y-auto p-0">
+          <ul className="menu menu-md w-full max-h-48 flex-nowrap overflow-y-auto rounded-box bg-base-200/50 p-1">
             {matches.map(account => (
               <li key={account.id}>
-                <button type="button" className="flex justify-between" disabled={disabled}
+                <button type="button" className="flex justify-between gap-3" disabled={disabled}
                   onClick={() => onSelect(account)}>
-                  <bdi>{accountLabel(account)}</bdi>
-                  <bdi>{formatMoney(account.balance, lang, currency)}</bdi>
+                  <bdi className="min-w-0 text-start">{accountLabel(account)}</bdi>
+                  <bdi className="shrink-0 whitespace-nowrap tabular-nums">{formatMoney(account.balance, lang, currency)}</bdi>
                 </button>
               </li>
             ))}
@@ -92,9 +92,11 @@ export default function CustomerPicker({ accounts, query, selected, disabled, in
               <span>{t.accounts.duplicateWarning.replace('{names}', () => duplicateNames.join(lang === 'ar' ? '، ' : ', '))}</span>
             </div>
           )}
-          <Button disabled={saving} onClick={() => { setDraft(null); setError(null); setDuplicateNames(null); }}>{t.common.cancel}</Button>
-          <Button className="btn-primary" loading={saving} disabled={disabled || !draft.name.trim()}
-            onClick={() => void create()}>{t.accounts.new}</Button>
+          <div className="flex flex-wrap justify-end gap-2">
+            <Button disabled={saving} onClick={() => { setDraft(null); setError(null); setDuplicateNames(null); }}>{t.common.cancel}</Button>
+            <Button className="btn-primary" loading={saving} disabled={disabled || !draft.name.trim()}
+              onClick={() => void create()}>{t.accounts.new}</Button>
+          </div>
         </div>
       )}
       {error && <ErrorAlert message={error} />}

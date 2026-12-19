@@ -126,7 +126,7 @@ export default function Layout({ activePage, onNavigate, shopName, username, rol
             </button>
           </div>
         </div>
-        <main className={`w-full max-w-none flex-1 p-4 lg:p-6 ${isSalesPage ? 'flex min-h-0 flex-col overflow-hidden' : 'pb-8 lg:pb-10'}`}>
+        <main className={`flex-1 p-4 lg:p-6 ${isSalesPage ? 'flex min-h-0 w-full max-w-none flex-col overflow-hidden' : 'mx-auto w-full max-w-7xl pb-8 lg:pb-10'}`}>
           {/* The banners sit above the page. On the selling page they shrink the workspace, so the total and Pay stay in view. */}
           {isSalesPage ? (
             <div className="max-h-[30%] shrink-0 overflow-y-auto">

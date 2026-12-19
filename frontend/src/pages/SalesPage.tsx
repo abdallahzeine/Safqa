@@ -902,7 +902,7 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
             <p
               id={paymentMessageId}
               aria-live="polite"
-              className={`h-12 overflow-y-auto pt-1 ${isChangeMessage ? 'text-xl font-bold text-success tabular-nums' : `text-sm ${isPaymentError ? 'text-error' : ''}`}`}
+              className={`h-12 overflow-y-auto pt-1 ${isChangeMessage ? 'text-xl font-bold tabular-nums' : `text-sm ${isPaymentError ? 'text-error' : ''}`}`}
             >
               {paymentMessage}
             </p>
