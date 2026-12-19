@@ -10,6 +10,7 @@ const TONE: Record<string, string> = {
   debt: 'badge-secondary',
   later: 'badge-secondary',
   part: 'badge-warning',
+  paid_off: 'badge-success',
   debt_payment: 'badge-secondary',
   cancelled: 'badge-error',
   cash_out: 'badge-error',

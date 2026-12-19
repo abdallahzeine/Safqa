@@ -10,7 +10,7 @@ const sessionId = '7d1c9e52-3b4a-4f60-8a1d-5e2f9c0b7a34'
 const sale = {
   id: 41, order_number: 12, occurred_at: '2026-11-22T10:15:00.000000Z',
   total: '10.00', status: 'paid', method: 'cash', amount_paid: '10.00', remaining: '0.00',
-  created_by: 7, created_by_username: 'ali', is_cancelled: false, client_reference: null, notes: '',
+  created_by: 7, created_by_username: 'ali', is_cancelled: false, on_credit: false, client_reference: null, notes: '',
   items: [], returns: [], payments: [],
 }
 

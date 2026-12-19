@@ -343,7 +343,7 @@ test('client contract: history cancellation and the day report send the order an
   const sale = {
     id: 41, order_number: 12, occurred_at: '2026-11-22T10:15:00.000000Z',
     total: '10.00', status: 'paid', method: 'cash', amount_paid: '10.00', remaining: '0.00',
-    created_by: 7, created_by_username: 'ali', is_cancelled: false, client_reference: reference, notes: '',
+    created_by: 7, created_by_username: 'ali', is_cancelled: false, on_credit: false, client_reference: reference, notes: '',
     items: [{
       id: 80, sale: 41, product: 5, product_name: 'Tea', variant: 3, variant_name: 'Large',
       unit_price: '10.00', quantity: 1, line_total: '10.00',

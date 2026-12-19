@@ -18,6 +18,7 @@ function makeSale(overrides: Record<string, unknown> = {}) {
       created_by: 1,
       created_by_username: 'owner',
       is_cancelled: false,
+      on_credit: false,
       client_reference: '0b1f6a3e-8c2d-4e5f-9a7b-1c3d5e7f9a2b',
       notes: '',
       items: [

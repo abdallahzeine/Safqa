@@ -19,16 +19,17 @@ test('All time sends no dates and still asks for one page', () => {
 
 test('a later page keeps the same filters and moves the offset', () => {
   expect(salesRequest(today, 'cash', 'ali', 100)).toEqual({
-    preset: 'today', status: 'paid', method: 'cash', is_cancelled: false, search: 'ali', limit: 50, offset: 100,
+    preset: 'today', status: 'paid', method: 'cash', on_credit: false, is_cancelled: false, search: 'ali', limit: 50, offset: 100,
   })
 })
 
 test('each kind in the filter list maps to its own filters, and only Cancelled shows cancelled sales', () => {
   const kinds = {
-    cash: { status: 'paid', method: 'cash', is_cancelled: false },
-    card: { status: 'paid', method: 'card', is_cancelled: false },
+    cash: { status: 'paid', method: 'cash', on_credit: false, is_cancelled: false },
+    card: { status: 'paid', method: 'card', on_credit: false, is_cancelled: false },
     later: { status: 'debt', is_cancelled: false },
     part: { status: 'partial', is_cancelled: false },
+    paid_off: { status: 'paid', on_credit: true, is_cancelled: false },
     cancelled: { is_cancelled: true },
   } as const
   for (const [kind, filters] of Object.entries(kinds)) {

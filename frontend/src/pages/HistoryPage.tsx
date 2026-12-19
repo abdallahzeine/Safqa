@@ -4,6 +4,7 @@ import { api, apiErrorCode, errorMessage, variantLabel, type Sale, type SalesPag
 import type { CommandInput, DocumentRequest } from '../api/contracts';
 import { useAuth } from '../auth/AuthContext';
 import { usePending } from '../components/PendingBanner';
+import { SalePaidRows } from '../components/SalePaidRows';
 import { SaleReturnDialog } from '../components/SaleReturnDialog';
 import { DocumentPreview } from '../components/DocView';
 import { PeriodFilter } from '../components/PeriodFilter';
@@ -148,6 +149,7 @@ export default function HistoryPage({ openPrinterSettings }: PrinterSettingsLink
               <option value="card">{t.historyPage.kind.card}</option>
               <option value="later">{t.historyPage.kind.later}</option>
               <option value="part">{t.historyPage.kind.part}</option>
+              <option value="paid_off">{t.historyPage.kind.paid_off}</option>
               <option value="cancelled">{t.status.cancelled}</option>
             </select>
           </Field>
@@ -314,9 +316,7 @@ export default function HistoryPage({ openPrinterSettings }: PrinterSettingsLink
             <Row label={t.sales.total} className="text-base">
               {money(selectedSale.total)}
             </Row>
-            <Row label={wireToCents(selectedSale.amount_paid) > 0 ? `${t.tables.paid} (${t.status[selectedSale.method]})` : t.tables.paid}>
-              {money(selectedSale.amount_paid)}
-            </Row>
+            <SalePaidRows sale={selectedSale} />
             {wireToCents(selectedSale.remaining) > 0 && (
               <Row label={t.tables.remaining} className="text-warning">
                 {money(selectedSale.remaining)}

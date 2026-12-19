@@ -30,6 +30,7 @@ function reply(duplicate: boolean, cashAttached: boolean | null) {
       created_by: 1,
       created_by_username: 'owner',
       is_cancelled: false,
+      on_credit: false,
       client_reference: REFERENCE,
       notes: '',
       items: [],

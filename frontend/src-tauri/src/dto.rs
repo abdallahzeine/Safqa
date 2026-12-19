@@ -353,6 +353,11 @@ pub struct Sale {
     pub created_by: Option<Id>,
     pub created_by_username: Option<String>,
     pub is_cancelled: bool,
+    /// True when the sale left an amount owing at checkout (a debt row is linked to it). It stays
+    /// true after the debt is paid off: `method` is what was chosen at checkout, not how it was paid.
+    /// Saved checkout results from before this field have none and read as false.
+    #[serde(default)]
+    pub on_credit: bool,
     pub client_reference: Option<String>,
     pub notes: String,
     pub items: Vec<SaleItem>,
@@ -1227,6 +1232,8 @@ pub struct SaleFilter {
     pub method: Option<Method>,
     #[serde(default, deserialize_with = "present")]
     pub is_cancelled: Option<bool>,
+    #[serde(default, deserialize_with = "present")]
+    pub on_credit: Option<bool>,
     #[serde(default, deserialize_with = "present")]
     pub limit: Option<serde_json::Value>,
     #[serde(default, deserialize_with = "present")]

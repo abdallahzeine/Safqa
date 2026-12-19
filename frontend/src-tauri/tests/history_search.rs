@@ -744,3 +744,150 @@ fn history_search_finds_paid_off_tab_sale_by_customer_name_and_phone() {
     let by_phone = assert_finds_only(&mut shop, "0993334444", tab_order, "10.00");
     assert_eq!(by_phone["status"], "paid");
 }
+
+// The sale numbers whose `on_credit` is true, from a list of sales.
+fn on_credit_orders(sales: &Value) -> Vec<i64> {
+    let mut orders: Vec<i64> = sales
+        .as_array()
+        .expect("sales array")
+        .iter()
+        .filter(|sale| sale["on_credit"] == json!(true))
+        .map(|sale| sale["order_number"].as_i64().unwrap())
+        .collect();
+    orders.sort_unstable();
+    orders
+}
+
+fn debt_of_sale(shop: &mut Shop, sale_id: i64) -> i64 {
+    shop.rows("debts_list", json!({})).expect("debts_list")
+        .as_array()
+        .expect("debts")
+        .iter()
+        .find(|debt| debt["sale"] == json!(sale_id))
+        .expect("the sale left a debt")["id"]
+        .as_i64()
+        .expect("debt id")
+}
+
+#[test]
+fn on_credit_is_true_for_pay_later_and_part_paid_sales_and_stays_true_after_they_are_paid_off() {
+    let mut shop = Shop::new();
+    let tea = shop.product("Tea", &[("Cup", "10.00")])[0];
+    shop.open_drawer("100.00");
+
+    shop.sell(&[(tea, 1, "10.00")], "10.00", "cash", None); // #1 cash
+    shop.sell(&[(tea, 1, "10.00")], "10.00", "card", None); // #2 card
+    let later = shop.sell(&[(tea, 1, "10.00")], "0.00", "cash", Some("Ali")); // #3 pay later
+    let part = shop.sell(&[(tea, 2, "10.00")], "5.00", "cash", Some("Nour")); // #4 part paid
+    assert_eq!(later["sale"]["on_credit"], json!(true));
+    assert_eq!(part["sale"]["on_credit"], json!(true));
+
+    let listed = shop.rows("sales_list", json!({})).unwrap();
+    assert_eq!(on_credit_orders(&listed), vec![3, 4]);
+    for sale in listed.as_array().unwrap() {
+        assert!(sale["on_credit"].is_boolean(), "every sale says on_credit: {sale}");
+    }
+
+    // The pay-later sale is paid off by card, the part-paid one with cash.
+    let later_debt = debt_of_sale(&mut shop, later["sale"]["id"].as_i64().unwrap());
+    let part_debt = debt_of_sale(&mut shop, part["sale"]["id"].as_i64().unwrap());
+    shop.call(
+        "debt_payment_create",
+        common::payment_input(&Uuid::new_v4().to_string(), later_debt, "10.00", "card"),
+    )
+    .expect("pay off #3 by card");
+    shop.call(
+        "debt_payment_create",
+        common::payment_input(&Uuid::new_v4().to_string(), part_debt, "15.00", "cash"),
+    )
+    .expect("pay off #4 with cash");
+
+    let listed = shop.rows("sales_list", json!({})).unwrap();
+    let sale = |order: usize| {
+        listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|sale| sale["order_number"] == json!(order))
+            .unwrap()
+            .clone()
+    };
+    // Paid in full now, and still marked as a sale that was on credit at checkout.
+    assert_eq!(sale(3)["status"], "paid");
+    assert_eq!(sale(3)["method"], "cash");
+    assert_eq!(sale(3)["on_credit"], json!(true));
+    assert_eq!(sale(3)["payments"][0]["method"], "card");
+    assert_eq!(sale(4)["status"], "paid");
+    assert_eq!(sale(4)["on_credit"], json!(true));
+    assert_eq!(on_credit_orders(&listed), vec![3, 4]);
+}
+
+#[test]
+fn on_credit_is_false_for_cash_and_card_sales_and_true_for_a_cancelled_credit_sale() {
+    let mut shop = Shop::new();
+    let tea = shop.product("Tea", &[("Cup", "10.00")])[0];
+    shop.open_drawer("100.00");
+
+    shop.sell(&[(tea, 1, "10.00")], "10.00", "cash", None); // #1
+    shop.sell(&[(tea, 1, "10.00")], "10.00", "card", None); // #2
+    shop.sell(&[(tea, 1, "10.00")], "10.00", "cash", Some("Ali")); // #3 a customer, but no debt
+    let cancelled = shop.sell(&[(tea, 1, "10.00")], "0.00", "cash", Some("Ali"))["sale"]["id"]
+        .as_i64()
+        .unwrap(); // #4
+    shop.call(
+        "sale_cancel",
+        json!({
+            "id": cancelled,
+            "reason": "Mistake",
+            "client_reference": Uuid::new_v4().to_string(),
+        }),
+    )
+    .unwrap();
+
+    let listed = shop.rows("sales_list", json!({})).unwrap();
+    for sale in listed.as_array().unwrap() {
+        let order = sale["order_number"].as_i64().unwrap();
+        assert_eq!(sale["on_credit"], json!(order == 4), "sale #{order}");
+    }
+}
+
+#[test]
+fn the_on_credit_filter_returns_only_the_sales_that_were_or_were_not_on_credit() {
+    let mut shop = Shop::new();
+    let tea = shop.product("Tea", &[("Cup", "10.00")])[0];
+    shop.open_drawer("100.00");
+
+    shop.sell(&[(tea, 1, "10.00")], "10.00", "cash", None); // #1 cash
+    shop.sell(&[(tea, 1, "10.00")], "10.00", "card", None); // #2 card
+    let later = shop.sell(&[(tea, 1, "10.00")], "0.00", "cash", Some("Ali")); // #3 pay later
+    shop.sell(&[(tea, 2, "10.00")], "5.00", "card", Some("Nour")); // #4 part paid
+    let debt = debt_of_sale(&mut shop, later["sale"]["id"].as_i64().unwrap());
+    shop.call(
+        "debt_payment_create",
+        common::payment_input(&Uuid::new_v4().to_string(), debt, "10.00", "card"),
+    )
+    .expect("pay off #3 by card");
+
+    assert_eq!(sorted_order_numbers(&mut shop, json!({"on_credit": true})), vec![3, 4]);
+    assert_eq!(sorted_order_numbers(&mut shop, json!({"on_credit": false})), vec![1, 2]);
+    assert_eq!(sorted_order_numbers(&mut shop, json!({})), vec![1, 2, 3, 4]);
+    // The three History choices that depend on it.
+    assert_eq!(
+        sorted_order_numbers(&mut shop, json!({"status": "paid", "on_credit": true})),
+        vec![3]
+    );
+    assert_eq!(
+        sorted_order_numbers(&mut shop, json!({"status": "paid", "method": "cash", "on_credit": false})),
+        vec![1]
+    );
+    assert_eq!(
+        sorted_order_numbers(&mut shop, json!({"status": "paid", "method": "card", "on_credit": false})),
+        vec![2]
+    );
+    // The summary counts the same rows as the list.
+    let page = shop.call("sales_list", json!({"on_credit": true})).unwrap();
+    assert_eq!(page["summary"]["order_count"], 2);
+    assert_eq!(page["summary"]["total_sales"], "30.00");
+    // A value that is not true or false is refused.
+    assert_eq!(shop.call_err("sales_list", json!({"on_credit": "yes"})).0, "validation");
+}

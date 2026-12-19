@@ -185,6 +185,7 @@ export const ar: Strings = {
       card: 'بطاقة',
       later: 'دفع لاحقاً',
       part: 'مدفوع جزئياً',
+      paid_off: 'دين مسدد',
       other: 'أخرى',
     },
     cancelAsk: 'إلغاء البيع رقم {order}؟',

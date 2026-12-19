@@ -47,6 +47,7 @@ function savedSale() {
     created_by: 7,
     created_by_username: 'ali',
     is_cancelled: false,
+    on_credit: false,
     client_reference: REFERENCE,
     notes: '',
     items: [{

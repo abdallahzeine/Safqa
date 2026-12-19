@@ -17,9 +17,12 @@ use crate::{
     time::{self, Period, UtcMicros},
 };
 
+// The last column says whether the sale was on credit: a debt is linked to it (the `debts_sale`
+// index answers that). A debt that is linked to a sale can never be deleted, so it stays true.
 pub(crate) const SALE_HEADERS: &str = "SELECT s.id, s.order_number, s.occurred_at, s.total_cents,
     s.status, s.method, s.amount_paid_cents, s.remaining_cents, s.created_by, u.username,
-    s.is_cancelled, s.client_reference, s.notes, receipt.response_json, s.cash_received_cents
+    s.is_cancelled, s.client_reference, s.notes, receipt.response_json, s.cash_received_cents,
+    EXISTS(SELECT 1 FROM debts d WHERE d.sale_id=s.id)
     FROM sales s LEFT JOIN users u ON u.id=s.created_by
     LEFT JOIN operation_receipts receipt ON receipt.client_reference=s.client_reference
         AND receipt.command='sale_create'";
@@ -31,6 +34,7 @@ fn sale_filters() -> String {
         "{}
       AND (?3 IS NULL OR s.status=?3) AND (?4 IS NULL OR s.method=?4)
       AND (?5 IS NULL OR s.is_cancelled=?5)
+      AND (?7 IS NULL OR EXISTS(SELECT 1 FROM debts d WHERE d.sale_id=s.id)=?7)
       AND (?6 IS NULL OR instr(CAST(s.order_number AS TEXT), lower(?6)) > 0
                       OR instr(lower(u.username), lower(?6)) > 0
                       OR EXISTS(SELECT 1 FROM debts d LEFT JOIN customers c ON c.id=d.customer_id WHERE d.sale_id=s.id
@@ -65,7 +69,7 @@ fn page_ids_sql(order: &str) -> String {
     format!(
         "SELECT s.id FROM sales s LEFT JOIN users u ON u.id=s.created_by
          WHERE {filters}
-         ORDER BY {order}, s.id ASC LIMIT ?7 OFFSET ?8"
+         ORDER BY {order}, s.id ASC LIMIT ?8 OFFSET ?9"
     )
 }
 
@@ -121,6 +125,7 @@ pub fn sales_list(
                 method,
                 input.is_cancelled,
                 search,
+                input.on_credit,
             ],
             |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?)),
         )?;
@@ -147,6 +152,7 @@ pub fn sales_list(
                 method,
                 input.is_cancelled,
                 search,
+                input.on_credit,
                 paging.fetch_limit(),
                 paging.sql_offset(),
             ])?;
@@ -246,6 +252,7 @@ impl<'db> SaleProjector<'db> {
             created_by: optional_id(header, 8)?,
             created_by_username: header.get(9)?,
             is_cancelled,
+            on_credit: header.get(15)?,
             client_reference: header.get(11)?,
             notes: header.get(12)?,
             items: Vec::new(),
@@ -413,7 +420,7 @@ mod tests {
     // The plan with no filter given (every bound NULL) and, for a page, 51 rows from offset 0.
     fn plan(connection: &rusqlite::Connection, sql: &str, binds: usize) -> Vec<String> {
         use rusqlite::types::Value;
-        let mut values = vec![Value::Null; 6];
+        let mut values = vec![Value::Null; 7];
         values.extend([Value::Integer(51), Value::Integer(0)]);
         values.truncate(binds);
         let mut statement = connection
@@ -440,13 +447,62 @@ mod tests {
         let range = "SEARCH s USING INDEX sales_occurred (occurred_at>? AND occurred_at<?)";
 
         for order in ["s.occurred_at DESC", "s.total_cents DESC", "s.order_number ASC"] {
-            let lines = plan(&connection, &page_ids_sql(order), 8);
+            let lines = plan(&connection, &page_ids_sql(order), 9);
             assert!(
                 lines.iter().any(|line| line == range),
                 "{order}: {lines:?}"
             );
         }
-        let lines = plan(&connection, &summary_sql(), 6);
+        let lines = plan(&connection, &summary_sql(), 7);
         assert!(lines.iter().any(|line| line == range), "{lines:?}");
+    }
+
+    // "On credit" is asked of every sale by its id: it must read the debts of that one sale from
+    // the `debts_sale` index, in the header and in the filter, and never scan the debts table.
+    #[test]
+    fn on_credit_reads_the_debts_of_one_sale_from_the_index() {
+        let connection = rusqlite::Connection::open_in_memory().expect("memory database");
+        crate::search::register_sql_functions(&connection).expect("register fold");
+        for migration in MIGRATIONS {
+            connection
+                .execute_batch(migration.sql)
+                .expect("the schema applies");
+        }
+        let header = format!("{SALE_HEADERS} WHERE s.id=?1");
+        let mut statement = connection
+            .prepare(&format!("EXPLAIN QUERY PLAN {header}"))
+            .expect("the query is valid SQL");
+        let lines: Vec<String> = statement
+            .query_map([1], |row| row.get::<_, String>(3))
+            .expect("the plan")
+            .map(|detail| detail.expect("a plan line"))
+            .collect();
+        assert!(
+            lines.iter().any(|line| line.contains("debts_sale")),
+            "{lines:?}"
+        );
+        assert!(
+            !lines.iter().any(|line| line.contains("SCAN d")),
+            "{lines:?}"
+        );
+
+        let mut values = vec![rusqlite::types::Value::Null; 6];
+        values.push(rusqlite::types::Value::Integer(1));
+        let mut statement = connection
+            .prepare(&format!("EXPLAIN QUERY PLAN {}", summary_sql()))
+            .expect("the query is valid SQL");
+        let lines: Vec<String> = statement
+            .query_map(rusqlite::params_from_iter(values), |row| row.get::<_, String>(3))
+            .expect("the plan")
+            .map(|detail| detail.expect("a plan line"))
+            .collect();
+        assert!(
+            lines.iter().any(|line| line.contains("debts_sale")),
+            "{lines:?}"
+        );
+        assert!(
+            !lines.iter().any(|line| line.contains("SCAN d")),
+            "{lines:?}"
+        );
     }
 }

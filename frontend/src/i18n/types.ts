@@ -152,6 +152,7 @@ export interface Strings {
       card: string;
       later: string;
       part: string;
+      paid_off: string;
       other: string;
     };
     cancelAsk: string;

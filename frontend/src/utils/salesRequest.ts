@@ -4,17 +4,19 @@ import type { periodParams } from './period';
 export type SalesRequest = CommandInput<'sales_list'>;
 
 /** What the one filter list on History offers. Only "Cancelled" shows cancelled sales. */
-export type SaleKind = 'all' | 'cash' | 'card' | 'later' | 'part' | 'cancelled';
+export type SaleKind = 'all' | 'cash' | 'card' | 'later' | 'part' | 'paid_off' | 'cancelled';
 
 /** History shows this many sales at a time. */
 export const HISTORY_PAGE_SIZE = 50;
 
-// What each choice means to Rust's own filters.
-const KIND_FILTERS: Record<Exclude<SaleKind, 'all'>, Pick<SalesRequest, 'status' | 'method' | 'is_cancelled'>> = {
-  cash: { status: 'paid', method: 'cash', is_cancelled: false },
-  card: { status: 'paid', method: 'card', is_cancelled: false },
+// What each choice means to Rust's own filters. Cash and Card are the sales paid in full at
+// checkout: a credit sale that was paid off later is under "Debt paid off", whatever method paid it.
+const KIND_FILTERS: Record<Exclude<SaleKind, 'all'>, Pick<SalesRequest, 'status' | 'method' | 'on_credit' | 'is_cancelled'>> = {
+  cash: { status: 'paid', method: 'cash', on_credit: false, is_cancelled: false },
+  card: { status: 'paid', method: 'card', on_credit: false, is_cancelled: false },
   later: { status: 'debt', is_cancelled: false },
   part: { status: 'partial', is_cancelled: false },
+  paid_off: { status: 'paid', on_credit: true, is_cancelled: false },
   cancelled: { is_cancelled: true },
 };
 

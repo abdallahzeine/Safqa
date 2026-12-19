@@ -195,6 +195,7 @@ const sale = z.strictObject({
   created_by: nullableId,
   created_by_username: nullableText,
   is_cancelled: flag,
+  on_credit: flag,
   client_reference: nullableText,
   notes: text,
   items: saleItem.array(),
@@ -669,6 +670,7 @@ const saleFilter = period.safeExtend({
   status: saleStatus.optional(),
   method: method.optional(),
   is_cancelled: flag.optional(),
+  on_credit: flag.optional(),
   ...paging,
 })
 // `summary` covers every sale the filters find. It comes with the first page and is null after.

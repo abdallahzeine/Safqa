@@ -304,6 +304,7 @@
           "method": "cash",
           "notes": "",
           "occurred_at": "2026-11-29T09:30:00.123456Z",
+          "on_credit": false,
           "order_number": 1,
           "payments": [
             {
@@ -458,6 +459,7 @@
         "method": "cash",
         "notes": "",
         "occurred_at": "2026-11-29T09:30:00.123456Z",
+        "on_credit": false,
         "order_number": 1,
         "payments": [
           {
@@ -547,6 +549,7 @@
         "method": "cash",
         "notes": "",
         "occurred_at": "2026-11-29T09:30:00.123456Z",
+        "on_credit": false,
         "order_number": 1,
         "payments": [
           {
@@ -613,6 +616,7 @@
         "method": "cash",
         "notes": "",
         "occurred_at": "2026-11-29T09:30:00.123456Z",
+        "on_credit": false,
         "order_number": 1,
         "payments": [
           {
@@ -681,6 +685,7 @@
           "method": "cash",
           "notes": "",
           "occurred_at": "2026-11-29T09:30:00.123456Z",
+          "on_credit": false,
           "order_number": 1,
           "payments": [
             {

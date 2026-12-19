@@ -185,6 +185,7 @@ export const en: Strings = {
       card: 'Card',
       later: 'Pay later',
       part: 'Part paid',
+      paid_off: 'Debt paid off',
       other: 'Other',
     },
     cancelAsk: 'Cancel sale #{order}?',
