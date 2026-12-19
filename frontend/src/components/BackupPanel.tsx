@@ -110,7 +110,8 @@ export default function BackupPanel() {
             {t.backup.restore}
           </Button>
         </div>
-        <div className="border-t border-base-300 pt-4">
+        <div className="divider my-0" />
+        <div>
           <p className="font-medium">{t.backup.secondLocation}</p>
           {location.error ? <p role="alert">{location.error}</p> : (
             <p className="text-sm break-all" dir={location.data ? 'ltr' : undefined}>
@@ -126,7 +127,8 @@ export default function BackupPanel() {
             )}
           </div>
         </div>
-        <div className="border-t border-base-300 pt-4">
+        <div className="divider my-0" />
+        <div>
           <DailyCopiesList disabled={working !== null} onPick={(name) => void handlePrepare(name)} />
         </div>
       </Panel>
@@ -157,7 +159,7 @@ export default function BackupPanel() {
           <div className="flex flex-col gap-3 py-2 text-sm">
             <CandidateSummary candidate={candidate} />
             {needsStaffAcknowledgment(candidate) && (
-              <label className="flex items-center gap-2">
+              <label className="label gap-2 whitespace-normal text-base-content">
                 <input
                   type="checkbox"
                   className="checkbox checkbox-sm"

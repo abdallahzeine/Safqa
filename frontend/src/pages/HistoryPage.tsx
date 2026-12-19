@@ -139,7 +139,8 @@ export default function HistoryPage({ openPrinterSettings }: PrinterSettingsLink
 
       <Panel>
         <PeriodFilter value={period} onChange={setPeriod} />
-        <div className="grid grid-cols-1 items-end gap-4 border-t border-base-300 pt-2 sm:grid-cols-2 md:grid-cols-3">
+        <div className="divider my-0" />
+        <div className="grid grid-cols-1 items-end gap-4 sm:grid-cols-2 md:grid-cols-3">
           <Field label={t.forms.method}>
             <select className="select select-sm w-full" value={saleFilter} onChange={(e) => setSaleFilter(e.target.value as SaleKind)}>
               <option value="all">{t.historyPage.allKinds}</option>
@@ -321,26 +322,30 @@ export default function HistoryPage({ openPrinterSettings }: PrinterSettingsLink
             )}
           </div>
           {selectedSale.returns.map((entry) => (
-            <div key={entry.id} className="mt-3 space-y-2 rounded-box bg-base-200 p-3 text-sm">
-              <Row label={entry.is_cancel ? t.status.cancelled : t.returns.title}>
-                <bdi dir="ltr">{formatDateTime(entry.occurred_at, settings.timeZone)}</bdi>
-              </Row>
-              <Row label={t.returns.reason}><bdi>{entry.reason}</bdi></Row>
-              {entry.lines.map((line) => {
-                const item = selectedSale.items.find(item => item.id === line.item_id);
-                return item && <Row key={line.item_id} label={variantLabel(item.product_name, item.variant_name)}>
-                  {line.quantity} × {money(item.unit_price)}
-                </Row>;
-              })}
-              <Row label={t.returns.value}>{money(entry.total)}</Row>
-              <Button className="btn-xs" onClick={() => setReceipt({
-                orderNumber: selectedSale.order_number,
-                input: { kind: 'return_receipt', id: entry.id },
-              })}>{t.returns.receipt}</Button>
+            <div key={entry.id} className="card card-sm mt-3 bg-base-200">
+              <div className="card-body gap-2 text-sm">
+                <Row label={entry.is_cancel ? t.status.cancelled : t.returns.title}>
+                  <bdi dir="ltr">{formatDateTime(entry.occurred_at, settings.timeZone)}</bdi>
+                </Row>
+                <Row label={t.returns.reason}><bdi>{entry.reason}</bdi></Row>
+                {entry.lines.map((line) => {
+                  const item = selectedSale.items.find(item => item.id === line.item_id);
+                  return item && <Row key={line.item_id} label={variantLabel(item.product_name, item.variant_name)}>
+                    {line.quantity} × {money(item.unit_price)}
+                  </Row>;
+                })}
+                <Row label={t.returns.value}>{money(entry.total)}</Row>
+                <Button className="btn-xs self-start" onClick={() => setReceipt({
+                  orderNumber: selectedSale.order_number,
+                  input: { kind: 'return_receipt', id: entry.id },
+                })}>{t.returns.receipt}</Button>
+              </div>
             </div>
           ))}
           {(selectedSale.notes ?? '').trim() && (
-            <p className="mt-3 rounded-box bg-base-200 p-3 text-xs whitespace-pre-wrap">{(selectedSale.notes ?? '').trim()}</p>
+            <div className="card card-sm mt-3 bg-base-200">
+              <div className="card-body text-xs whitespace-pre-wrap">{(selectedSale.notes ?? '').trim()}</div>
+            </div>
           )}
         </Modal>
       )}

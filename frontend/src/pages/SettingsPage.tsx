@@ -115,7 +115,7 @@ export default function SettingsPage({ openPrinterSettings }: PrinterSettingsLin
         rows={4}
       >
         <form id={FORM_ID} noValidate onSubmit={handleSave} className="flex flex-col gap-6">
-          <fieldset disabled={!isAdmin} className="flex min-w-0 flex-col gap-6">
+          <fieldset disabled={!isAdmin} className="fieldset flex min-w-0 flex-col gap-6 py-0 text-base">
           <Panel title={t.forms.shopName}>
             <Field label={t.forms.shopName} hint={emptyFields.shopName && <span className="text-error">{t.messages.fieldRequired}</span>}>
               <input
@@ -252,7 +252,7 @@ export default function SettingsPage({ openPrinterSettings }: PrinterSettingsLin
       {isAdmin && <BackupPanel />}
 
       {isAdmin && hasChanges && (
-        <div className="sticky bottom-0 z-10 -mx-4 flex flex-wrap items-center justify-end gap-3 border-t border-base-300 bg-base-100 px-4 py-3 shadow-lg lg:-mx-6 lg:px-6">
+        <div className="navbar sticky bottom-0 z-10 -mx-4 w-auto flex-wrap justify-end gap-3 border-t border-base-300 bg-base-100 px-4 shadow-lg lg:-mx-6 lg:px-6">
           {saveError !== null ? (
             <span role="alert" className="me-auto text-sm text-error">{saveError}</span>
           ) : (

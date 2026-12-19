@@ -269,50 +269,52 @@ export default function RegisterPage({ openPrinterSettings }: PrinterSettingsLin
             <p className="text-sm opacity-70">{t.register.noOpenSession}</p>
             <OpenDrawerForm lastCounted={last_counted_total} onChanged={handleOpened} />
             {lastSession && (
-              <div className="rounded-box border border-base-300 bg-base-100 p-4">
-                <h3 className="text-sm font-bold">
-                  {t.register.lastSession} #{lastSession.id}
-                </h3>
-                <div className="flex flex-wrap gap-x-6 gap-y-1 pt-2 text-sm">
-                  <span className="opacity-70">
-                    {t.register.openedAt}: <bdi dir="ltr">{formatDateTime(lastSession.opened_at, settings.timeZone)}</bdi>
-                  </span>
-                  <span className="opacity-70">
-                    {t.register.openedBy}: {whoText(lastSession.opened_by_username)}
-                  </span>
-                  {lastSession.closed_at !== null && (
+              <div className="card card-border card-sm bg-base-100">
+                <div className="card-body">
+                  <h3 className="card-title">
+                    {t.register.lastSession} #{lastSession.id}
+                  </h3>
+                  <div className="flex flex-wrap gap-x-6 gap-y-1 text-sm">
                     <span className="opacity-70">
-                      {t.register.closedAt}: <bdi dir="ltr">{formatDateTime(lastSession.closed_at, settings.timeZone)}</bdi>
+                      {t.register.openedAt}: <bdi dir="ltr">{formatDateTime(lastSession.opened_at, settings.timeZone)}</bdi>
                     </span>
-                  )}
-                  {lastSession.closed_at !== null && (
                     <span className="opacity-70">
-                      {t.register.closedBy}: {whoText(lastSession.closed_by_username)}
+                      {t.register.openedBy}: {whoText(lastSession.opened_by_username)}
                     </span>
-                  )}
-                  <span>
-                    {t.register.opening}: <b>{money(lastSession.opening_float)}</b>
-                  </span>
-                  {lastSession.opening_difference !== null && (
-                    <span>
-                      {t.register.openingDifference}: <b>{money(lastSession.opening_difference)}</b>
-                    </span>
-                  )}
-                  {lastSession.expected_total !== null && (
-                    <span>
-                      {t.register.expected}: <b>{money(lastSession.expected_total)}</b>
-                    </span>
-                  )}
-                  {lastSession.closing_count !== null && (
-                    <span>
-                      {t.register.counted}: <b>{money(lastSession.closing_count)}</b>
-                    </span>
-                  )}
-                  {lastSession.difference !== null && (
-                    <span className={`font-bold ${TONE_CLASS[diffTone(lastSession.difference)]}`}>
-                      {t.register.difference}: {money(lastSession.difference)}
-                    </span>
-                  )}
+                    {lastSession.closed_at !== null && (
+                      <span className="opacity-70">
+                        {t.register.closedAt}: <bdi dir="ltr">{formatDateTime(lastSession.closed_at, settings.timeZone)}</bdi>
+                      </span>
+                    )}
+                    {lastSession.closed_at !== null && (
+                      <span className="opacity-70">
+                        {t.register.closedBy}: {whoText(lastSession.closed_by_username)}
+                      </span>
+                    )}
+                  </div>
+                  <Stats>
+                    <Stat title={t.register.opening} value={money(lastSession.opening_float)} />
+                    {lastSession.opening_difference !== null && (
+                      <Stat
+                        title={t.register.openingDifference}
+                        value={money(lastSession.opening_difference)}
+                        tone={TONE_CLASS[diffTone(lastSession.opening_difference)]}
+                      />
+                    )}
+                    {lastSession.expected_total !== null && (
+                      <Stat title={t.register.expected} value={money(lastSession.expected_total)} />
+                    )}
+                    {lastSession.closing_count !== null && (
+                      <Stat title={t.register.counted} value={money(lastSession.closing_count)} />
+                    )}
+                    {lastSession.difference !== null && (
+                      <Stat
+                        title={t.register.difference}
+                        value={money(lastSession.difference)}
+                        tone={TONE_CLASS[diffTone(lastSession.difference)]}
+                      />
+                    )}
+                  </Stats>
                 </div>
               </div>
             )}

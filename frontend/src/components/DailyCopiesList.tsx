@@ -29,7 +29,7 @@ export default function DailyCopiesList({ disabled, onPick }: { disabled: boolea
           <ul className="flex flex-col gap-2">
             {data.map((copy) => (
               <li key={copy.name}>
-                <button type="button" className="btn btn-block min-h-11 justify-start" disabled={disabled} onClick={() => onPick(copy.name)}>
+                <button type="button" className="btn btn-lg btn-block justify-start" disabled={disabled} onClick={() => onPick(copy.name)}>
                   <bdi dir="ltr">{formatDateTime(copy.created_at, settings.timeZone)}</bdi>
                 </button>
               </li>

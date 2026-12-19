@@ -13,6 +13,7 @@ export const BANNED_STRINGS: readonly string[] = [
   'list-col-span-full',
   '[44px]',
   'title={product.name}',
+  'min-h-11',
 ];
 
 type DirEntry = { name: string; isDirectory: () => boolean; isFile: () => boolean };
