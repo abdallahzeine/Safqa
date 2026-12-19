@@ -93,7 +93,7 @@ cargo test
 
 ## Status
 
-Phases 1 to 9 of `ESSENTIALS-PLAN.md` are done:
+All 10 phases of `ESSENTIALS-PLAN.md` are done:
 
 1. Cash drawer
 2. Returns
@@ -104,5 +104,13 @@ Phases 1 to 9 of `ESSENTIALS-PLAN.md` are done:
 7. Speed (long lists load 50 at a time; a three-year shop opens in about 7 s)
 8. Docs refresh (the code docs match the code, and a checker proves every citation)
 9. Fixes from the docs refresh (sale status after returns, undoing imported cash, retry keeps backup warnings)
+10. Problems from the shop:
+    - A size that was switched off can be switched on again. Pay names every line that can't be sold.
+    - Arabic names follow one spelling rule, and History finds a customer by an old name.
+    - Sign-in waits longer after 5 wrong passwords. Cashiers never see the expected cash, and see settings read-only.
+    - The owner can fix a mistyped drawer count. The activity log can be searched and shows reasons.
+    - A failed daily copy no longer stops a sale. Copies reach back a year.
+    - "Printed" means the paper came out. The print button never hangs.
+    - The preview is the printed picture, and mixed Arabic and English lines read in order.
 
-Now: Phase 10, the realistic problems from the shop, one part at a time (see Phase 10 in `ESSENTIALS-PLAN.md`).
+Not yet checked by hand: the desktop app on a real thermal printer.
