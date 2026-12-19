@@ -31,6 +31,7 @@ import {
 import CustomerPicker from '../components/CustomerPicker';
 import type { CustomerAccount } from '../utils/customerNames';
 import { drawerNotice } from '../utils/drawerNotice';
+import { parseWholeNumber } from '../utils/digits';
 import { formatCents, formatMoney } from '../utils/format';
 import { lineTotal, wireToCents } from '../utils/money';
 import { changeOrShort, payInput, type PayChoice, type PayForm, type SalePayment } from '../utils/payInput';
@@ -83,9 +84,8 @@ function QtyInput({ value, onQtyChange, ariaLabel }: { value: number; onQtyChang
 
   // While typing only positive values apply; 0 (remove line) is committed on blur.
   function commit(raw: string, allowZero = false): boolean {
-    if (!/^\d+$/.test(raw)) return false;
-    const n = Number.parseInt(raw, 10);
-    if (!Number.isSafeInteger(n)) return false;
+    const n = parseWholeNumber(raw);
+    if (n === null) return false;
     if (n <= 0 && !allowZero) return true;
     onQtyChange(n);
     return true;
@@ -93,9 +93,7 @@ function QtyInput({ value, onQtyChange, ariaLabel }: { value: number; onQtyChang
 
   return (
     <input
-      type="number"
-      min={1}
-      step={1}
+      type="text"
       inputMode="numeric"
       aria-label={ariaLabel}
       value={focused ? text : String(value)}

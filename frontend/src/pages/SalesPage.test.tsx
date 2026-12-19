@@ -143,3 +143,22 @@ test('card mode with an unavailable item keeps Card selectable and disables Save
   expect(saveBtn).toContain('disabled=""')
   expect(modal).not.toContain('Save after the card is approved')
 })
+
+test('Arabic cash payment with Arabic digits shows the right change and keeps typed text', () => {
+  state.draft = { ...state.draft, method: 'cash', checkoutOpen: true, checkoutStatus: 'paid', received: '١٠٠' }
+  const modal = payDialog(renderSales(arabic))
+  const saveBtn = findButton(modal, 'حفظ')
+
+  expect(modal).toContain('inputMode="decimal"')
+  expect(modal).toContain('value="١٠٠"')
+  expect(modal).toContain('٧٥٫٠٠')
+  expect(saveBtn).not.toContain('disabled=""')
+})
+
+test('cart quantity input accepts Arabic text with a numeric keypad', () => {
+  const html = renderSales(arabic)
+  const qtyInput = html.match(/<input\b[^>]*aria-label="الكمية Coffee \(Large\)"[^>]*>/)
+  expect(qtyInput).not.toBeNull()
+  expect(qtyInput![0]).toContain('type="text"')
+  expect(qtyInput![0]).toContain('inputMode="numeric"')
+})

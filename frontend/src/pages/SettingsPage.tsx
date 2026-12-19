@@ -12,6 +12,7 @@ import { useLanguage } from '../i18n/useLanguage';
 import { useShopSettings } from '../settings/ShopSettingsProvider';
 import { dayEndChoices, settingsChanges, timeZoneChoices, type ShopSettings } from '../settings/shopSettings';
 import { currencyNeedsConfirm } from '../utils/currencyNeedsConfirm';
+import { parseWholeNumber } from '../utils/digits';
 import { countSales } from '../settings/countSales';
 
 // The Save button sits in the bar at the bottom of the page, outside the form element, and points at it by this id.
@@ -37,6 +38,7 @@ export default function SettingsPage({ openPrinterSettings }: PrinterSettingsLin
   const testInput: DocumentRequest = { kind: 'test' };
   // What the owner changed since the last load. The form is the saved settings plus these.
   const [edits, setEdits] = useState<Partial<ShopSettings>>({});
+  const [idleText, setIdleText] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   // True while the "change the currency?" question is open.
   const [askCurrency, setAskCurrency] = useState(false);
@@ -61,6 +63,7 @@ export default function SettingsPage({ openPrinterSettings }: PrinterSettingsLin
       await api.saveSettings(changes);
       await reload();
       setEdits({});
+      setIdleText(null);
       // This PC follows the language that was just saved.
       if (changes.language !== undefined) setLanguage(changes.language);
     } catch (err) {
@@ -167,15 +170,16 @@ export default function SettingsPage({ openPrinterSettings }: PrinterSettingsLin
                 hint={<span className={emptyFields.idleLockMinutes ? 'text-error' : undefined}>{t.settingsPage.idleHint}</span>}
               >
                 <input
-                  type="number"
+                  type="text"
                   inputMode="numeric"
-                  min={1}
-                  max={60}
-                  step={1}
                   dir="ltr"
                   className={`input w-full sm:max-w-32 ${emptyFields.idleLockMinutes ? 'input-error' : ''}`}
-                  value={Number.isNaN(form.idleLockMinutes) ? '' : form.idleLockMinutes}
-                  onChange={(e) => edit({ idleLockMinutes: e.target.value === '' ? Number.NaN : Number(e.target.value) })}
+                  value={idleText ?? (Number.isNaN(form.idleLockMinutes) ? '' : String(form.idleLockMinutes))}
+                  onChange={(e) => {
+                    const raw = e.target.value;
+                    setIdleText(raw);
+                    edit({ idleLockMinutes: raw.trim() === '' ? Number.NaN : (parseWholeNumber(raw) ?? Number.NaN) });
+                  }}
                   aria-invalid={emptyFields.idleLockMinutes === true}
                 />
               </Field>
@@ -258,6 +262,7 @@ export default function SettingsPage({ openPrinterSettings }: PrinterSettingsLin
             disabled={saving}
             onClick={() => {
               setEdits({});
+              setIdleText(null);
               setEmptyFields({});
               setSaveError(null);
             }}

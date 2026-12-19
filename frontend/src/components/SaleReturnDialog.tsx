@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { variantLabel, type Sale } from '../api/client'
 import type { CommandInput } from '../api/contracts'
 import { useLanguage } from '../i18n/useLanguage'
+import { parseWholeNumber } from '../utils/digits'
 import { formatCents } from '../utils/format'
 import { formatWire, lineTotal, parseMoney, sumCents, wireToCents } from '../utils/money'
 import { availableRefunds, refundAmounts, remainingItems } from '../utils/returnAmounts'
@@ -20,6 +21,7 @@ export function SaleReturnDialog({ sale, cancel, busy, error, onClose, onSubmit 
 }) {
   const { t, lang, currency } = useLanguage()
   const [quantities, setQuantities] = useState<Record<number, number>>({})
+  const [quantityTexts, setQuantityTexts] = useState<Record<number, string>>({})
   const [reason, setReason] = useState('')
   const [cashInput, setCashInput] = useState<string | null>(null)
   const items = remainingItems(sale).filter(item => item.available > 0)
@@ -71,12 +73,20 @@ export function SaleReturnDialog({ sale, cancel, busy, error, onClose, onSubmit 
               <input
                 className="input input-sm w-28"
                 aria-label={`${t.returns.quantity} · ${variantLabel(item.product_name, item.variant_name)}`}
-                type="number" min={0} max={item.available} step={1} disabled={busy}
-                value={quantities[item.id] ?? 0}
+                type="text" inputMode="numeric" disabled={busy}
+                value={quantityTexts[item.id] ?? String(quantities[item.id] ?? 0)}
                 onChange={event => {
-                  const quantity = event.target.valueAsNumber
-                  if (event.target.value !== '' && (!Number.isInteger(quantity) || quantity < 0 || quantity > item.available)) return
-                  setQuantities(current => ({ ...current, [item.id]: Number.isNaN(quantity) ? 0 : quantity }))
+                  const raw = event.target.value
+                  if (raw.trim() === '') {
+                    setQuantityTexts(current => ({ ...current, [item.id]: raw }))
+                    setQuantities(current => ({ ...current, [item.id]: 0 }))
+                    setCashInput(null)
+                    return
+                  }
+                  const quantity = parseWholeNumber(raw)
+                  if (quantity === null || quantity > item.available) return
+                  setQuantityTexts(current => ({ ...current, [item.id]: raw }))
+                  setQuantities(current => ({ ...current, [item.id]: quantity }))
                   setCashInput(null)
                 }}
               />

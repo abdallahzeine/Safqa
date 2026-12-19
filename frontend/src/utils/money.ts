@@ -1,3 +1,5 @@
+import { asciiDigits } from './digits.ts'
+
 // Money is always whole cents (a safe integer) inside React. Rust sends and
 // receives strings such as "125.50". Nothing here uses floating-point maths.
 
@@ -13,21 +15,31 @@ function toSafeCents(whole: string, fraction: string): number {
   return parseInt(whole, 10) * 100 + parseInt(fraction, 10)
 }
 
-/** Typed text to cents, or null when it is not a valid, non-negative amount in range. */
-export function parseMoney(text: string): number | null {
-  const match = TYPED_AMOUNT.exec(text.trim())
+function parseTypedCents(text: string): number | null {
+  const match = TYPED_AMOUNT.exec(asciiDigits(text))
   if (match === null) return null
 
   const whole = match[1]
   const fraction = match[2] ?? ''
   if (whole === '' && fraction === '') return null
 
-  // Ten whole digits is already above the maximum, and this keeps parseInt exact.
+  // Over 14 whole digits exceeds Number.MAX_SAFE_INTEGER once multiplied by 100.
   const wholeDigits = whole.replace(/^0+/, '') || '0'
-  if (wholeDigits.length > 10) return null
+  if (wholeDigits.length > 14) return null
 
   const cents = toSafeCents(wholeDigits, fraction.padEnd(2, '0'))
-  return cents <= MAX_CENTS ? cents : null
+  return Number.isSafeInteger(cents) ? cents : null
+}
+
+/** Typed text to cents, or null when it is not a valid, non-negative amount in range. */
+export function parseMoney(text: string): number | null {
+  const cents = parseTypedCents(text)
+  return cents !== null && cents <= MAX_CENTS ? cents : null
+}
+
+/** Typed payment text to safe-integer cents (a customer's total may exceed MAX_CENTS). */
+export function parsePaymentAmount(text: string): number | null {
+  return parseTypedCents(text)
 }
 
 /** Rust's money text ("125.50", "-5.00") to cents. Anything else is a bug, so it throws. */

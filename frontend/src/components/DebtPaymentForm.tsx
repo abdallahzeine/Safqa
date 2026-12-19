@@ -1,19 +1,9 @@
 import { useId, useState, type FormEvent } from 'react';
 import { useLanguage } from '../i18n/useLanguage';
-import { wireToCents } from '../utils/money';
+import { parsePaymentAmount, wireToCents } from '../utils/money';
 import { Button, Choice, Field } from './ui';
 
 export type DebtPayMethod = 'cash' | 'card';
-
-// A customer's total can be larger than the maximum for an individual debt.
-function parsePaymentAmount(text: string): number | null {
-  const match = /^(\d*)(?:\.(\d{0,2}))?$/.exec(text.trim());
-  if (!match) return null;
-  const [, whole, fraction = ''] = match;
-  if (whole === '' && fraction === '') return null;
-  const cents = Number(whole + fraction.padEnd(2, '0'));
-  return Number.isSafeInteger(cents) ? cents : null;
-}
 
 type DebtPaymentFormProps = {
   balance: string;

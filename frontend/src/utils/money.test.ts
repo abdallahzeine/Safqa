@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { formatWire, lineTotal, parseMoney, wireToCents } from './money.ts'
+import { formatWire, lineTotal, parseMoney, parsePaymentAmount, wireToCents } from './money.ts'
 
 test('parseMoney parses valid amounts up to the limit and rejects invalid input', () => {
   expect(parseMoney('12')).toBe(1200)
@@ -23,4 +23,21 @@ test('wireToCents and formatWire convert between cents and wire strings', () => 
 
 test('lineTotal multiplies a wire price by the quantity', () => {
   expect(lineTotal('2.50', 3)).toBe(750)
+})
+
+test('parseMoney and parsePaymentAmount accept Arabic and Persian digits and reject bad grouping', () => {
+  expect(parseMoney('١٠٠')).toBe(10000)
+  expect(parseMoney('٢٥٫٥٠')).toBe(2550)
+  expect(parseMoney('١٬٢٣٤٫٠٥')).toBe(123405)
+  expect(parseMoney('1,5')).toBeNull()
+  expect(parseMoney('٢٥٫٥٥٥')).toBeNull()
+  expect(parseMoney('١٬٢٣٤٫٠٥ ل.س')).toBe(123405)
+  expect(parseMoney('\u061C-٥٫٠٠')).toBeNull()
+  expect(parseMoney('۹۹٫۹۹')).toBe(9999)
+
+  expect(parsePaymentAmount('٥٠٫٢٥')).toBe(5025)
+  expect(parsePaymentAmount('١٬٢٣٤٫٠٥')).toBe(123405)
+  expect(parsePaymentAmount('1,5')).toBeNull()
+  expect(parsePaymentAmount('٩٠٠٧١٩٩٢٥٤٧٤٠٩٫٩١')).toBe(9007199254740991)
+  expect(parsePaymentAmount('٩٠٠٧١٩٩٢٥٤٧٤٠٩٫٩٢')).toBeNull()
 })
