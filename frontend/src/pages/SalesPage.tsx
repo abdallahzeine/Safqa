@@ -32,8 +32,8 @@ import {
 import CustomerPicker from '../components/CustomerPicker';
 import type { CustomerAccount } from '../utils/customerNames';
 import { drawerNotice } from '../utils/drawerNotice';
-import { formatAmount, formatCents, formatMoney } from '../utils/format';
-import { formatWire, lineTotal, wireToCents } from '../utils/money';
+import { formatCents, formatMoney } from '../utils/format';
+import { lineTotal, wireToCents } from '../utils/money';
 import { changeOrShort, payInput, type PayChoice, type PayForm, type SalePayment } from '../utils/payInput';
 
 const GRID_LIMIT = 8;
@@ -278,9 +278,9 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
   if (serverError !== null) {
     paymentMessage = serverError;
   } else if (shortCents !== null) {
-    paymentMessage = t.checkout.short.replace('{amount}', formatAmount(formatWire(shortCents), lang));
+    paymentMessage = t.checkout.short.replace('{amount}', moneyCents(shortCents));
   } else if (cashPreview && 'changeCents' in cashPreview) {
-    paymentMessage = `${t.sales.change} ${formatAmount(formatWire(cashPreview.changeCents), lang)}`;
+    paymentMessage = `${t.sales.change} ${moneyCents(cashPreview.changeCents)}`;
   } else if (showCustomer && draft.customerId === undefined) {
     paymentMessage = t.accounts.pick;
   } else if (paymentProblem === 'part_not_less') {
@@ -513,11 +513,21 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
     setLastSale(null);
   }
 
+  const isChangeMessage = serverError === null && shortCents === null && cashPreview !== null && 'changeCents' in cashPreview;
+  const isPaymentError = serverError !== null || shortCents !== null || Boolean(paymentProblem);
+
   const priceRange = (actives: ProductVariant[], fallback: string) => {
-    if (actives.length === 0) return money(fallback);
+    if (actives.length === 0) return <span className="whitespace-nowrap">{money(fallback)}</span>;
     const prices = actives.map((v) => wireToCents(v.price));
     const [low, high] = [Math.min(...prices), Math.max(...prices)];
-    return low === high ? moneyCents(low) : `${moneyCents(low)} – ${moneyCents(high)}`;
+    if (low === high) return <span className="whitespace-nowrap">{moneyCents(low)}</span>;
+    return (
+      <>
+        <span className="whitespace-nowrap">{moneyCents(low)}</span>
+        {' – '}
+        <span className="whitespace-nowrap">{moneyCents(high)}</span>
+      </>
+    );
   };
 
   const payButton = (
@@ -558,7 +568,7 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
                 <li key={line.variant} className="list-row items-center gap-3 p-2 text-sm">
                   <div className="list-col-grow min-w-0 space-y-1">
                     <div className="flex items-baseline justify-between gap-2">
-                      <span className="truncate font-medium">{label}</span>
+                      <span dir="auto" className="truncate font-medium">{label}</span>
                       <bdi className="shrink-0 font-bold">{moneyCents(lineTotal(line.expected_unit_price, line.quantity))}</bdi>
                     </div>
                     {line.unavailable && <span className="badge badge-warning badge-sm">{t.sales.unavailable}</span>}
@@ -581,12 +591,9 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
       </div>
       <footer className="grid shrink-0 gap-2">
         <div className="divider my-0" />
-        <div className="flex flex-col gap-2 text-sm">
-          <Row label={t.sales.subtotal}>{moneyCents(totalCents)}</Row>
-          <Row label={t.sales.total} className="text-lg">
-            {moneyCents(totalCents)}
-          </Row>
-        </div>
+        <Row label={t.sales.total} className="items-baseline text-2xl tabular-nums">
+          {moneyCents(totalCents)}
+        </Row>
         {payButton}
         {salePending && <p className="text-xs opacity-70">{t.sales.payBlockedPending}</p>}
         {(lines.length > 0 || showUndo) && (
@@ -612,7 +619,7 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
       {printing.failure && <div className="shrink-0"><PrintWarning printing={printing} openPrinterSettings={openPrinterSettings} /></div>}
       {pageDrawerNotice === 'open_drawer' && <div className="shrink-0">{drawerAlert}</div>}
 
-      <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)] gap-6 min-[1100px]:grid-cols-[minmax(0,1fr)_340px]">
+      <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)] gap-6 min-[1100px]:grid-cols-[minmax(0,1fr)_360px] 2xl:grid-cols-[minmax(0,1fr)_400px]">
         <div className="flex min-h-0 min-w-0 flex-col gap-4">
           {/* Receipt disclosed only after a sale */}
           {lastSale && (
@@ -635,7 +642,7 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
           )}
 
           {/* Browse panel */}
-          <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-4 overflow-y-auto [&>*]:shrink-0">
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-4 overflow-x-hidden overflow-y-auto [&>*]:shrink-0">
             <label className="input w-full">
               <Search aria-hidden="true" className="size-4 opacity-60" />
               <input
@@ -648,7 +655,7 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
               />
             </label>
 
-            <ul className="menu menu-horizontal menu-lg w-full flex-wrap gap-1 rounded-box bg-base-200">
+            <ul className="menu menu-horizontal menu-md w-full flex-wrap gap-1 rounded-box bg-base-200">
               {chips.map((chip) => (
                 <li key={chip.key} className="max-w-full">
                   <button
@@ -658,7 +665,7 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
                     className={activeCat === chip.key ? 'flex menu-active' : 'flex'}
                   >
                     <span className="min-w-0 wrap-anywhere">{chip.key === 'all' ? t.sales.allProducts : chip.name}</span>
-                    <span className="shrink-0 text-xs opacity-60">{countText(chip.count)}</span>
+                    <span className={activeCat === chip.key ? 'shrink-0 text-xs opacity-90' : 'shrink-0 text-xs opacity-60'}>{countText(chip.count)}</span>
                   </button>
                 </li>
               ))}
@@ -694,7 +701,7 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
                             <p className="line-clamp-2 font-medium wrap-anywhere leading-tight">{product.name}</p>
                             {actives.length > 1 && <p className="line-clamp-1 text-xs opacity-60">{actives.map((v) => v.name).join(' · ')}</p>}
                           </div>
-                          <p className="text-base font-bold">{priceRange(actives, product.price)}</p>
+                          <p className="mt-auto flex grow-0 flex-wrap gap-x-1 text-base font-bold tabular-nums">{priceRange(actives, product.price)}</p>
                           <div className="card-actions justify-end">
                             {actives.length === 0 ? (
                               <span className="badge badge-ghost badge-sm">{t.sales.unavailable}</span>
@@ -707,14 +714,14 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
                             ) : (
                               <button
                                 type="button"
-                                className="btn btn-lg"
+                                className="btn btn-md btn-block min-w-0 justify-between px-3"
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   setVariantPicker(product);
                                 }}
                               >
-                                {t.sales.chooseVariant}
-                                <span className="badge badge-sm">{qty}</span>
+                                <span className="truncate">{t.sales.chooseVariant}</span>
+                                <span className="badge badge-sm shrink-0">{qty}</span>
                               </button>
                             )}
                           </div>
@@ -816,13 +823,13 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
           }
         >
           <form id={payFormId} onSubmit={handlePaySubmit} noValidate>
-            <Row label={t.sales.total} className="py-2 text-sm">{moneyCents(totalCents)}</Row>
+            <Row label={t.sales.total} className="my-2 items-baseline rounded-box bg-base-200 px-3 py-2 text-xl tabular-nums">{moneyCents(totalCents)}</Row>
             <fieldset disabled={busy} className="fieldset gap-2 text-base">
               <div className="grid grid-cols-2 gap-2">
                 {choices.map(({ id, label }, index) => (
                   <Button
                     key={id}
-                    className={`btn-lg ${payChoice === id && id !== 'card' ? 'btn-active' : ''}`}
+                    className={`btn-lg ${payChoice === id && id !== 'card' ? 'btn-primary btn-soft border-primary' : ''}`}
                     aria-pressed={id === 'card' ? undefined : payChoice === id}
                     aria-keyshortcuts={String(index + 1)}
                     loading={busy && id === 'card' && payChoice === 'card'}
@@ -840,7 +847,7 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
                     ref={receivedRef}
                     type="text"
                     inputMode="decimal"
-                    className="input input-sm w-full"
+                    className="input input-lg w-full tabular-nums"
                     aria-label={t.checkout.received}
                     aria-describedby={paymentMessageId}
                     value={received}
@@ -852,13 +859,13 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
                 </Field>
               )}
               {payChoice === 'part' && (
-                <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-3">
+                <div className="grid grid-cols-[minmax(0,1fr)_auto] items-end gap-3">
                   <Field label={t.checkout.amountPaid}>
                     <input
                       ref={amountRef}
                       type="text"
                       inputMode="decimal"
-                      className="input input-sm w-full"
+                      className="input input-lg w-full tabular-nums"
                       aria-label={t.checkout.amountPaid}
                       value={form.amount}
                       onChange={(e) => {
@@ -895,7 +902,7 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
             <p
               id={paymentMessageId}
               aria-live="polite"
-              className={`h-10 overflow-y-auto pt-1 text-sm ${serverError !== null || shortCents !== null || paymentProblem ? 'text-error' : ''}`}
+              className={`h-12 overflow-y-auto pt-1 ${isChangeMessage ? 'text-xl font-bold text-success tabular-nums' : `text-sm ${isPaymentError ? 'text-error' : ''}`}`}
             >
               {paymentMessage}
             </p>
