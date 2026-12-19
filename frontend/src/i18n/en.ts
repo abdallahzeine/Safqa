@@ -751,7 +751,7 @@ export const en: Strings = {
     not_sellable: 'An item in the cart is no longer for sale. Remove it and try again.',
     overpayment: 'The amount is more than what is owed.',
     register_required: 'Open the drawer first.',
-    credit_limit: 'The sale would go over the credit limit. Limit {limit}, current balance {balance}.',
+    credit_limit: 'The customer would go over their credit limit. Limit {limit}, current balance {balance}.',
     cash_short: 'Not enough cash. {short_by} more is needed.',
     duplicate_name: 'The name "{name}" is already used.',
     name_too_long: 'The name is too long. Use at most {max} characters.',

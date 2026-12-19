@@ -4,6 +4,7 @@ mod common;
 
 use common::{OWNER, OWNER_PASSWORD, Shop, payment_input, sale_input};
 use rusqlite::{Connection, params};
+use safqa::error::ApiError;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -2657,4 +2658,348 @@ fn a_manual_debt_with_no_sale_adds_up_with_a_payment() {
     assert_eq!(ledger["entries"][0]["sale_id"], Value::Null);
     assert_eq!(ledger["return_count"], 0);
     assert_adds_up(&ledger, "45.25", "20.00", "0.00", "25.25");
+}
+
+// ---- The credit limit holds on manual debts and debt edits -------------------------------
+//
+// Checkout refuses a credit sale that would take a customer past their limit. A manual debt, and
+// an edit that raises a debt or moves it to another customer, grow a balance the same way, so
+// the same limit stops them with the same `credit_limit` refusal.
+
+fn set_credit_limit(shop: &mut Shop, customer: i64, name: &str, limit: Value) {
+    shop.call(
+        "customer_update",
+        json!({"id": customer, "name": name, "note": "", "credit_limit": limit}),
+    )
+    .expect("set the credit limit");
+}
+
+fn manual_debt_for(
+    shop: &mut Shop,
+    customer: i64,
+    amount: &str,
+) -> Result<Value, ApiError> {
+    shop.run(
+        "debt_create",
+        json!({
+            "client_reference": Uuid::new_v4().to_string(),
+            "customer_id": customer,
+            "original_amount": amount,
+        }),
+    )
+}
+
+// A customer with a credit limit who already owes `owed` through one manual debt: (customer, debt).
+fn limited_customer(shop: &mut Shop, name: &str, limit: &str, owed: &str) -> (i64, i64) {
+    let customer = shop
+        .call("customer_create", json!({"name": name}))
+        .expect("customer_create")["id"]
+        .as_i64()
+        .expect("customer id");
+    set_credit_limit(shop, customer, name, json!(limit));
+    let debt = manual_debt_for(shop, customer, owed).expect("the first debt fits")["debt"]["id"]
+        .as_i64()
+        .expect("debt id");
+    (customer, debt)
+}
+
+fn owed_by(shop: &mut Shop, customer: i64) -> String {
+    shop.call("customers_list", json!({}))
+        .expect("customers_list")
+        .as_array()
+        .expect("customers")
+        .iter()
+        .find(|row| row["id"] == customer)
+        .expect("the customer")["balance"]
+        .as_str()
+        .expect("balance")
+        .to_owned()
+}
+
+fn debt_count(shop: &mut Shop) -> usize {
+    shop.rows("debts_list", json!({}))
+        .expect("debts_list")
+        .as_array()
+        .expect("debts")
+        .len()
+}
+
+#[test]
+fn a_manual_debt_over_the_credit_limit_is_refused_and_nothing_changes() {
+    let mut shop = Shop::new();
+    shop.freeze_clock("2026-11-22T06:00:00.000000Z");
+    let (hala, _) = limited_customer(&mut shop, "Hala", "500.00", "450.00");
+    shop.freeze_clock("2026-11-23T06:00:00.000000Z");
+    let copies = shop.call("daily_copies_list", json!({})).unwrap();
+
+    let error = manual_debt_for(&mut shop, hala, "200.00").expect_err("450 + 200 is over 500");
+    assert_eq!(error.code, "credit_limit");
+    assert_eq!(
+        error.details,
+        Some(json!({"limit": "500.00", "balance": "450.00"}))
+    );
+    assert!(
+        !error.message.to_lowercase().contains("sale"),
+        "a debt is not a sale: {}",
+        error.message
+    );
+    assert_eq!(owed_by(&mut shop, hala), "450.00");
+    assert_eq!(debt_count(&mut shop), 1);
+    // A refused request makes no daily copy.
+    assert_eq!(shop.call("daily_copies_list", json!({})).unwrap(), copies);
+
+    // The same refusal when the debt names the customer instead of picking the account.
+    let by_name = shop
+        .run(
+            "debt_create",
+            json!({
+                "client_reference": Uuid::new_v4().to_string(),
+                "customer_name": "Hala",
+                "original_amount": "200.00",
+            }),
+        )
+        .expect_err("a debt by name is limited too");
+    assert_eq!(by_name.code, "credit_limit");
+    assert_eq!(owed_by(&mut shop, hala), "450.00");
+    assert_eq!(debt_count(&mut shop), 1);
+}
+
+#[test]
+fn a_manual_debt_up_to_exactly_the_credit_limit_is_accepted() {
+    let mut shop = Shop::new();
+    let (hala, _) = limited_customer(&mut shop, "Hala", "500.00", "450.00");
+
+    let created = manual_debt_for(&mut shop, hala, "50.00").expect("450 + 50 is exactly 500");
+    assert_eq!(created["debt"]["remaining_balance"], "50.00");
+    assert_eq!(owed_by(&mut shop, hala), "500.00");
+
+    let error = manual_debt_for(&mut shop, hala, "0.01").expect_err("one cent over");
+    assert_eq!(error.code, "credit_limit");
+    assert_eq!(
+        error.details,
+        Some(json!({"limit": "500.00", "balance": "500.00"}))
+    );
+    assert_eq!(owed_by(&mut shop, hala), "500.00");
+}
+
+#[test]
+fn a_customer_without_a_credit_limit_can_owe_any_amount() {
+    let mut shop = Shop::new();
+    let rami = shop
+        .call("customer_create", json!({"name": "Rami"}))
+        .unwrap()["id"]
+        .as_i64()
+        .unwrap();
+    let debt = manual_debt_for(&mut shop, rami, "900000.00").expect("no limit")["debt"]["id"]
+        .as_i64()
+        .unwrap();
+    manual_debt_for(&mut shop, rami, "900000.00").expect("no limit, a second debt");
+    shop.call(
+        "debt_update",
+        json!({"id": debt, "original_amount": "950000.00"}),
+    )
+    .expect("no limit, a raise");
+    assert_eq!(owed_by(&mut shop, rami), "1850000.00");
+
+    // A limit that was cleared is no limit.
+    set_credit_limit(&mut shop, rami, "Rami", json!("100.00"));
+    assert_eq!(
+        manual_debt_for(&mut shop, rami, "1.00")
+            .expect_err("over the new limit")
+            .code,
+        "credit_limit"
+    );
+    set_credit_limit(&mut shop, rami, "Rami", Value::Null);
+    manual_debt_for(&mut shop, rami, "1.00").expect("the limit is gone");
+}
+
+#[test]
+fn raising_a_manual_debt_over_the_credit_limit_is_refused_and_lowering_it_never_is() {
+    let mut shop = Shop::new();
+    let (hala, debt) = limited_customer(&mut shop, "Hala", "500.00", "450.00");
+
+    // Only the increase counts: the old 450.00 is already in the balance.
+    let error = shop
+        .run(
+            "debt_update",
+            json!({"id": debt, "original_amount": "500.01"}),
+        )
+        .expect_err("raised past the limit");
+    assert_eq!(error.code, "credit_limit");
+    assert_eq!(
+        error.details,
+        Some(json!({"limit": "500.00", "balance": "450.00"}))
+    );
+    assert!(
+        !error.message.to_lowercase().contains("sale"),
+        "a debt is not a sale: {}",
+        error.message
+    );
+    assert_eq!(debt_now(&mut shop, debt)["original_amount"], "450.00");
+    assert_eq!(owed_by(&mut shop, hala), "450.00");
+
+    shop.call(
+        "debt_update",
+        json!({"id": debt, "original_amount": "500.00"}),
+    )
+    .expect("raised to exactly the limit");
+    assert_eq!(owed_by(&mut shop, hala), "500.00");
+
+    // The limit is lowered later, so the customer is over it. Lowering and other edits still work.
+    set_credit_limit(&mut shop, hala, "Hala", json!("100.00"));
+    let lowered = shop
+        .call(
+            "debt_update",
+            json!({"id": debt, "original_amount": "300.00"}),
+        )
+        .expect("lowering is never refused for the limit");
+    assert_eq!(lowered["remaining_balance"], "300.00");
+    let noted = shop
+        .call("debt_update", json!({"id": debt, "notes": "Rent"}))
+        .expect("a note is never refused for the limit");
+    assert_eq!(noted["notes"], "Rent");
+    assert_eq!(owed_by(&mut shop, hala), "300.00");
+
+    // Raising while over the limit is refused, even by one cent.
+    assert_eq!(
+        shop.call_err(
+            "debt_update",
+            json!({"id": debt, "original_amount": "300.01"})
+        )
+        .0,
+        "credit_limit"
+    );
+    assert_eq!(owed_by(&mut shop, hala), "300.00");
+}
+
+#[test]
+fn raising_a_part_paid_debt_counts_only_what_it_adds_to_the_balance() {
+    let mut shop = Shop::new();
+    let (hala, debt) = limited_customer(&mut shop, "Hala", "500.00", "450.00");
+    shop.receive(debt, "100.00", "card");
+    assert_eq!(owed_by(&mut shop, hala), "350.00");
+
+    // 350.00 owed + 150.00 more = exactly the limit; one cent more is refused.
+    assert_eq!(
+        shop.call_err(
+            "debt_update",
+            json!({"id": debt, "original_amount": "600.01"})
+        )
+        .0,
+        "credit_limit"
+    );
+    let raised = shop
+        .call(
+            "debt_update",
+            json!({"id": debt, "original_amount": "600.00"}),
+        )
+        .expect("raised to exactly the limit");
+    assert_eq!(raised["remaining_balance"], "500.00");
+    assert_eq!(owed_by(&mut shop, hala), "500.00");
+}
+
+#[test]
+fn moving_a_debt_to_a_customer_whose_limit_it_would_exceed_is_refused() {
+    let mut shop = Shop::new();
+    let (hala, _) = limited_customer(&mut shop, "Hala", "500.00", "450.00");
+    let big = new_debt(&mut shop, "Sami", "100.00");
+    let small = new_debt(&mut shop, "Sami", "50.00");
+    let sami = debt_now(&mut shop, big)["customer_id"].clone();
+
+    // The whole 100.00 is new to Hala's balance.
+    let error = shop
+        .run("debt_update", json!({"id": big, "customer_name": "Hala"}))
+        .expect_err("450 + 100 is over 500");
+    assert_eq!(error.code, "credit_limit");
+    assert_eq!(
+        error.details,
+        Some(json!({"limit": "500.00", "balance": "450.00"}))
+    );
+    let still_sami = debt_now(&mut shop, big);
+    assert_eq!(still_sami["customer_name"], "Sami");
+    assert_eq!(still_sami["customer_id"], sami);
+    assert_eq!(owed_by(&mut shop, hala), "450.00");
+
+    // Moving and changing the amount in one edit: the new amount is what is checked.
+    assert_eq!(
+        shop.call_err(
+            "debt_update",
+            json!({"id": big, "customer_name": "Hala", "original_amount": "50.01"})
+        )
+        .0,
+        "credit_limit"
+    );
+    assert_eq!(debt_now(&mut shop, big)["customer_name"], "Sami");
+
+    // 50.00 fits exactly.
+    let moved = shop
+        .call(
+            "debt_update",
+            json!({"id": small, "customer_name": "Hala"}),
+        )
+        .expect("450 + 50 is exactly 500");
+    assert_eq!(moved["customer_id"], json!(hala));
+    assert_eq!(owed_by(&mut shop, hala), "500.00");
+
+    // A customer with no limit takes any debt.
+    shop.call("debt_update", json!({"id": big, "customer_name": "Rami"}))
+        .expect("a new customer has no limit");
+    assert_eq!(debt_now(&mut shop, big)["customer_name"], "Rami");
+}
+
+#[test]
+fn moving_a_paid_off_debt_adds_nothing_so_the_limit_does_not_refuse_it() {
+    let mut shop = Shop::new();
+    let (hala, _) = limited_customer(&mut shop, "Hala", "500.00", "500.00");
+    let paid = new_debt(&mut shop, "Sami", "40.00");
+    shop.receive(paid, "40.00", "card");
+
+    let moved = shop
+        .call("debt_update", json!({"id": paid, "customer_name": "Hala"}))
+        .expect("nothing is owed on it, so nothing is added");
+    assert_eq!(moved["customer_id"], json!(hala));
+    assert_eq!(owed_by(&mut shop, hala), "500.00");
+}
+
+#[test]
+fn merging_customers_and_reversing_a_payment_may_take_a_customer_over_the_limit() {
+    let mut shop = Shop::new();
+    let (hala, debt) = limited_customer(&mut shop, "Hala", "500.00", "450.00");
+    let payment = shop.receive(debt, "100.00", "card")["payment"]["id"].clone();
+    manual_debt_for(&mut shop, hala, "150.00").expect("350 + 150 is exactly 500");
+
+    // Putting back a payment that was a mistake restores what is really owed.
+    shop.call(
+        "debt_payment_reverse",
+        json!({
+            "id": payment,
+            "reason": "Entered twice",
+            "client_reference": Uuid::new_v4().to_string(),
+        }),
+    )
+    .expect("a correction is not a new debt");
+    assert_eq!(owed_by(&mut shop, hala), "600.00");
+
+    // Two accounts of one person become one account, whatever the limit says.
+    let sami_debt = new_debt(&mut shop, "Sami", "70.00");
+    let sami = debt_now(&mut shop, sami_debt)["customer_id"].clone();
+    shop.call(
+        "customer_merge",
+        json!({
+            "source": sami,
+            "target": hala,
+            "reason": "Same person",
+            "client_reference": Uuid::new_v4().to_string(),
+        }),
+    )
+    .expect("a merge is not a new debt");
+    assert_eq!(owed_by(&mut shop, hala), "670.00");
+
+    // From here on, nothing new can be added.
+    assert_eq!(
+        manual_debt_for(&mut shop, hala, "0.01")
+            .expect_err("already over")
+            .code,
+        "credit_limit"
+    );
 }

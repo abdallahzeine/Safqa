@@ -751,7 +751,7 @@ export const ar: Strings = {
     not_sellable: 'صنف في السلة لم يعد متاحاً للبيع. أزله وحاول مرة أخرى.',
     overpayment: 'المبلغ أكبر من المطلوب.',
     register_required: 'افتح الصندوق أولاً.',
-    credit_limit: 'ستتجاوز هذه البيعة حد الدين. الحد {limit}، والرصيد الحالي {balance}.',
+    credit_limit: 'سيتجاوز العميل حد الدين. الحد {limit}، والرصيد الحالي {balance}.',
     cash_short: 'النقد غير كافٍ. ينقص {short_by}.',
     duplicate_name: 'الاسم «{name}» مستخدم من قبل.',
     name_too_long: 'الاسم طويل جدًا. الحد الأقصى {max} حرفًا.',

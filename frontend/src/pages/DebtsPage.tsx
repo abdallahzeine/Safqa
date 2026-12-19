@@ -223,7 +223,10 @@ export default function DebtsPage({ openPrinterSettings }: PrinterSettingsLink) 
       setEditor(null);
       await refresh();
     }, (err) => {
-      setActionError(apiErrorCode(err) === 'protected_history' ? t.debts.deleteBlocked : errorMessage(err, t));
+      // A credit-limit refusal names the limit and the balance, written in the shop's currency.
+      setActionError(apiErrorCode(err) === 'protected_history'
+        ? t.debts.deleteBlocked
+        : errorMessage(err, t, wire => formatMoney(wire, lang, currency)));
     });
   }
 

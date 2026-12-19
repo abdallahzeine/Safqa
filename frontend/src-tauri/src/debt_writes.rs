@@ -86,6 +86,7 @@ pub fn debt_create(
     }
     if let Some(id) = customer_id {
         crate::customers::identity(&preflight, id)?;
+        crate::customers::check_debt_credit(&preflight, id, original_amount)?;
     }
     preflight.commit()?;
 
@@ -105,6 +106,7 @@ pub fn debt_create(
     let customer_id =
         crate::customers::resolve(&transaction, actor.id, customer_id, customer_name)?;
     let (customer_name, _) = crate::customers::identity(&transaction, customer_id)?;
+    crate::customers::check_debt_credit(&transaction, customer_id, original_amount)?;
     let now = UtcMicros::now();
     let id: i64 = transaction.query_row(
         "INSERT INTO debts (customer_name, customer_id, sale_id, original_amount_cents,
@@ -309,10 +311,9 @@ impl<'a> DebtEdit<'a> {
     fn apply(&self, transaction: &Transaction<'_>, current: &Debt, actor_id: Id) -> Result<()> {
         let mut details = Map::new();
         let mut assignments = vec!["updated_at = ?6", "customer_id=COALESCE(?8,customer_id)"];
-        let mut customer_id = None;
+        let mut new_owner = None;
         if let Some(name) = self.customer_name {
-            customer_id =
-                Some(crate::customers::resolve(transaction, actor_id, None, name)?.value());
+            new_owner = Some(crate::customers::resolve(transaction, actor_id, None, name)?);
             assignments.push("customer_name = ?1");
             details.insert(
                 "customer_name".into(),
@@ -346,6 +347,7 @@ impl<'a> DebtEdit<'a> {
         } else {
             (None, None, None)
         };
+        self.check_credit_limit(transaction, current, new_owner)?;
         let now = UtcMicros::now();
         // Keep numbered parameter slots fixed while assigning only the edited columns.
         if transaction.execute(
@@ -358,7 +360,7 @@ impl<'a> DebtEdit<'a> {
                 status,
                 now.value(),
                 current.id.value(),
-                customer_id
+                new_owner.map(Id::value)
             ],
         )? != 1
         {
@@ -373,6 +375,33 @@ impl<'a> DebtEdit<'a> {
             return Err(storage_error());
         }
         Ok(())
+    }
+
+    /// The customer's credit limit applies to what this edit adds to a balance. A debt that moves
+    /// to another customer adds all it still owes to that customer. A debt that stays adds only
+    /// its increase, because the old amount is already in the balance. Lowering a debt or editing
+    /// its notes adds nothing, so the limit never refuses it, even for a customer already over.
+    fn check_credit_limit(
+        &self,
+        transaction: &Transaction<'_>,
+        current: &Debt,
+        new_owner: Option<Id>,
+    ) -> Result<()> {
+        let remaining = self
+            .balance
+            .map_or(current.remaining_balance, |(_, remaining)| remaining);
+        let (owner, added) = match new_owner.filter(|owner| Some(*owner) != current.customer_id) {
+            Some(owner) => (owner, remaining.cents()),
+            None => match current.customer_id {
+                Some(owner) => (owner, remaining.cents() - current.remaining_balance.cents()),
+                None => return Ok(()),
+            },
+        };
+        if added <= 0 {
+            return Ok(());
+        }
+        let added = Money::from_cents(added).map_err(|_| storage_error())?;
+        crate::customers::check_debt_credit(transaction, owner, added)
     }
 }
 

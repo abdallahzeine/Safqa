@@ -234,8 +234,11 @@ test('known refusals name the amount or the name from the details', async () => 
   expect(errorMessage(tooLong, en)).toBe('The name is too long. Use at most 80 characters.')
 
   const limit = await refusal({ code: 'credit_limit', details: { limit: '100.00', balance: '90.00' } })
+  // One message for a sale and for a debt, so it names neither.
   expect(errorMessage(limit, en, money))
-    .toBe('The sale would go over the credit limit. Limit $100.00, current balance $90.00.')
+    .toBe('The customer would go over their credit limit. Limit $100.00, current balance $90.00.')
+  expect(errorMessage(limit, ar, money))
+    .toBe('سيتجاوز العميل حد الدين. الحد $100.00، والرصيد الحالي $90.00.')
 
   const plain = await refusal({ code: 'validation' })
   expect(errorMessage(plain, en)).toBe(en.errors.validation)

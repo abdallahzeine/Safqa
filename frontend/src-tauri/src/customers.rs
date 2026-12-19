@@ -503,7 +503,33 @@ fn account(tx: &Transaction<'_>, id: Id) -> Result<Account> {
     })
 }
 
+/// Refuses a credit sale that would take the customer past their credit limit.
 pub(crate) fn check_credit(tx: &Transaction<'_>, id: Id, additional: Money) -> Result<()> {
+    check_limit(
+        tx,
+        id,
+        additional,
+        "This sale would exceed the customer credit limit.",
+    )
+}
+
+/// The same limit for a debt that is not a sale: a manual debt, a debt raised, or a debt moved to
+/// this customer. `additional` is only what the change adds to the balance.
+pub(crate) fn check_debt_credit(tx: &Transaction<'_>, id: Id, additional: Money) -> Result<()> {
+    check_limit(
+        tx,
+        id,
+        additional,
+        "This debt would exceed the customer credit limit.",
+    )
+}
+
+fn check_limit(
+    tx: &Transaction<'_>,
+    id: Id,
+    additional: Money,
+    message: &'static str,
+) -> Result<()> {
     let limit: Option<i64> = tx
         .query_row(
             "SELECT credit_limit_cents FROM customers WHERE id=?1",
@@ -517,10 +543,7 @@ pub(crate) fn check_credit(tx: &Transaction<'_>, id: Id, additional: Money) -> R
         if balance + i128::from(additional.cents()) > i128::from(limit) {
             let limit = format_cents(i128::from(limit));
             let balance = format_cents(balance);
-            let mut err = ApiError::new(
-                "credit_limit",
-                "This sale would exceed the customer credit limit.",
-            );
+            let mut err = ApiError::new("credit_limit", message);
             err.details = Some(json!({"limit":limit,"balance":balance}));
             return Err(err);
         }
