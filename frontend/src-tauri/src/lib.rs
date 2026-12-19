@@ -47,6 +47,7 @@ pub mod operations;
 pub mod password;
 #[cfg(windows)]
 mod payment_corrections;
+mod period_rule;
 #[cfg(windows)]
 pub mod print_commands;
 pub mod printer;

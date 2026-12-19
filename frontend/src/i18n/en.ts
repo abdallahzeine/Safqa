@@ -181,8 +181,6 @@ export const en: Strings = {
     cancelNeedsDrawer: 'Open the cash drawer first to refund the cash.',
     allKinds: 'All',
     salesTotal: 'Sales',
-    returnedTotal: 'Returned',
-    netAfterReturns: 'Net after returns',
     returnedAmount: 'Returned {amount}',
     kind: {
       cash: 'Cash',

@@ -12,6 +12,7 @@ use crate::{
     error::{ApiError, Result},
     money::{Money, format_cents},
     operations::{SALE_CREATE, decode_saved_result},
+    period_rule::{kept_sale, voided, within},
     search::literal_search_term,
     state::{Gate, Store},
     time::{self, Period, UtcMicros},
@@ -27,44 +28,69 @@ pub(crate) const SALE_HEADERS: &str = "SELECT s.id, s.order_number, s.occurred_a
     LEFT JOIN operation_receipts receipt ON receipt.client_reference=s.client_reference
         AND receipt.command='sale_create'";
 
+// The filters that do not look at the date, written for a sale `s`. `person` is the SQL text of the
+// user name the search is matched with: the sale's seller for the sales, and the person who did the
+// return for the returns. The order number and the customer are always those of the sale.
+fn sale_match(person: &str) -> String {
+    format!(
+        "(?3 IS NULL OR s.status=?3) AND (?4 IS NULL OR s.method=?4)
+      AND (?5 IS NULL OR s.is_cancelled=?5)
+      AND (?7 IS NULL OR EXISTS(SELECT 1 FROM debts d WHERE d.sale_id=s.id)=?7)
+      AND (?6 IS NULL OR instr(CAST(s.order_number AS TEXT), lower(?6)) > 0
+                      OR instr(lower({person}), lower(?6)) > 0
+                      OR EXISTS(SELECT 1 FROM debts d LEFT JOIN customers c ON c.id=d.customer_id WHERE d.sale_id=s.id
+                                AND (instr(fold(c.name), fold(?6)) > 0 OR instr(c.phone, ?6) > 0
+                                     OR instr(fold(d.customer_name), fold(?6)) > 0))
+                      OR EXISTS(SELECT 1 FROM sale_receipt_texts rt WHERE rt.sale_id=s.id
+                                AND (instr(fold(rt.customer_name), fold(?6)) > 0 OR instr(rt.customer_phone, ?6) > 0)))"
+    )
+}
+
 // The filters shared by the page and the summary. The date bounds use `time::range_sql`, so that
 // SQLite can search the `sales_occurred` index for the range, even when an end is open.
 fn sale_filters() -> String {
     format!(
         "{}
-      AND (?3 IS NULL OR s.status=?3) AND (?4 IS NULL OR s.method=?4)
-      AND (?5 IS NULL OR s.is_cancelled=?5)
-      AND (?7 IS NULL OR EXISTS(SELECT 1 FROM debts d WHERE d.sale_id=s.id)=?7)
-      AND (?6 IS NULL OR instr(CAST(s.order_number AS TEXT), lower(?6)) > 0
-                      OR instr(lower(u.username), lower(?6)) > 0
-                      OR EXISTS(SELECT 1 FROM debts d LEFT JOIN customers c ON c.id=d.customer_id WHERE d.sale_id=s.id
-                                AND (instr(fold(c.name), fold(?6)) > 0 OR instr(c.phone, ?6) > 0
-                                     OR instr(fold(d.customer_name), fold(?6)) > 0))
-                      OR EXISTS(SELECT 1 FROM sale_receipt_texts rt WHERE rt.sale_id=s.id
-                                AND (instr(fold(rt.customer_name), fold(?6)) > 0 OR instr(rt.customer_phone, ?6) > 0)))",
-        time::range_sql("s.occurred_at")
+      AND {}",
+        time::range_sql("s.occurred_at"),
+        sale_match("u.username")
     )
 }
 
-// A cancelled sale is not a sale, however it was cancelled (an old one has no cancel record, a new
-// one has): the rule of the sales report. It is not an order and adds no sales or returns. It is
-// counted apart, with what it came to, as the report's cancelled orders are.
-const SALE_COUNTS: &str = "s.is_cancelled=0";
-
-// The count of every sale the filters find, how many of them count, their gross total and what
-// non-cancel returns made at any time took off them, and how many were cancelled and what those
-// came to.
-fn summary_sql() -> String {
+// What the sales the filters find add up to, by the rule of the sales report (`period_rule`). A sale
+// made and cancelled inside the period is no sale of it: it is not an order and adds no sales, and
+// is counted apart, with what it came to, as the report's cancelled orders are. A sale cancelled
+// after the period, or one cancelled with no record of when (an old one is taken as cancelled when
+// it was made), is judged the same way as in the report. `bounded` is false when the period has
+// neither a start nor an end. The columns: how many sales the filters find, how many of them count,
+// their total, how many were made and cancelled in the period and what those came to.
+fn summary_sql(bounded: bool) -> String {
     let filters = sale_filters();
+    let voided = voided("s", bounded);
     format!(
         "SELECT COUNT(*),
-                COALESCE(SUM(CASE WHEN {SALE_COUNTS} THEN 1 END), 0),
-                COALESCE(SUM(CASE WHEN {SALE_COUNTS} THEN s.total_cents END), 0),
-                COALESCE(SUM(CASE WHEN {SALE_COUNTS} THEN COALESCE((SELECT SUM(r.value_cents) FROM sale_returns r WHERE r.sale_id=s.id AND r.is_cancel=0), 0) END), 0),
-                COALESCE(SUM(CASE WHEN {SALE_COUNTS} THEN 0 ELSE 1 END), 0),
-                COALESCE(SUM(CASE WHEN {SALE_COUNTS} THEN 0 ELSE s.total_cents END), 0)
+                COALESCE(SUM(CASE WHEN {voided} THEN 0 ELSE 1 END), 0),
+                COALESCE(SUM(CASE WHEN {voided} THEN 0 ELSE s.total_cents END), 0),
+                COALESCE(SUM(CASE WHEN {voided} THEN 1 ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN {voided} THEN s.total_cents ELSE 0 END), 0)
          FROM sales s LEFT JOIN users u ON u.id=s.created_by
          WHERE {filters}"
+    )
+}
+
+// What the returns and the cancels made in the period took back, by the same rule as the report's
+// `returns.total`: each counts in the period it happened in, whenever its sale was made, unless that
+// sale was made and cancelled inside the period. The sale has to match the filters that do not look
+// at the date, and the person the search names is the one who did the return (a cashier filter of
+// the report gives a return to the person who did it). The returns are read from the date index.
+fn returned_sql(bounded: bool) -> String {
+    let matching = sale_match("a.username");
+    let period = within("r.occurred_at", bounded);
+    let kept = kept_sale("r.sale_id", bounded);
+    format!(
+        "SELECT COALESCE(SUM(r.value_cents), 0)
+         FROM sale_returns r JOIN sales s ON s.id=r.sale_id JOIN users a ON a.id=r.actor_id
+         WHERE {period} AND {kept} AND {matching}"
     )
 }
 
@@ -121,29 +147,29 @@ pub fn sales_list(
     // The first page also says what the whole list adds up to. It runs first: a list with no
     // sale at all needs no page query.
     let (summary, any_sale) = if paging.offset == 0 {
-        let totals = transaction.query_row(
-            &summary_sql(),
-            params![
-                bounds.from_inclusive,
-                bounds.to_exclusive,
-                status,
-                method,
-                input.is_cancelled,
-                search,
-                input.on_credit,
-            ],
-            |row| {
-                Ok((
-                    row.get::<_, i64>(0)?,
-                    row.get::<_, i64>(1)?,
-                    row.get::<_, i64>(2)?,
-                    row.get::<_, i64>(3)?,
-                    row.get::<_, i64>(4)?,
-                    row.get::<_, i64>(5)?,
-                ))
-            },
-        )?;
-        let (found, counted, total_cents, returned_cents, cancelled, cancelled_cents) = totals;
+        // A period with neither a start nor an end is All time.
+        let bounded = bounds.from_inclusive.is_some() || bounds.to_exclusive.is_some();
+        let binds = params![
+            bounds.from_inclusive,
+            bounds.to_exclusive,
+            status,
+            method,
+            input.is_cancelled,
+            search,
+            input.on_credit,
+        ];
+        let totals = transaction.query_row(&summary_sql(bounded), binds, |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, i64>(3)?,
+                row.get::<_, i64>(4)?,
+            ))
+        })?;
+        let returned_cents =
+            transaction.query_row(&returned_sql(bounded), binds, |row| row.get::<_, i64>(0))?;
+        let (found, counted, total_cents, cancelled, cancelled_cents) = totals;
         let net_cents = i128::from(total_cents) - i128::from(returned_cents);
         let summary = SalesListSummary {
             order_count: u64::try_from(counted).map_err(|_| storage_error())?,
@@ -473,16 +499,21 @@ mod tests {
                 "{order}: {lines:?}"
             );
         }
-        let lines = plan(&connection, &summary_sql(), 7);
-        assert!(lines.iter().any(|line| line == range), "{lines:?}");
-        assert!(
-            lines.iter().any(|line| line.contains("sale_returns_sale")),
-            "{lines:?}"
-        );
-        assert!(
-            !lines.iter().any(|line| line.contains("SCAN r")),
-            "{lines:?}"
-        );
+        // The summary of a period reads the sales and the returns of it from their date indexes, and
+        // no table is read from its first row, however it is joined.
+        let returns_range =
+            "SEARCH r USING INDEX sale_returns_occurred (occurred_at>? AND occurred_at<?)";
+        for (name, sql, wanted) in [
+            ("the sales of the summary", summary_sql(true), range),
+            ("the returns of the summary", returned_sql(true), returns_range),
+        ] {
+            let lines = plan(&connection, &sql, 7);
+            assert!(lines.iter().any(|line| line == wanted), "{name}: {lines:?}");
+            assert!(
+                !lines.iter().any(|line| line.starts_with("SCAN ")),
+                "{name} reads a whole table: {lines:?}"
+            );
+        }
     }
 
     // "On credit" is asked of every sale by its id: it must read the debts of that one sale from
@@ -517,7 +548,7 @@ mod tests {
         let mut values = vec![rusqlite::types::Value::Null; 6];
         values.push(rusqlite::types::Value::Integer(1));
         let mut statement = connection
-            .prepare(&format!("EXPLAIN QUERY PLAN {}", summary_sql()))
+            .prepare(&format!("EXPLAIN QUERY PLAN {}", summary_sql(true)))
             .expect("the query is valid SQL");
         let lines: Vec<String> = statement
             .query_map(rusqlite::params_from_iter(values), |row| row.get::<_, String>(3))

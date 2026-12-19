@@ -1335,15 +1335,18 @@ fn a_payments_range_reversed_or_given_twice_is_still_refused_when_paging() {
 // ---- A cancelled sale is not a sale -----------------------------------------------------------
 //
 // The rules every screen follows (Reports, the printed report and History):
-//  1. A cancelled sale, an old one or a new one, is left out of the order count, the revenue, the
+//  1. A sale made and cancelled inside the period (an old cancelled sale, with no record of when,
+//     is taken as cancelled when it was made) is left out of the order count, the revenue, the
 //     average order, the items sold, what was paid, what is still owed, the checkout split and
 //     the status shares. Neither it nor any return made on it counts as a return. It is only
-//     counted under "cancelled orders" (how many, and what they came to).
+//     counted under "cancelled orders" (how many, and what they came to). A sale cancelled after
+//     the period was a sale of it.
 //  2. Revenue stays gross (the sales that were kept). Net sales is revenue less the returns.
 //     Items sold is net: the units sold less the units returned.
 //  3. What is still owed on a sale is what it was left owing, less what its returns took off the
 //     debt. It matches the Debts screen.
-//  4. For the same dates, History's order count and revenue are the report's.
+//  4. For the same dates, the strip above History says what the report says (orders, sales,
+//     returns and cancels, net sales, cancelled orders). See the last tests of this file.
 
 fn no_sales_summary() -> Value {
     json!({
@@ -1580,21 +1583,41 @@ fn a_cashier_filter_gives_the_same_totals_in_the_report_and_in_history() {
     shop.sell(&[(plate, 3, "10.00")], "30.00", "cash", None);
     let owner_mistake = shop.sell(&[(plate, 2, "10.00")], "20.00", "cash", None);
     shop.login("maya", "password2");
-    shop.sell(&[(plate, 5, "10.00")], "50.00", "card", None);
+    let maya_kept = shop.sell(&[(plate, 5, "10.00")], "50.00", "card", None);
     let maya_mistake = shop.sell(&[(plate, 1, "10.00")], "10.00", "card", None);
     shop.login(OWNER, OWNER_PASSWORD);
     shop.cancel(&owner_mistake["sale"]["id"]).expect("cancel owner's");
     shop.cancel(&maya_mistake["sale"]["id"]).expect("cancel maya's");
+    // The owner takes one plate back from Maya's sale: the sale is Maya's, the return is the owner's.
+    shop.call(
+        "sale_return",
+        json!({
+            "id": maya_kept["sale"]["id"],
+            "lines": [{"item_id": maya_kept["sale"]["items"][0]["id"], "quantity": 1}],
+            "reason": "Cold", "client_reference": Uuid::new_v4().to_string(),
+        }),
+    )
+    .expect("return on Maya's sale");
 
     let everyone = shop.today_report();
     assert_eq!(everyone["summary"]["order_count"], 2);
     assert_eq!(everyone["summary"]["total_sales"], "80.00");
-    assert_eq!(everyone["summary"]["total_items_sold"], 8);
+    assert_eq!(everyone["summary"]["total_items_sold"], 7);
+    assert_eq!(everyone["returns"]["total"], "10.00");
+    assert_eq!(everyone["net_sales"], "70.00");
     assert_eq!(everyone["cancelled"], json!({"count": 2, "total": "30.00"}));
 
-    for (name, id, orders, total, items, cancelled) in [
-        ("maya", &maya_id, 1, "50.00", 5, json!({"count": 1, "total": "10.00"})),
-        (OWNER, &owner_id, 1, "30.00", 3, json!({"count": 1, "total": "20.00"})),
+    // Everyone, in History: the same figures with no search.
+    let history = shop.call("sales_list", json!({"preset": "today"})).expect("sales_list");
+    assert_eq!(
+        history["summary"],
+        history_summary_of(2, "80.00", "10.00", "70.00", (2, "30.00"))
+    );
+
+    for (name, id, orders, total, items, returned, net, cancelled) in [
+        // Maya made the sale, the owner took the plate back: it is the owner's return.
+        ("maya", &maya_id, 1, "50.00", 5, "0.00", "50.00", json!({"count": 1, "total": "10.00"})),
+        (OWNER, &owner_id, 1, "30.00", 2, "10.00", "20.00", json!({"count": 1, "total": "20.00"})),
     ] {
         let report = shop
             .call("sales_report", json!({"preset": "today", "cashier_id": id}))
@@ -1602,13 +1625,16 @@ fn a_cashier_filter_gives_the_same_totals_in_the_report_and_in_history() {
         assert_eq!(report["summary"]["order_count"], orders, "{name}");
         assert_eq!(report["summary"]["total_sales"], total, "{name}");
         assert_eq!(report["summary"]["total_items_sold"], items, "{name}");
-        assert_eq!(report["net_sales"], total, "{name}");
+        assert_eq!(report["returns"]["total"], returned, "{name}");
+        assert_eq!(report["net_sales"], net, "{name}");
         assert_eq!(report["cancelled"], cancelled, "{name}");
         // The cashier's line in the everyone report says the same.
         let line = find_by_str(everyone["by_cashier"].as_array().unwrap(), "username", name);
         assert_eq!(line["order_count"], orders, "{name}");
         assert_eq!(line["total_sales"], total, "{name}");
-        // And History, searched by that cashier, adds up the same sales.
+        assert_eq!(line["returns_total"], returned, "{name}");
+        // And History, searched by that cashier, adds up the same: a sale goes to the person who
+        // made it and a return to the person who did it.
         let history = shop
             .call("sales_list", json!({"preset": "today", "search": name}))
             .expect("sales_list");
@@ -1616,8 +1642,8 @@ fn a_cashier_filter_gives_the_same_totals_in_the_report_and_in_history() {
         assert_eq!(
             history["summary"],
             json!({
-                "order_count": orders, "total_sales": total, "returned_total": "0.00",
-                "net_sales": total, "cancelled": cancelled
+                "order_count": orders, "total_sales": total, "returned_total": returned,
+                "net_sales": net, "cancelled": cancelled
             }),
             "{name}"
         );
@@ -2173,4 +2199,353 @@ fn the_printed_report_of_the_day_after_shows_the_cancel_as_a_return_and_the_mone
     assert!(row(&both, "Orders made and cancelled in this period").starts_with("1 (100.00"));
     assert!(row(&both, "Total sales").starts_with("0.00"));
     assert!(row(&both, "Collected from debts").starts_with("0.00"));
+}
+
+// ---- History's summary counts like the report ---------------------------------------------------
+// For one period the strip above History and the sales report must say the same. A sale belongs to
+// the day it was made on. A return, or a cancel of a sale made on an earlier day, belongs to the day
+// it happened on. A sale made and cancelled inside the period is no sale of it: it is only a
+// cancelled order. Both screens read that rule from `period_rule`.
+
+fn history_summary_of(
+    orders: u64,
+    total_sales: &str,
+    returned: &str,
+    net: &str,
+    cancelled: (u64, &str),
+) -> Value {
+    json!({
+        "order_count": orders, "total_sales": total_sales, "returned_total": returned,
+        "net_sales": net, "cancelled": {"count": cancelled.0, "total": cancelled.1}
+    })
+}
+
+// What History's strip says for the period `input`.
+fn history_strip(shop: &mut Shop, input: &Value) -> Value {
+    shop.call("sales_list", input.clone()).expect("sales_list")["summary"].clone()
+}
+
+// The same five figures, read from the sales report of that period.
+fn report_strip(shop: &mut Shop, input: &Value) -> Value {
+    let report = shop.call("sales_report", input.clone()).expect("sales_report");
+    json!({
+        "order_count": report["summary"]["order_count"],
+        "total_sales": report["summary"]["total_sales"],
+        "returned_total": report["returns"]["total"],
+        "net_sales": report["net_sales"],
+        "cancelled": report["cancelled"],
+    })
+}
+
+fn days(from: &str, to: &str) -> Value {
+    json!({"from_date": from, "to_date": to})
+}
+
+// Both screens say `expected` for the period.
+fn assert_both_screens_say(shop: &mut Shop, period: &Value, expected: Value, what: &str) {
+    assert_eq!(report_strip(shop, period), expected, "the report, {what}");
+    assert_eq!(history_strip(shop, period), expected, "History, {what}");
+}
+
+// `cups` cups of a sale come back, as the owner returns them.
+fn take_cups_back(shop: &mut Shop, sale: &Value, cups: i64) {
+    shop.call(
+        "sale_return",
+        json!({
+            "id": sale["id"], "lines": [{"item_id": sale["items"][0]["id"], "quantity": cups}],
+            "reason": "Taken back", "client_reference": Uuid::new_v4().to_string(),
+        }),
+    )
+    .expect("sale_return");
+}
+
+// Monday: five cups at 20.00 sold for cash, in a shop with a drawer open. Tuesday's drawer is open on
+// the cash it held, so a refund in cash can be paid out.
+fn monday_sale_of_five_cups() -> (Shop, Value) {
+    let mut shop = Shop::new();
+    shop.freeze_clock(NOON);
+    let cup = shop.product("Cup", &[("Standard", "20.00")])[0];
+    let monday_drawer = shop.open_drawer("0.00");
+    let sold = shop.sell(&[(cup, 5, "20.00")], "100.00", "cash", None);
+    open_tuesday_drawer(&mut shop, monday_drawer, "100.00");
+    (shop, sold["sale"].clone())
+}
+
+#[test]
+fn history_counts_a_return_made_the_next_day_on_that_day_as_the_report_does() {
+    let (mut shop, sale) = monday_sale_of_five_cups();
+    take_cups_back(&mut shop, &sale, 2);
+
+    // Monday keeps its sale whole. Tuesday sold nothing and took 40.00 back, so its net is below zero.
+    let monday = history_summary_of(1, "100.00", "0.00", "100.00", (0, "0.00"));
+    let tuesday = history_summary_of(0, "0.00", "40.00", "-40.00", (0, "0.00"));
+    let both = history_summary_of(1, "100.00", "40.00", "60.00", (0, "0.00"));
+    assert_both_screens_say(&mut shop, &days(MONDAY, MONDAY), monday.clone(), "Monday");
+    assert_both_screens_say(&mut shop, &days(TUESDAY, TUESDAY), tuesday.clone(), "Tuesday");
+    assert_both_screens_say(&mut shop, &days(MONDAY, TUESDAY), both.clone(), "Monday to Tuesday");
+    // The open ends and "All time" say the same as the days they cover.
+    assert_both_screens_say(&mut shop, &json!({"to_date": MONDAY}), monday, "up to Monday");
+    assert_both_screens_say(&mut shop, &json!({"from_date": TUESDAY}), tuesday, "from Tuesday");
+    assert_both_screens_say(&mut shop, &json!({"preset": "allTime"}), both.clone(), "All time");
+    assert_both_screens_say(&mut shop, &json!({}), both, "no period");
+}
+
+#[test]
+fn history_counts_a_sale_cancelled_the_next_day_on_that_day_as_the_report_does() {
+    let (mut shop, sale) = monday_sale_of_five_cups();
+    shop.cancel(&sale["id"]).expect("sale_cancel");
+
+    // Monday still holds the sale. Tuesday holds the cancel as 100.00 taken back. Together the
+    // sale was made and cancelled inside them, so it is only a cancelled order.
+    let monday = history_summary_of(1, "100.00", "0.00", "100.00", (0, "0.00"));
+    let tuesday = history_summary_of(0, "0.00", "100.00", "-100.00", (0, "0.00"));
+    let both = history_summary_of(0, "0.00", "0.00", "0.00", (1, "100.00"));
+    assert_both_screens_say(&mut shop, &days(MONDAY, MONDAY), monday.clone(), "Monday");
+    assert_both_screens_say(&mut shop, &days(TUESDAY, TUESDAY), tuesday.clone(), "Tuesday");
+    assert_both_screens_say(&mut shop, &days(MONDAY, TUESDAY), both.clone(), "Monday to Tuesday");
+    assert_both_screens_say(&mut shop, &json!({"to_date": MONDAY}), monday, "up to Monday");
+    assert_both_screens_say(&mut shop, &json!({"from_date": TUESDAY}), tuesday, "from Tuesday");
+    assert_both_screens_say(&mut shop, &json!({"preset": "allTime"}), both, "All time");
+}
+
+#[test]
+fn history_counts_a_sale_made_and_cancelled_on_one_day_only_as_a_cancelled_order() {
+    let mut shop = Shop::new();
+    shop.freeze_clock(NOON);
+    let tea = shop.product("Tea", &[("Standard", "100.00")])[0];
+    shop.open_drawer("0.00");
+    let sold = shop.sell(&[(tea, 1, "100.00")], "100.00", "cash", None);
+    shop.cancel(&sold["sale"]["id"]).expect("sale_cancel");
+    shop.freeze_clock(TUESDAY_NOON);
+
+    let cancelled = history_summary_of(0, "0.00", "0.00", "0.00", (1, "100.00"));
+    let nothing = history_summary_of(0, "0.00", "0.00", "0.00", (0, "0.00"));
+    assert_both_screens_say(&mut shop, &days(MONDAY, MONDAY), cancelled.clone(), "Monday");
+    assert_both_screens_say(&mut shop, &days(TUESDAY, TUESDAY), nothing, "Tuesday");
+    assert_both_screens_say(&mut shop, &days(MONDAY, TUESDAY), cancelled.clone(), "Monday to Tuesday");
+    assert_both_screens_say(&mut shop, &json!({"preset": "allTime"}), cancelled, "All time");
+}
+
+#[test]
+fn history_and_the_report_agree_on_all_time_with_every_kind_of_event_together() {
+    let mut shop = Shop::new();
+    shop.freeze_clock(NOON);
+    let cup = shop.product("Cup", &[("Standard", "20.00")])[0];
+    let monday_drawer = shop.open_drawer("0.00");
+    // Monday: a kept sale, a sale part returned the next day, a sale cancelled the next day, one
+    // cancelled at once, and an old cancelled sale with no cancel record.
+    shop.sell(&[(cup, 5, "20.00")], "100.00", "cash", None);
+    let part = shop.sell(&[(cup, 4, "20.00")], "80.00", "cash", None)["sale"].clone();
+    let later = shop.sell(&[(cup, 3, "20.00")], "60.00", "cash", None)["sale"].clone();
+    let at_once = shop.sell(&[(cup, 2, "20.00")], "40.00", "cash", None)["sale"].clone();
+    let old = shop.sell(&[(cup, 1, "20.00")], "20.00", "cash", None)["sale"]["id"]
+        .as_i64()
+        .expect("sale id");
+    shop.cancel(&at_once["id"]).expect("cancel at once");
+    shop.stop();
+    let database = Connection::open(&shop.paths.database).expect("open the test shop");
+    database
+        .execute("UPDATE sales SET is_cancelled=1 WHERE id=?1", [old])
+        .expect("cancel the sale without a cancel record");
+    database.close().expect("close the test shop");
+    shop.start();
+    shop.login(OWNER, OWNER_PASSWORD);
+
+    // Tuesday: the part comes back, the other sale is cancelled, and a new sale is made and cancelled.
+    open_tuesday_drawer(&mut shop, monday_drawer, "260.00");
+    take_cups_back(&mut shop, &part, 1);
+    shop.cancel(&later["id"]).expect("cancel the next day");
+    let tuesday_mistake = shop.sell(&[(cup, 1, "20.00")], "20.00", "cash", None)["sale"].clone();
+    shop.cancel(&tuesday_mistake["id"]).expect("cancel on Tuesday");
+
+    // Monday: the kept sale, the part and the one cancelled the next day are sales, 240.00 sold.
+    // The two cancelled that day are only cancelled orders. Nothing came back on Monday.
+    assert_both_screens_say(
+        &mut shop,
+        &days(MONDAY, MONDAY),
+        history_summary_of(3, "240.00", "0.00", "240.00", (2, "60.00")),
+        "Monday",
+    );
+    // Tuesday: nothing sold stays a sale. 20.00 went back as a part and 60.00 as a cancel (the one
+    // made and cancelled on Tuesday is only a cancelled order).
+    assert_both_screens_say(
+        &mut shop,
+        &days(TUESDAY, TUESDAY),
+        history_summary_of(0, "0.00", "80.00", "-80.00", (1, "20.00")),
+        "Tuesday",
+    );
+    // Together: the sale cancelled the next day was made and cancelled inside them, so it is only a
+    // cancelled order, and so is the cancel of it no return.
+    let all_time = history_summary_of(2, "180.00", "20.00", "160.00", (4, "140.00"));
+    assert_both_screens_say(&mut shop, &days(MONDAY, TUESDAY), all_time.clone(), "Monday to Tuesday");
+    assert_both_screens_say(&mut shop, &json!({"preset": "allTime"}), all_time.clone(), "All time");
+    assert_both_screens_say(&mut shop, &json!({}), all_time, "no period");
+}
+
+// ---- One table of scenarios, every period, both screens -----------------------------------------
+// Each scenario is a list of what happens at the till, with the time it happens at. After it ran,
+// History's strip and the sales report are asked for the same periods and must say the same, field
+// by field. To cover a new case, add a scenario to `SCENARIOS`. Every sale is of 20.00 cups, paid by
+// card (a refund then needs no cash in the drawer), and has a name the later steps point to.
+
+#[derive(Clone, Copy)]
+enum Step {
+    // A sale of that many cups.
+    Sell(&'static str, i64),
+    // That many cups of the sale come back.
+    Return(&'static str, i64),
+    Cancel(&'static str),
+    // The sale was cancelled in an old shop: it is flagged and has no cancel record.
+    OldCancel(&'static str),
+}
+use Step::{Cancel, OldCancel, Return, Sell};
+
+struct Scenario {
+    name: &'static str,
+    steps: &'static [(&'static str, Step)],
+}
+
+const SCENARIOS: &[Scenario] = &[
+    Scenario {
+        name: "a part returned the next day",
+        steps: &[(NOON, Sell("a", 5)), (TUESDAY_NOON, Return("a", 2))],
+    },
+    Scenario {
+        name: "a sale cancelled the next day",
+        steps: &[(NOON, Sell("a", 5)), (TUESDAY_NOON, Cancel("a"))],
+    },
+    Scenario {
+        name: "a sale cancelled the day it was made",
+        steps: &[(NOON, Sell("a", 5)), (NOON, Cancel("a")), (TUESDAY_NOON, Sell("b", 1))],
+    },
+    Scenario {
+        name: "a part returned, then the rest cancelled two days later",
+        steps: &[
+            (NOON, Sell("a", 4)),
+            (NOON, Return("a", 1)),
+            (TUESDAY_NOON, Return("a", 1)),
+            (WEDNESDAY_NOON, Cancel("a")),
+        ],
+    },
+    Scenario {
+        name: "an old cancelled sale next to a kept one and a new one cancelled later",
+        steps: &[
+            (NOON, Sell("old", 3)),
+            (NOON, OldCancel("old")),
+            (NOON, Sell("kept", 2)),
+            (TUESDAY_NOON, Sell("new", 4)),
+            (WEDNESDAY_NOON, Cancel("new")),
+            (WEDNESDAY_NOON, Return("kept", 1)),
+        ],
+    },
+    Scenario {
+        name: "everything mixed over three days",
+        steps: &[
+            (NOON, Sell("a", 5)),
+            (NOON, Sell("b", 3)),
+            (NOON, Sell("c", 2)),
+            (NOON, Sell("d", 1)),
+            (NOON, Return("a", 1)),
+            (NOON, Cancel("b")),
+            (NOON, OldCancel("d")),
+            (TUESDAY_NOON, Return("a", 2)),
+            (TUESDAY_NOON, Cancel("c")),
+            (TUESDAY_NOON, Sell("e", 4)),
+            (TUESDAY_NOON, Sell("f", 1)),
+            (TUESDAY_NOON, Cancel("f")),
+            (WEDNESDAY_NOON, Return("e", 1)),
+            (WEDNESDAY_NOON, Cancel("a")),
+            (WEDNESDAY_NOON, Sell("g", 2)),
+        ],
+    },
+];
+
+// The shop after the scenario ran.
+fn shop_after(scenario: &Scenario) -> Shop {
+    let mut shop = Shop::new();
+    shop.freeze_clock(NOON);
+    let cup = shop.product("Cup", &[("Standard", "20.00")])[0];
+    shop.open_drawer("0.00");
+    let mut sales = std::collections::BTreeMap::<&str, Value>::new();
+    for &(at, step) in scenario.steps {
+        shop.freeze_clock(at);
+        match step {
+            Sell(name, cups) => {
+                let total = format!("{}.00", cups * 20);
+                let sold = shop.sell(&[(cup, cups, "20.00")], &total, "card", None);
+                sales.insert(name, sold["sale"].clone());
+            }
+            Return(name, cups) => take_cups_back(&mut shop, &sales[name], cups),
+            Cancel(name) => {
+                shop.cancel(&sales[name]["id"]).expect("sale_cancel");
+            }
+            OldCancel(name) => {
+                let id = sales[name]["id"].as_i64().expect("sale id");
+                shop.stop();
+                let database = Connection::open(&shop.paths.database).expect("open the test shop");
+                database
+                    .execute("UPDATE sales SET is_cancelled=1 WHERE id=?1", [id])
+                    .expect("cancel the sale without a cancel record");
+                database.close().expect("close the test shop");
+                shop.start();
+                shop.login(OWNER, OWNER_PASSWORD);
+            }
+        }
+    }
+    shop
+}
+
+#[test]
+fn history_and_the_report_say_the_same_in_every_scenario_and_period() {
+    let periods = [
+        days(MONDAY, MONDAY),
+        days(TUESDAY, TUESDAY),
+        days(WEDNESDAY, WEDNESDAY),
+        days(MONDAY, TUESDAY),
+        days(TUESDAY, WEDNESDAY),
+        days(MONDAY, WEDNESDAY),
+        json!({"to_date": MONDAY}),
+        json!({"to_date": TUESDAY}),
+        json!({"from_date": TUESDAY}),
+        json!({"from_date": WEDNESDAY}),
+        json!({"preset": "allTime"}),
+    ];
+    for scenario in SCENARIOS {
+        let mut shop = shop_after(scenario);
+        let mut anything_counted = false;
+        for period in &periods {
+            let from_the_report = report_strip(&mut shop, period);
+            let from_history = history_strip(&mut shop, period);
+            for field in ["order_count", "total_sales", "returned_total", "net_sales", "cancelled"] {
+                assert_eq!(
+                    from_history[field], from_the_report[field],
+                    "{}: {field} for {period}",
+                    scenario.name
+                );
+            }
+            // Every sale is paid by card: asking History for card changes nothing, and asking for
+            // cash leaves nothing, in the returns it takes off as well.
+            let mut by_card = period.clone();
+            by_card["method"] = json!("card");
+            assert_eq!(
+                history_strip(&mut shop, &by_card),
+                from_history,
+                "{}: card sales only, {period}",
+                scenario.name
+            );
+            let mut by_cash = period.clone();
+            by_cash["method"] = json!("cash");
+            assert_eq!(
+                history_strip(&mut shop, &by_cash),
+                history_summary_of(0, "0.00", "0.00", "0.00", (0, "0.00")),
+                "{}: cash sales only, {period}",
+                scenario.name
+            );
+            anything_counted |= from_the_report["order_count"] != 0
+                || from_the_report["returned_total"] != "0.00"
+                || from_the_report["cancelled"]["count"] != 0;
+        }
+        // The comparison is of real figures, not of two screens that are both empty.
+        assert!(anything_counted, "{}: nothing was counted in any period", scenario.name);
+    }
 }

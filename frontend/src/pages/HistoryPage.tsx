@@ -170,7 +170,7 @@ export default function HistoryPage({ openPrinterSettings }: PrinterSettingsLink
 
       {dateParams && (
         <Stats>
-          {/* A cancelled sale is not an order and adds no sales or returns, as in Reports. They are counted apart. */}
+          {/* Counted as Reports counts the same dates: a return or a cancel counts on the day it was made, and a sale made and cancelled in these dates is only a cancelled order. */}
           <Stat title={t.dashboard.totalOrders} value={summary ? summary.order_count : '—'} />
           <Stat
             title={t.historyPage.salesTotal}
@@ -179,12 +179,16 @@ export default function HistoryPage({ openPrinterSettings }: PrinterSettingsLink
           />
           {summary && wireToCents(summary.returned_total) > 0 && (
             <>
-              <Stat title={t.historyPage.returnedTotal} value={money(summary.returned_total)} tone="text-warning" />
-              <Stat title={t.historyPage.netAfterReturns} value={money(summary.net_sales)} tone="text-primary" />
+              <Stat title={t.returns.count} value={money(summary.returned_total)} tone="text-warning" />
+              <Stat
+                title={t.returns.netSales}
+                value={money(summary.net_sales)}
+                tone={wireToCents(summary.net_sales) < 0 ? 'text-error' : 'text-primary'}
+              />
             </>
           )}
           {summary && summary.cancelled.count > 0 && (
-            <Stat title={t.reports.cancelledOrders} value={summary.cancelled.count} desc={money(summary.cancelled.total)} tone="text-error" />
+            <Stat title={t.reports.cancelledInPeriod} value={summary.cancelled.count} desc={money(summary.cancelled.total)} tone="text-error" />
           )}
         </Stats>
       )}

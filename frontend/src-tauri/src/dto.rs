@@ -1290,10 +1290,14 @@ pub struct SaleFilter {
     pub offset: Option<serde_json::Value>,
 }
 /// One page of sales. `summary` is on the first page only (`offset` 0) and covers every sale
-/// the filters find, not just the page. It follows the report's rule: a cancelled sale, old or
-/// new, is not an order and adds no sales or returns; it is counted in `cancelled` instead.
-/// `returned_total` sums non-cancel returns made at any time on the listed non-cancelled sales,
-/// and `net_sales` is `total_sales - returned_total`.
+/// the filters find, not just the page. It counts as the sales report does for the same dates
+/// (`period_rule`): a sale made and cancelled inside the period, old or new, is not an order and
+/// adds no sales; it is counted in `cancelled` instead. A sale cancelled after the period still
+/// counts as a sale of it. `returned_total` is every return and every cancel made inside the
+/// period, on a sale the filters (but not the dates) find, whenever that sale was made, except on
+/// a sale that was made and cancelled inside the period. A search by a name matches the person who
+/// did the return. `net_sales` is `total_sales - returned_total`, and is below zero when more was
+/// taken back than was sold.
 #[derive(Debug, Serialize)]
 pub struct SalesPage {
     #[serde(flatten)]

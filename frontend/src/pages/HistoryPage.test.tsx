@@ -1,6 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { expect, test, vi } from 'vitest'
 import { parseCommandOutput } from '../api/contracts'
+import { ar } from '../i18n/ar'
 import { LanguageContext, type LanguageContextValue } from '../i18n/context'
 import { en } from '../i18n/en'
 import HistoryPage from './HistoryPage'
@@ -148,7 +149,7 @@ test('a cancelled sale is no order and no sales, and the cancelled ones are coun
   expect(figures(page())).toEqual([
     { title: 'Orders', value: '0', desc: undefined },
     { title: 'Sales', value: '0.00 USD', desc: undefined },
-    { title: 'Cancelled orders', value: '1', desc: '50.00 USD' },
+    { title: 'Orders made and cancelled in this period', value: '1', desc: '50.00 USD' },
   ])
 })
 
@@ -159,7 +160,7 @@ test('with a sale kept and one cancelled, the orders and the sales are the kept 
   expect(figures(page())).toEqual([
     { title: 'Orders', value: '1', desc: undefined },
     { title: 'Sales', value: '150.00 USD', desc: undefined },
-    { title: 'Cancelled orders', value: '1', desc: '30.00 USD' },
+    { title: 'Orders made and cancelled in this period', value: '1', desc: '30.00 USD' },
   ])
 })
 
@@ -170,15 +171,51 @@ test('when nothing was cancelled or returned those figures are hidden', () => {
   expect(figures(page()).map(({ title }) => title)).toEqual(['Orders', 'Sales'])
 })
 
-test('returned and net after returns appear when there is a return', () => {
+test('returns and cancellations and net sales appear when there is a return', () => {
   shown.rows = [makeSale(1, { total: '100.00', returns: [makeReturn('40.00')] })]
   shown.first = summaryOf(1, '100.00', { count: 0, total: '0.00' }, '40.00', '60.00')
 
   expect(figures(page())).toEqual([
     { title: 'Orders', value: '1', desc: undefined },
     { title: 'Sales', value: '100.00 USD', desc: undefined },
-    { title: 'Returned', value: '40.00 USD', desc: undefined },
-    { title: 'Net after returns', value: '60.00 USD', desc: undefined },
+    { title: 'Returns and cancellations', value: '40.00 USD', desc: undefined },
+    { title: 'Net sales', value: '60.00 USD', desc: undefined },
+  ])
+})
+
+// A day with only a return of an earlier sale: nothing sold, 40.00 taken back, so the net is below zero.
+test('a negative net is shown with its minus sign and in the error colour, as Reports shows it', () => {
+  shown.rows = []
+  shown.first = summaryOf(0, '0.00', { count: 0, total: '0.00' }, '40.00', '-40.00')
+
+  const html = page()
+
+  expect(figures(html)).toEqual([
+    { title: 'Orders', value: '0', desc: undefined },
+    { title: 'Sales', value: '0.00 USD', desc: undefined },
+    { title: 'Returns and cancellations', value: '40.00 USD', desc: undefined },
+    { title: 'Net sales', value: '-40.00 USD', desc: undefined },
+  ])
+  expect(html).toMatch(/<div class="stat-value[^"]*text-error[^"]*">-40\.00 USD<\/div>/)
+})
+
+test('the strip says the same words as the Reports page, in Arabic too', () => {
+  shown.rows = []
+  shown.first = summaryOf(0, '0.00', { count: 1, total: '25.00' }, '40.00', '-40.00')
+
+  const arabic: LanguageContextValue = { ...english, lang: 'ar', t: ar, dir: 'rtl' }
+  const html = renderToStaticMarkup(
+    <LanguageContext.Provider value={arabic}>
+      <HistoryPage openPrinterSettings={() => {}} />
+    </LanguageContext.Provider>,
+  )
+
+  expect(figures(html).map(({ title }) => title)).toEqual([
+    ar.dashboard.totalOrders,
+    ar.historyPage.salesTotal,
+    'المرتجعات والإلغاءات',
+    ar.returns.netSales,
+    ar.reports.cancelledInPeriod,
   ])
 })
 

@@ -148,8 +148,6 @@ export interface Strings {
     cancelNeedsDrawer: string;
     allKinds: string;
     salesTotal: string;
-    returnedTotal: string;
-    netAfterReturns: string;
     /** Placeholder: {amount}. */
     returnedAmount: string;
     kind: {

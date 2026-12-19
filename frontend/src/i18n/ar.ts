@@ -181,8 +181,6 @@ export const ar: Strings = {
     cancelNeedsDrawer: 'افتح الصندوق أولاً لإرجاع المبلغ النقدي.',
     allKinds: 'الكل',
     salesTotal: 'المبيعات',
-    returnedTotal: 'المرتجعات',
-    netAfterReturns: 'الصافي بعد المرتجعات',
     returnedAmount: 'مرتجع {amount}',
     kind: {
       cash: 'نقدي',

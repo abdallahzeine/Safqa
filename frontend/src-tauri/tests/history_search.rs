@@ -447,9 +447,10 @@ fn every_ordering_gives_the_same_sequence_page_by_page_as_in_one_piece() {
     }
 }
 
-/// What History's rows add up to by hand: the sales that were not cancelled are the orders and
-/// the sales total (with their non-cancel returns subtracted in `net_sales`), and the cancelled
-/// ones, however they were cancelled, are counted apart. Returns ((count, sales_cents,
+/// What History's rows add up to by hand when no dates are picked (All time, where nothing is before
+/// or after the period, so the state of each sale now is all there is): the sales that were not
+/// cancelled are the orders and the sales total (with their returns subtracted in `net_sales`), and
+/// the cancelled ones, however they were cancelled, are counted apart. Returns ((count, sales_cents,
 /// returned_cents), (cancelled_count, cancelled_cents)).
 fn client_sums(rows: &Value) -> ((u64, i64, i64), (u64, i64)) {
     let mut kept = (0, 0, 0);
@@ -957,7 +958,7 @@ fn the_on_credit_filter_returns_only_the_sales_that_were_or_were_not_on_credit()
 }
 
 #[test]
-fn history_summary_subtracts_returns_made_at_any_time_and_ignores_cancelled_sales() {
+fn history_summary_counts_a_return_and_a_cancel_on_the_day_they_were_made() {
     let mut shop = Shop::new();
     let item = shop.product("Jacket", &[("M", "20.00")])[0];
     shop.open_drawer("500.00");
@@ -991,21 +992,36 @@ fn history_summary_subtracts_returns_made_at_any_time_and_ignores_cancelled_sale
     .expect("return 20.00 before cancel");
     shop.cancel(&cancelled["id"]).expect("cancel sale");
 
-    // Filtering to Day 1 still subtracts Day 2's return on the kept sale, and ignores the cancelled sale.
-    let page = shop
-        .call(
-            "sales_list",
-            json!({"from_date": "2026-06-10", "to_date": "2026-06-10"}),
-        )
-        .expect("sales_list");
+    // Day 1 is what Day 1 sold: both sales (the 60.00 one was only cancelled later). Day 2's returns
+    // and cancel are not taken off it.
+    let summary = |shop: &mut Shop, from: &str, to: &str| {
+        shop.call("sales_list", json!({"from_date": from, "to_date": to}))
+            .expect("sales_list")["summary"]
+            .clone()
+    };
     assert_eq!(
-        page["summary"],
+        summary(&mut shop, "2026-06-10", "2026-06-10"),
         json!({
-            "order_count": 1,
-            "total_sales": "100.00",
-            "returned_total": "40.00",
-            "net_sales": "60.00",
-            "cancelled": {"count": 1, "total": "60.00"}
+            "order_count": 2, "total_sales": "160.00", "returned_total": "0.00",
+            "net_sales": "160.00", "cancelled": {"count": 0, "total": "0.00"}
+        })
+    );
+    // Day 2 sold nothing and took back 40.00 on the kept sale, 20.00 on the other and the 40.00
+    // left of it when it was cancelled.
+    assert_eq!(
+        summary(&mut shop, "2026-06-15", "2026-06-15"),
+        json!({
+            "order_count": 0, "total_sales": "0.00", "returned_total": "100.00",
+            "net_sales": "-100.00", "cancelled": {"count": 0, "total": "0.00"}
+        })
+    );
+    // Both days: the 60.00 sale was made and cancelled inside them, so it is only a cancelled order
+    // and nothing taken back from it is a return. The 40.00 on the kept sale is.
+    assert_eq!(
+        summary(&mut shop, "2026-06-10", "2026-06-15"),
+        json!({
+            "order_count": 1, "total_sales": "100.00", "returned_total": "40.00",
+            "net_sales": "60.00", "cancelled": {"count": 1, "total": "60.00"}
         })
     );
 }

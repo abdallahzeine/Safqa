@@ -702,8 +702,10 @@ const saleFilter = period.safeExtend({
   ...paging,
 })
 // `summary` covers every sale the filters find. It comes with the first page and is null after.
-// A cancelled sale is not an order and adds no sales or returns; `cancelled` counts those, as the
-// report does. `returned_total` sums non-cancel returns made at any time on the non-cancelled sales.
+// It counts as the sales report does for the same dates. A sale made and cancelled inside them is
+// not an order and adds no sales; `cancelled` counts those. `returned_total` is every return and
+// cancel made inside them, on a sale the filters find that was not made and cancelled inside them,
+// so `net_sales` (`total_sales - returned_total`) can be below zero.
 const salesPage = page(sale).extend({
   summary: z.strictObject({
     order_count: uint32,
