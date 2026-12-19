@@ -608,10 +608,11 @@ pub struct CashMovementCreated {
     pub movement: RegisterMovement,
     pub duplicate: bool,
 }
-/// What the sales of the period that were not cancelled came to. `total_items_sold` is net: the
-/// units sold less the units returned (so it is below zero when the period only holds returns of
-/// earlier sales, as `net_sales` can be). `total_remaining` is what those sales still leave
-/// owing, less what their returns took off the debt.
+/// What the sales of the period came to, those not made and cancelled inside it (a sale cancelled
+/// later still counts). `total_items_sold` is net: the units sold less the units returned or
+/// cancelled (so it is below zero when the period only holds returns of earlier sales, as
+/// `net_sales` can be). `total_remaining` is what those sales still leave owing, less what their
+/// returns took off the debt (a cancel is not taken off).
 #[derive(Debug, Serialize)]
 pub struct SalesSummary {
     pub total_sales: String,
@@ -621,7 +622,7 @@ pub struct SalesSummary {
     pub total_paid: String,
     pub total_remaining: String,
 }
-/// The sales that were cancelled, counted apart: they are not in any other total.
+/// The sales made and cancelled inside the period, counted apart: they are not in any other total.
 #[derive(Debug, Serialize)]
 pub struct CancelledTotals {
     pub count: u64,
@@ -648,13 +649,15 @@ pub struct BestSeller {
 }
 // Money collected from debts in the period. `sale_payments` is collected on debts that
 // came from a sale; `debt_payments` on manual debts. What a sale paid at checkout is not here.
+// A payment made and reversed inside the period is not here. One made before the period and
+// reversed in it is taken off, so these can be below zero.
 #[derive(Debug, Serialize)]
 pub struct Collections {
     pub debt_payments: String,
     pub sale_payments: String,
     pub total: String,
 }
-// What the active sales of the period took at checkout. cash + card + other + pay_later
+// What the counted sales of the period took at checkout. cash + card + other + pay_later
 // is the total of those sales. Debt collections are never in here.
 #[derive(Debug, Serialize)]
 pub struct CheckoutSplit {
@@ -704,7 +707,8 @@ pub struct ReportShift {
     pub opened_by_username: Option<String>,
 }
 /// What one person did in the report's bounds. Cash and card taken are checkout payments plus
-/// debt collections; refunds are the returns they made.
+/// debt collections, less the payments they reversed (so they can be below zero); refunds are the
+/// returns and cancels they made.
 #[derive(Debug, Serialize)]
 pub struct CashierTotals {
     pub user_id: Option<Id>,

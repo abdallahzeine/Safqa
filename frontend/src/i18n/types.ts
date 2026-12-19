@@ -198,6 +198,7 @@ export interface Strings {
     itemsSold: string;
     paymentBreakdown: string;
     cancelledOrders: string;
+    cancelledInPeriod: string;
     printReport: string;
     period: string;
     noData: string;

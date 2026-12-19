@@ -513,6 +513,42 @@ test('client contract: a shift report reply names the shift and counts each cash
   expect(output.safeParse({ ...reply, shift: { ...shift, opened_by_username: undefined } }).success).toBe(false)
 })
 
+test('client contract: a report can take money back, so collections and the money taken can be below zero', () => {
+  const output = commandSchemas.sales_report.output
+  const row = {
+    user_id: 2, username: 'mo', order_count: 0, total_sales: '0.00', return_count: 1, returns_total: '5.00',
+    cash_taken: '-20.00', card_taken: '-3.50', cash_refunded: '5.00', card_refunded: '0.00',
+  }
+  const reply = {
+    period_label: 'custom',
+    from_date: time,
+    to_date: time,
+    summary: {
+      total_sales: '0.00', order_count: 0, average_order: '0.00', total_items_sold: -1,
+      total_paid: '0.00', total_remaining: '0.00',
+    },
+    cancelled: { count: 0, total: '0.00' },
+    returns: { count: 1, total: '5.00', debt_reduced: '0.00', cash: '5.00', card: '0.00', other: '0.00' },
+    net_sales: '-5.00',
+    best_sellers: [],
+    split: { cash: '0.00', card: '0.00', other: '0.00', pay_later: '0.00' },
+    by_status: {},
+    collections: { debt_payments: '-20.00', sale_payments: '-3.50', total: '-23.50' },
+    manual_debts: { count: 0, total: '0.00' },
+    cashier: null,
+    shift: null,
+    by_cashier: [row],
+    cashiers: [{ id: 2, username: 'mo' }],
+  }
+
+  expect(output.parse(reply)).toEqual(reply)
+  // What came back, and what was sold, is never below zero. Zero has no sign.
+  expect(output.safeParse({ ...reply, returns: { ...reply.returns, cash: '-5.00' } }).success).toBe(false)
+  expect(output.safeParse({ ...reply, by_cashier: [{ ...row, cash_refunded: '-5.00' }] }).success).toBe(false)
+  expect(output.safeParse({ ...reply, summary: { ...reply.summary, total_sales: '-1.00' } }).success).toBe(false)
+  expect(output.safeParse({ ...reply, collections: { ...reply.collections, total: '-0.00' } }).success).toBe(false)
+})
+
 test('client contract: a printed report can name a cashier or a shift', () => {
   const documentInput = commandSchemas.document_get.input
 

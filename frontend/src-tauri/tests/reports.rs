@@ -1466,8 +1466,8 @@ fn with_a_kept_sale_and_a_cancelled_one_on_a_day_both_screens_count_only_the_kep
     assert_eq!(printed_row("Orders"), "2");
     assert_eq!(printed_row("Items sold"), "2");
     assert!(printed_row("Average order").starts_with("75.00"));
-    assert_eq!(printed_row("Returns"), "0");
-    assert!(printed_row("Cancelled orders").starts_with("1 (30.00"));
+    assert_eq!(printed_row("Returns and cancellations"), "0");
+    assert!(printed_row("Orders made and cancelled in this period").starts_with("1 (30.00"));
     assert!(printed_row("Net sales").starts_with("150.00"));
 }
 
@@ -1678,4 +1678,499 @@ fn an_old_cancelled_sale_and_a_new_one_count_the_same_everywhere() {
             "cancelled": {"count": 2, "total": "80.00"}
         })
     );
+}
+
+// The report is made of what happened inside its period. A sale belongs to the period it was made
+// in. A return or a cancel belongs to the period it happened in. A debt payment belongs to the
+// period it was made in and its reversal to the period it was reversed in. A sale made and
+// cancelled inside one period is no sale of that period: it is only a cancelled order.
+
+const MONDAY: &str = "2026-11-22";
+const TUESDAY: &str = "2026-11-23";
+const WEDNESDAY: &str = "2026-11-24";
+const TUESDAY_NOON: &str = "2026-11-23T10:00:00.000000Z";
+const WEDNESDAY_NOON: &str = "2026-11-24T10:00:00.000000Z";
+
+fn period_report(shop: &mut Shop, from: &str, to: &str) -> Value {
+    shop.call("sales_report", json!({"from_date": from, "to_date": to}))
+        .expect("sales_report")
+}
+
+fn returns_of(count: u64, total: &str, debt_reduced: &str, cash: &str, card: &str) -> Value {
+    json!({
+        "count": count, "total": total, "debt_reduced": debt_reduced,
+        "cash": cash, "card": card, "other": "0.00"
+    })
+}
+
+fn collections_of(debt_payments: &str, sale_payments: &str, total: &str) -> Value {
+    json!({"debt_payments": debt_payments, "sale_payments": sale_payments, "total": total})
+}
+
+// Close the drawer on the cash it holds, move to Tuesday noon and open Tuesday's drawer on it.
+fn open_tuesday_drawer(shop: &mut Shop, monday_drawer: i64, cash: &str) -> i64 {
+    shop.call(
+        "register_close",
+        json!({"id": monday_drawer, "counted_total": cash}),
+    )
+    .expect("close Monday's drawer");
+    shop.freeze_clock(TUESDAY_NOON);
+    shop.open_drawer(cash)
+}
+
+fn reverse_payment(shop: &mut Shop, payment_id: i64) {
+    shop.call(
+        "debt_payment_reverse",
+        json!({
+            "id": payment_id, "reason": "Entered twice",
+            "client_reference": Uuid::new_v4().to_string(),
+        }),
+    )
+    .expect("debt_payment_reverse");
+}
+
+fn debt_of_sale(shop: &mut Shop, sale: &Value) -> i64 {
+    shop.rows("debts_list", json!({}))
+        .expect("debts_list")
+        .as_array()
+        .expect("a list of debts")
+        .iter()
+        .find(|debt| debt["sale"] == *sale)
+        .expect("the debt of the sale")["id"]
+        .as_i64()
+        .expect("debt id")
+}
+
+fn the_cashier_line<'a>(report: &'a Value, name: &str) -> &'a Value {
+    find_by_str(report["by_cashier"].as_array().expect("by_cashier"), "username", name)
+}
+
+#[test]
+fn a_sale_cancelled_the_next_day_stays_on_its_own_day_and_is_a_deduction_on_the_cancel_day() {
+    let mut shop = Shop::new();
+    shop.freeze_clock(NOON);
+    let tea = shop.product("Tea", &[("Standard", "100.00")])[0];
+    let monday_drawer = shop.open_drawer("0.00");
+    let sold = shop.sell(&[(tea, 1, "100.00")], "100.00", "cash", None);
+    let monday_before = day_report(&mut shop, MONDAY);
+    assert_eq!(monday_before["summary"]["total_sales"], "100.00");
+
+    open_tuesday_drawer(&mut shop, monday_drawer, "100.00");
+    shop.cancel(&sold["sale"]["id"]).expect("sale_cancel");
+
+    // Monday is the report it was: the sale is a sale, with nothing taken back.
+    let monday = day_report(&mut shop, MONDAY);
+    assert_eq!(monday, monday_before);
+    assert_eq!(monday["summary"]["order_count"], 1);
+    assert_eq!(monday["summary"]["total_items_sold"], 1);
+    assert_eq!(monday["net_sales"], "100.00");
+    assert_eq!(monday["returns"]["count"], 0);
+    assert_eq!(monday["cancelled"], json!({"count": 0, "total": "0.00"}));
+    assert_eq!(monday["split"]["cash"], "100.00");
+
+    // Tuesday shows the cancel as a deduction: nothing was sold and 100.00 went back.
+    let tuesday = day_report(&mut shop, TUESDAY);
+    assert_eq!(
+        tuesday["summary"],
+        json!({
+            "total_sales": "0.00", "order_count": 0, "average_order": "0.00",
+            "total_items_sold": -1, "total_paid": "0.00", "total_remaining": "0.00"
+        })
+    );
+    assert_eq!(tuesday["returns"], returns_of(1, "100.00", "0.00", "100.00", "0.00"));
+    assert_eq!(tuesday["net_sales"], "-100.00");
+    assert_eq!(tuesday["cancelled"], json!({"count": 0, "total": "0.00"}));
+    assert_eq!(tuesday["best_sellers"][0]["quantity_sold"], -1);
+    assert_eq!(tuesday["best_sellers"][0]["revenue"], "-100.00");
+    let owner = the_cashier_line(&tuesday, OWNER);
+    assert_eq!(owner["order_count"], 0);
+    assert_eq!(owner["return_count"], 1);
+    assert_eq!(owner["returns_total"], "100.00");
+    assert_eq!(owner["cash_refunded"], "100.00");
+    assert_eq!(owner["card_refunded"], "0.00");
+
+    // Monday to Tuesday holds both days: the sale was made and cancelled inside, so it is only a
+    // cancelled order, with no gross sales and no return.
+    let both = period_report(&mut shop, MONDAY, TUESDAY);
+    assert_eq!(both["summary"], no_sales_summary());
+    assert_eq!(both["net_sales"], "0.00");
+    assert_eq!(both["returns"], returns_of(0, "0.00", "0.00", "0.00", "0.00"));
+    assert_eq!(both["cancelled"], json!({"count": 1, "total": "100.00"}));
+    assert_eq!(
+        both["split"],
+        json!({"cash": "0.00", "card": "0.00", "other": "0.00", "pay_later": "0.00"})
+    );
+    assert_eq!(both["by_status"], json!({}));
+    assert_eq!(both["best_sellers"], json!([]));
+    assert_eq!(both["by_cashier"], json!([]));
+}
+
+#[test]
+fn a_sale_cancelled_on_the_day_it_was_made_is_only_a_cancelled_order_and_the_next_day_is_empty() {
+    let mut shop = Shop::new();
+    shop.freeze_clock(NOON);
+    let tea = shop.product("Tea", &[("Standard", "100.00")])[0];
+    shop.open_drawer("0.00");
+    let sold = shop.sell(&[(tea, 1, "100.00")], "100.00", "cash", None);
+    shop.cancel(&sold["sale"]["id"]).expect("sale_cancel");
+    shop.freeze_clock(TUESDAY_NOON);
+
+    let monday = day_report(&mut shop, MONDAY);
+    assert_eq!(monday["summary"], no_sales_summary());
+    assert_eq!(monday["net_sales"], "0.00");
+    assert_eq!(monday["returns"], returns_of(0, "0.00", "0.00", "0.00", "0.00"));
+    assert_eq!(monday["cancelled"], json!({"count": 1, "total": "100.00"}));
+    assert_eq!(monday["by_cashier"], json!([]));
+
+    let tuesday = day_report(&mut shop, TUESDAY);
+    assert_eq!(tuesday["summary"], no_sales_summary());
+    assert_eq!(tuesday["net_sales"], "0.00");
+    assert_eq!(tuesday["returns"], returns_of(0, "0.00", "0.00", "0.00", "0.00"));
+    assert_eq!(tuesday["cancelled"], json!({"count": 0, "total": "0.00"}));
+}
+
+#[test]
+fn a_part_returned_on_monday_and_the_rest_cancelled_on_tuesday_show_on_their_own_days() {
+    let mut shop = Shop::new();
+    shop.freeze_clock(NOON);
+    let cup = shop.product("Cup", &[("Standard", "10.00")])[0];
+    let monday_drawer = shop.open_drawer("0.00");
+    let sold = shop.sell(&[(cup, 4, "10.00")], "40.00", "cash", None);
+    shop.call(
+        "sale_return",
+        json!({
+            "id": sold["sale"]["id"],
+            "lines": [{"item_id": sold["sale"]["items"][0]["id"], "quantity": 1}],
+            "reason": "One back", "client_reference": Uuid::new_v4().to_string(),
+        }),
+    )
+    .expect("sale_return");
+    let monday_before = day_report(&mut shop, MONDAY);
+
+    open_tuesday_drawer(&mut shop, monday_drawer, "30.00");
+    shop.cancel(&sold["sale"]["id"]).expect("sale_cancel");
+
+    // Monday keeps the sale and the one cup that came back that day.
+    let monday = day_report(&mut shop, MONDAY);
+    assert_eq!(monday, monday_before);
+    assert_eq!(monday["summary"]["total_sales"], "40.00");
+    assert_eq!(monday["summary"]["total_items_sold"], 3);
+    assert_eq!(monday["returns"], returns_of(1, "10.00", "0.00", "10.00", "0.00"));
+    assert_eq!(monday["net_sales"], "30.00");
+    assert_eq!(monday["cancelled"], json!({"count": 0, "total": "0.00"}));
+
+    // Tuesday takes the rest back: the cancel is worth the three cups left.
+    let tuesday = day_report(&mut shop, TUESDAY);
+    assert_eq!(tuesday["summary"]["total_sales"], "0.00");
+    assert_eq!(tuesday["summary"]["total_items_sold"], -3);
+    assert_eq!(tuesday["returns"], returns_of(1, "30.00", "0.00", "30.00", "0.00"));
+    assert_eq!(tuesday["net_sales"], "-30.00");
+    assert_eq!(tuesday["cancelled"], json!({"count": 0, "total": "0.00"}));
+
+    // The two days together: the sale was made and cancelled inside them, so it is only cancelled.
+    let both = period_report(&mut shop, MONDAY, TUESDAY);
+    assert_eq!(both["summary"], no_sales_summary());
+    assert_eq!(both["returns"], returns_of(0, "0.00", "0.00", "0.00", "0.00"));
+    assert_eq!(both["net_sales"], "0.00");
+    assert_eq!(both["cancelled"], json!({"count": 1, "total": "40.00"}));
+    assert_eq!(both["best_sellers"], json!([]));
+}
+
+#[test]
+fn a_credit_sale_cancelled_the_next_day_keeps_what_it_left_owing_on_its_own_day() {
+    let mut shop = Shop::new();
+    shop.freeze_clock(NOON);
+    let cup = shop.product("Cup", &[("Standard", "10.00")])[0];
+    let monday_drawer = shop.open_drawer("0.00");
+    shop.sell(&[(cup, 4, "10.00")], "10.00", "cash", Some("Ali"));
+    let monday_before = day_report(&mut shop, MONDAY);
+    assert_eq!(monday_before["summary"]["total_remaining"], "30.00");
+    assert_eq!(monday_before["by_status"], json!({"partial": "40.00"}));
+    let sold = shop.rows("sales_list", json!({})).expect("sales_list")[0]["id"].clone();
+
+    open_tuesday_drawer(&mut shop, monday_drawer, "10.00");
+    shop.cancel(&sold).expect("sale_cancel");
+
+    assert_eq!(day_report(&mut shop, MONDAY), monday_before);
+    // The cancel took the 30.00 of debt off and handed back the 10.00 that was paid.
+    let tuesday = day_report(&mut shop, TUESDAY);
+    assert_eq!(tuesday["returns"], returns_of(1, "40.00", "30.00", "10.00", "0.00"));
+    assert_eq!(tuesday["net_sales"], "-40.00");
+    assert_eq!(tuesday["summary"]["total_remaining"], "0.00");
+    assert_eq!(owed_on_the_debts_screen(&mut shop), 0);
+}
+
+#[test]
+fn a_debt_payment_reversed_the_next_day_is_a_collection_on_its_day_and_a_negative_one_on_the_reversal_day() {
+    let mut shop = Shop::new();
+    shop.freeze_clock(NOON);
+    let cup = shop.product("Cup", &[("Standard", "10.00")])[0];
+    let monday_drawer = shop.open_drawer("0.00");
+    // A hand-added debt paid 20.00 in cash, and a credit sale paid 15.00 by card on its debt.
+    let hand_debt = shop.debt("Ahmad", "50.00")["debt"]["id"].as_i64().expect("debt id");
+    let cash_payment = shop.receive(hand_debt, "20.00", "cash")["payment"]["id"]
+        .as_i64()
+        .expect("payment id");
+    let sold = shop.sell(&[(cup, 4, "10.00")], "10.00", "cash", Some("Ali"));
+    let sale_debt = debt_of_sale(&mut shop, &sold["sale"]["id"]);
+    let card_payment = shop.receive(sale_debt, "15.00", "card")["payment"]["id"]
+        .as_i64()
+        .expect("payment id");
+    let monday_before = day_report(&mut shop, MONDAY);
+    assert_eq!(monday_before["collections"], collections_of("20.00", "15.00", "35.00"));
+
+    open_tuesday_drawer(&mut shop, monday_drawer, "30.00");
+    reverse_payment(&mut shop, cash_payment);
+    reverse_payment(&mut shop, card_payment);
+
+    // Monday still shows the money that was collected that day.
+    let monday = day_report(&mut shop, MONDAY);
+    assert_eq!(monday["collections"], collections_of("20.00", "15.00", "35.00"));
+    let owner = the_cashier_line(&monday, OWNER);
+    assert_eq!(owner["cash_taken"], "30.00");
+    assert_eq!(owner["card_taken"], "15.00");
+
+    // Tuesday takes it back, under the method each payment was made with.
+    let tuesday = day_report(&mut shop, TUESDAY);
+    assert_eq!(tuesday["collections"], collections_of("-20.00", "-15.00", "-35.00"));
+    assert_eq!(tuesday["summary"]["order_count"], 0);
+    assert_eq!(tuesday["net_sales"], "0.00");
+    let owner = the_cashier_line(&tuesday, OWNER);
+    assert_eq!(owner["cash_taken"], "-20.00");
+    assert_eq!(owner["card_taken"], "-15.00");
+
+    // Together the two days show neither: the payments were made and reversed inside them.
+    let both = period_report(&mut shop, MONDAY, TUESDAY);
+    assert_eq!(both["collections"], collections_of("0.00", "0.00", "0.00"));
+    let owner = the_cashier_line(&both, OWNER);
+    assert_eq!(owner["cash_taken"], "10.00");
+    assert_eq!(owner["card_taken"], "0.00");
+}
+
+#[test]
+fn a_payment_reversed_the_day_it_was_made_is_left_out_and_one_reversed_later_still_counts_on_its_day() {
+    let mut shop = Shop::new();
+    shop.freeze_clock(NOON);
+    shop.open_drawer("0.00");
+    let hand_debt = shop.debt("Ahmad", "50.00")["debt"]["id"].as_i64().expect("debt id");
+    let mistaken = shop.receive(hand_debt, "5.00", "cash")["payment"]["id"]
+        .as_i64()
+        .expect("payment id");
+    let kept = shop.receive(hand_debt, "20.00", "cash")["payment"]["id"]
+        .as_i64()
+        .expect("payment id");
+    reverse_payment(&mut shop, mistaken);
+
+    // Made and reversed on Monday: only the 20.00 is left.
+    assert_eq!(
+        day_report(&mut shop, MONDAY)["collections"],
+        collections_of("20.00", "0.00", "20.00")
+    );
+
+    shop.freeze_clock(WEDNESDAY_NOON);
+    reverse_payment(&mut shop, kept);
+    assert_eq!(
+        day_report(&mut shop, MONDAY)["collections"],
+        collections_of("20.00", "0.00", "20.00")
+    );
+    assert_eq!(
+        day_report(&mut shop, TUESDAY)["collections"],
+        collections_of("0.00", "0.00", "0.00")
+    );
+    assert_eq!(
+        day_report(&mut shop, WEDNESDAY)["collections"],
+        collections_of("-20.00", "0.00", "-20.00")
+    );
+    assert_eq!(
+        period_report(&mut shop, MONDAY, WEDNESDAY)["collections"],
+        collections_of("0.00", "0.00", "0.00")
+    );
+}
+
+#[test]
+fn the_report_of_one_cashier_counts_a_cancel_and_a_reversal_under_the_person_who_did_it() {
+    let mut shop = Shop::new();
+    shop.freeze_clock(NOON);
+    shop.add_cashier("ali");
+    let tea = shop.product("Tea", &[("Standard", "100.00")])[0];
+    let monday_drawer = shop.open_drawer("0.00");
+    let owner_id = user_id(&mut shop, OWNER);
+    let ali_id = user_id(&mut shop, "ali");
+    let hand_debt = shop.debt("Ahmad", "50.00")["debt"]["id"].as_i64().expect("debt id");
+
+    // Ali sells 100.00 and collects 20.00 on a debt.
+    shop.login("ali", "password2");
+    let sold = shop.sell(&[(tea, 1, "100.00")], "100.00", "cash", None);
+    let payment = shop.receive(hand_debt, "20.00", "cash")["payment"]["id"]
+        .as_i64()
+        .expect("payment id");
+
+    // The next day the owner cancels Ali's sale and reverses Ali's payment.
+    shop.login(OWNER, OWNER_PASSWORD);
+    open_tuesday_drawer(&mut shop, monday_drawer, "120.00");
+    shop.cancel(&sold["sale"]["id"]).expect("sale_cancel");
+    reverse_payment(&mut shop, payment);
+
+    let for_cashier = |shop: &mut Shop, id: &Value, from: &str, to: &str| {
+        shop.call(
+            "sales_report",
+            json!({"from_date": from, "to_date": to, "cashier_id": id}),
+        )
+        .expect("cashier report")
+    };
+
+    // Tuesday filtered to the owner: the deduction and the negative collection are the owner's.
+    let owner_tuesday = for_cashier(&mut shop, &owner_id, TUESDAY, TUESDAY);
+    assert_eq!(owner_tuesday["returns"], returns_of(1, "100.00", "0.00", "100.00", "0.00"));
+    assert_eq!(owner_tuesday["net_sales"], "-100.00");
+    assert_eq!(owner_tuesday["collections"], collections_of("-20.00", "0.00", "-20.00"));
+    let line = the_cashier_line(&owner_tuesday, OWNER);
+    assert_eq!(line["return_count"], 1);
+    assert_eq!(line["cash_refunded"], "100.00");
+    assert_eq!(line["cash_taken"], "-20.00");
+    assert_eq!(owner_tuesday["by_cashier"].as_array().unwrap().len(), 1);
+
+    // Tuesday filtered to Ali: nothing, he did neither.
+    let ali_tuesday = for_cashier(&mut shop, &ali_id, TUESDAY, TUESDAY);
+    assert_eq!(ali_tuesday["returns"], returns_of(0, "0.00", "0.00", "0.00", "0.00"));
+    assert_eq!(ali_tuesday["net_sales"], "0.00");
+    assert_eq!(ali_tuesday["collections"], collections_of("0.00", "0.00", "0.00"));
+    assert_eq!(ali_tuesday["by_cashier"], json!([]));
+
+    // Monday is Ali's: his sale and his collection, and nothing of the owner's.
+    let ali_monday = for_cashier(&mut shop, &ali_id, MONDAY, MONDAY);
+    assert_eq!(ali_monday["summary"]["total_sales"], "100.00");
+    assert_eq!(ali_monday["net_sales"], "100.00");
+    assert_eq!(ali_monday["collections"], collections_of("20.00", "0.00", "20.00"));
+    let owner_monday = for_cashier(&mut shop, &owner_id, MONDAY, MONDAY);
+    assert_eq!(owner_monday["summary"], no_sales_summary());
+    assert_eq!(owner_monday["collections"], collections_of("0.00", "0.00", "0.00"));
+
+    // Both days: Ali's sale was made and cancelled inside them, so it is Ali's cancelled order and
+    // nothing of the owner's. His payment was made and reversed inside them too.
+    let ali_both = for_cashier(&mut shop, &ali_id, MONDAY, TUESDAY);
+    assert_eq!(ali_both["summary"], no_sales_summary());
+    assert_eq!(ali_both["cancelled"], json!({"count": 1, "total": "100.00"}));
+    assert_eq!(ali_both["collections"], collections_of("0.00", "0.00", "0.00"));
+    let owner_both = for_cashier(&mut shop, &owner_id, MONDAY, TUESDAY);
+    assert_eq!(owner_both["returns"], returns_of(0, "0.00", "0.00", "0.00", "0.00"));
+    assert_eq!(owner_both["cancelled"], json!({"count": 0, "total": "0.00"}));
+    assert_eq!(owner_both["collections"], collections_of("0.00", "0.00", "0.00"));
+}
+
+#[test]
+fn the_cash_a_report_says_went_back_is_the_cash_the_drawer_paid_out_that_day() {
+    let mut shop = Shop::new();
+    shop.freeze_clock(NOON);
+    let tea = shop.product("Tea", &[("Standard", "100.00")])[0];
+    let monday_drawer = shop.open_drawer("0.00");
+    let sold = shop.sell(&[(tea, 1, "100.00")], "100.00", "cash", None);
+    let hand_debt = shop.debt("Ahmad", "50.00")["debt"]["id"].as_i64().expect("debt id");
+    let payment = shop.receive(hand_debt, "20.00", "cash")["payment"]["id"]
+        .as_i64()
+        .expect("payment id");
+
+    // The shift is closed on 120.00. The next day the owner cancels the sale and reverses the
+    // payment: 120.00 goes out of Tuesday's drawer.
+    let tuesday_drawer = open_tuesday_drawer(&mut shop, monday_drawer, "120.00");
+    shop.cancel(&sold["sale"]["id"]).expect("sale_cancel");
+    reverse_payment(&mut shop, payment);
+
+    let drawer_paid_out: i64 = shop
+        .call("register_movements", json!({"session": tuesday_drawer}))
+        .expect("register_movements")
+        .as_array()
+        .expect("movements")
+        .iter()
+        .filter(|movement| movement["kind"] == "cash_out")
+        .map(|movement| cents(&movement["amount"]))
+        .sum();
+    assert_eq!(drawer_paid_out, 12_000);
+
+    // Tuesday's report says the same cash went back: 100.00 refunded and 20.00 reversed.
+    let tuesday = day_report(&mut shop, TUESDAY);
+    let refunded = cents(&tuesday["returns"]["cash"]);
+    let reversed = -cents(&tuesday["collections"]["total"]);
+    assert_eq!((refunded, reversed), (10_000, 2_000));
+    assert_eq!(refunded + reversed, drawer_paid_out);
+
+    // So does the report of Tuesday's shift, and the close-out of that shift.
+    let shift = shop
+        .call("sales_report", json!({"shift_id": tuesday_drawer}))
+        .expect("shift report");
+    assert_eq!(shift["returns"], tuesday["returns"]);
+    assert_eq!(shift["collections"], tuesday["collections"]);
+    assert_eq!(shift["net_sales"], "-100.00");
+    let closed = shop
+        .call("register_close", json!({"id": tuesday_drawer, "counted_total": "0.00"}))
+        .expect("close Tuesday's drawer");
+    assert_eq!(closed["summary"]["cash_out_total"], "120.00");
+
+    // Monday's shift is the sale and the payment, and nothing of what came back the next day.
+    let monday_shift = shop
+        .call("sales_report", json!({"shift_id": monday_drawer}))
+        .expect("Monday's shift report");
+    assert_eq!(monday_shift["summary"]["total_sales"], "100.00");
+    assert_eq!(monday_shift["net_sales"], "100.00");
+    assert_eq!(monday_shift["returns"]["count"], 0);
+    assert_eq!(monday_shift["collections"]["total"], "20.00");
+}
+
+#[test]
+fn the_printed_report_of_the_day_after_shows_the_cancel_as_a_return_and_the_money_taken_back() {
+    let mut shop = Shop::new();
+    shop.freeze_clock(NOON);
+    shop.call("settings_save", json!({"values": {"language": "en"}}))
+        .expect("language");
+    let tea = shop.product("Tea", &[("Standard", "100.00")])[0];
+    let monday_drawer = shop.open_drawer("0.00");
+    let sold = shop.sell(&[(tea, 1, "100.00")], "100.00", "cash", None);
+    let hand_debt = shop.debt("Ahmad", "50.00")["debt"]["id"].as_i64().expect("debt id");
+    let payment = shop.receive(hand_debt, "20.00", "cash")["payment"]["id"]
+        .as_i64()
+        .expect("payment id");
+    open_tuesday_drawer(&mut shop, monday_drawer, "120.00");
+    shop.cancel(&sold["sale"]["id"]).expect("sale_cancel");
+    reverse_payment(&mut shop, payment);
+
+    let printed = |shop: &mut Shop, day: &str| {
+        shop.call(
+            "document_get",
+            json!({"kind": "report", "from_date": day, "to_date": day}),
+        )
+        .expect("printed report")
+    };
+    let row = |doc: &Value, label: &str| -> String {
+        find_row(doc, label)
+            .unwrap_or_else(|| panic!("no {label} row in:\n{}", doc_text(doc)))
+            .to_owned()
+    };
+
+    // Tuesday: the cancel is one of the returns, worth 100.00 in cash, and 20.00 was taken back.
+    let tuesday = printed(&mut shop, TUESDAY);
+    assert_eq!(row(&tuesday, "Returns and cancellations"), "1");
+    assert!(row(&tuesday, "Returned value").starts_with("100.00"));
+    assert!(row(&tuesday, "Cash refunds").starts_with("100.00"));
+    assert!(row(&tuesday, "Net sales").starts_with("-100.00"));
+    assert!(row(&tuesday, "Collected from debts").starts_with("-20.00"));
+    assert!(row(&tuesday, "Orders made and cancelled in this period").starts_with("0 (0.00"));
+
+    // Monday still prints the sale and the payment, with nothing taken back.
+    let monday = printed(&mut shop, MONDAY);
+    assert_eq!(row(&monday, "Returns and cancellations"), "0");
+    assert!(row(&monday, "Total sales").starts_with("100.00"));
+    assert!(row(&monday, "Net sales").starts_with("100.00"));
+    assert!(row(&monday, "Collected from debts").starts_with("20.00"));
+    assert!(row(&monday, "Orders made and cancelled in this period").starts_with("0 (0.00"));
+
+    // Both days: the sale is only a cancelled order.
+    let both = shop
+        .call(
+            "document_get",
+            json!({"kind": "report", "from_date": MONDAY, "to_date": TUESDAY}),
+        )
+        .expect("printed report");
+    assert!(row(&both, "Orders made and cancelled in this period").starts_with("1 (100.00"));
+    assert!(row(&both, "Total sales").starts_with("0.00"));
+    assert!(row(&both, "Collected from debts").starts_with("0.00"));
 }

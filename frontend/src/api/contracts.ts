@@ -373,7 +373,7 @@ const reportShift = z.strictObject({
   opened_by_username: nullableText,
 })
 // What one person did in the report's bounds. A removed person has no id and no name.
-// Every figure is a sum of stored amounts that cannot be negative.
+// The money taken is net of the payments the person reversed, so it can be below zero.
 const cashierTotals = z.strictObject({
   user_id: nullableId,
   username: nullableText,
@@ -381,8 +381,8 @@ const cashierTotals = z.strictObject({
   total_sales: wireMoneySchema,
   return_count: count,
   returns_total: wireMoneySchema,
-  cash_taken: wireMoneySchema,
-  card_taken: wireMoneySchema,
+  cash_taken: signedMoneySchema,
+  card_taken: signedMoneySchema,
   cash_refunded: wireMoneySchema,
   card_refunded: wireMoneySchema,
 })
@@ -422,10 +422,11 @@ const salesReport = z.strictObject({
     pay_later: wireMoneySchema,
   }),
   by_status: z.partialRecord(saleStatus, wireMoneySchema),
+  // Net of the payments reversed in the period that were made before it, so below zero is possible.
   collections: z.strictObject({
-    debt_payments: wireMoneySchema,
-    sale_payments: wireMoneySchema,
-    total: wireMoneySchema,
+    debt_payments: signedMoneySchema,
+    sale_payments: signedMoneySchema,
+    total: signedMoneySchema,
   }),
   manual_debts: countAndTotal,
   // The person the report is limited to, and the drawer session it covers (null for a period).

@@ -387,13 +387,19 @@ fn an_owner_returns_part_of_a_sale_debt_first_and_refunds_only_the_remainder() {
         .unwrap();
     assert_eq!(cancelled["return_entry"]["refund_card"], "10.00");
     assert_eq!(cancelled["sale"]["is_cancelled"], true);
-    // The sale is cancelled now, so it is no sale: not on its own day, and neither the return
-    // made on it nor the cancel counts as a return on the day they were made.
+    // The sale was made on 22 Nov and cancelled the next day, so that day's report still holds it
+    // as a sale (the part returned the next day is not on it). The return and the cancel are both
+    // deductions on the day they were made: the 30.00 returned and the 10.00 left.
     let today = shop.today_report();
-    assert_eq!(today["net_sales"], "0.00");
-    assert_eq!(today["returns"]["count"], 0);
-    assert_eq!(today["summary"]["total_items_sold"], 0);
-    assert_eq!(today["best_sellers"], json!([]));
+    assert_eq!(today["returns"]["count"], 2);
+    assert_eq!(today["returns"]["total"], "40.00");
+    assert_eq!(today["returns"]["debt_reduced"], "25.00");
+    assert_eq!(today["returns"]["card"], "15.00");
+    assert_eq!(today["returns"]["cash"], "0.00");
+    assert_eq!(today["net_sales"], "-40.00");
+    assert_eq!(today["summary"]["order_count"], 0);
+    assert_eq!(today["summary"]["total_items_sold"], -4);
+    assert_eq!(today["best_sellers"][0]["quantity_sold"], -4);
     assert_eq!(today["cancelled"], json!({"count": 0, "total": "0.00"}));
     let sale_day = shop
         .call(
@@ -401,11 +407,23 @@ fn an_owner_returns_part_of_a_sale_debt_first_and_refunds_only_the_remainder() {
             json!({"from_date": "2026-11-22", "to_date": "2026-11-22"}),
         )
         .unwrap();
-    assert_eq!(sale_day["cancelled"], json!({"count": 1, "total": "40.00"}));
-    assert_eq!(sale_day["summary"]["order_count"], 0);
-    assert_eq!(sale_day["summary"]["total_sales"], "0.00");
-    assert_eq!(sale_day["summary"]["total_items_sold"], 0);
+    assert_eq!(sale_day["cancelled"], json!({"count": 0, "total": "0.00"}));
+    assert_eq!(sale_day["summary"]["order_count"], 1);
+    assert_eq!(sale_day["summary"]["total_sales"], "40.00");
+    assert_eq!(sale_day["summary"]["total_items_sold"], 4);
     assert_eq!(sale_day["summary"]["total_remaining"], "0.00");
+    assert_eq!(sale_day["net_sales"], "40.00");
+    // Both days together: the sale was made and cancelled inside them, so it is only cancelled.
+    let both = shop
+        .call(
+            "sales_report",
+            json!({"from_date": "2026-11-22", "to_date": "2026-11-23"}),
+        )
+        .unwrap();
+    assert_eq!(both["cancelled"], json!({"count": 1, "total": "40.00"}));
+    assert_eq!(both["summary"]["order_count"], 0);
+    assert_eq!(both["returns"]["count"], 0);
+    assert_eq!(both["net_sales"], "0.00");
 }
 
 #[test]

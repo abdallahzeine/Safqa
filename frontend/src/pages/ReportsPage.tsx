@@ -129,7 +129,7 @@ function ReportBody({ report }: { report: SalesReport }) {
       </Panel>
 
       <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-2">
-        <Panel title={<span className="text-error">{t.reports.cancelledOrders}</span>} className="min-w-0">
+        <Panel title={<span className="text-error">{t.reports.cancelledInPeriod}</span>} className="min-w-0">
           <Stats>
             <Stat title={t.reports.totalOrders} value={report.cancelled.count} />
             <Stat title={t.reports.totalRevenue} value={money(report.cancelled.total)} tone="text-error" />
@@ -202,11 +202,13 @@ export default function ReportsPage({ openPrinterSettings }: PrinterSettingsLink
   const cashiers = data?.report.cashiers ?? [];
   const fetchShifts = useCallback(() => api.allRegisterSessions(), []);
   const { data: shifts } = useLoad<RegisterSession[]>(fetchShifts, []);
-  // A day with only debt payments or hand-made debts still has something to show.
+  // A day with only debt payments, payments taken back or hand-made debts still has something to
+  // show. Money collected and money taken back can add up to nothing, but a person did them.
   const hasData =
     !!report &&
     (report.summary.order_count > 0 || report.returns.count > 0 || report.cancelled.count > 0 ||
-      wireToCents(report.collections.total) > 0 || report.manual_debts.count > 0);
+      wireToCents(report.collections.total) !== 0 || report.manual_debts.count > 0 ||
+      report.by_cashier.length > 0);
 
   // A shift replaces the period, so choosing a period lets go of the shift.
   function choosePeriod(next: Period) {

@@ -350,7 +350,7 @@ fn a_printed_report_shows_the_currency_on_its_totals_and_counts_with_amounts() {
             ("المحصّل من الديون", ar("0.00", "ل.س")),
             ("قيمة المرتجعات", ar("0.00", "ل.س")),
             ("صافي المبيعات", ar("8,000.00", "ل.س")),
-            ("الطلبات الملغاة", format!("1 ({})", ar("4,000.00", "ل.س"))),
+            ("طلبات أُنشئت وأُلغيت في هذه الفترة", format!("1 ({})", ar("4,000.00", "ل.س"))),
             ("ديون مضافة يدوياً", format!("0 ({})", ar("0.00", "ل.س"))),
             // A best seller is an item line: a bare number.
             ("Soap (Bar) × 2", "8,000.00".to_owned()),
@@ -370,7 +370,7 @@ fn a_printed_report_shows_the_currency_on_its_totals_and_counts_with_amounts() {
             ("Collected from debts", en("0.00", "SYP")),
             ("Returned value", en("0.00", "SYP")),
             ("Net sales", en("8,000.00", "SYP")),
-            ("Cancelled orders", format!("1 ({})", en("4,000.00", "SYP"))),
+            ("Orders made and cancelled in this period", format!("1 ({})", en("4,000.00", "SYP"))),
             ("Manual debts", format!("0 ({})", en("0.00", "SYP"))),
             ("Orders", "2".to_owned()),
             ("Soap (Bar) × 2", "8,000.00".to_owned()),
