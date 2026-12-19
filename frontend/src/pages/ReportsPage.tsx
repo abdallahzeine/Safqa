@@ -6,7 +6,7 @@ import { PeriodFilter } from '../components/PeriodFilter';
 import PrintWarning from '../components/PrintWarning';
 import { useDocumentPrint, type PrinterSettingsLink } from '../components/useDocumentPrint';
 import { useEmptyText } from '../components/useEmptyText';
-import { Async, Button, Field, PageHeader, Panel, Row, Stat, Stats } from '../components/ui';
+import { Async, Button, Field, PageHeader, Panel, Row, Stat, Stats, TableBox } from '../components/ui';
 import { useLoad } from '../hooks';
 import type { Strings } from '../i18n/types';
 import { useLanguage } from '../i18n/useLanguage';
@@ -99,7 +99,7 @@ function ReportBody({ report }: { report: SalesReport }) {
         {report.best_sellers.length === 0 ? (
           <p className="text-sm opacity-60">{emptyMessage('topItems', false)}</p>
         ) : (
-          <div className="overflow-x-auto">
+          <TableBox>
             <table className="table table-zebra table-sm">
               <thead>
                 <tr>
@@ -122,7 +122,7 @@ function ReportBody({ report }: { report: SalesReport }) {
                 ))}
               </tbody>
             </table>
-          </div>
+          </TableBox>
         )}
       </Panel>
 
@@ -141,7 +141,7 @@ function ReportBody({ report }: { report: SalesReport }) {
 
       {report.by_cashier.length > 0 && (
         <Panel title={t.reports.byCashier}>
-          <div className="overflow-x-auto">
+          <TableBox>
             <table className="table table-zebra table-sm">
               <thead>
                 <tr>
@@ -172,7 +172,7 @@ function ReportBody({ report }: { report: SalesReport }) {
                 ))}
               </tbody>
             </table>
-          </div>
+          </TableBox>
         </Panel>
       )}
     </div>
@@ -227,7 +227,8 @@ export default function ReportsPage({ openPrinterSettings }: PrinterSettingsLink
 
       <Panel>
         <PeriodFilter value={period} onChange={choosePeriod} unset={shiftId !== null} />
-        <div className="grid grid-cols-1 items-end gap-4 border-t border-base-300 pt-2 sm:grid-cols-2">
+        <div className="divider my-0" />
+        <div className="grid grid-cols-1 items-end gap-4 sm:grid-cols-2">
           <Field label={t.reports.cashier}>
             <select
               className="select select-sm w-full"

@@ -9,9 +9,9 @@ import { useLanguage } from '../i18n/useLanguage';
 import { badgeClass } from '../utils/status';
 
 /**
- * A keyboard shortcut hint drawn as a flat keycap. Key names are never translated:
+ * A keyboard shortcut hint drawn with daisyUI kbd keys. Key names are never translated:
  * pass them as printed on a keyboard ("F2", "Enter", "Esc", "Ctrl"). A combo is an
- * array, one keycap per key. Decorative: the button carries aria-keyshortcuts.
+ * array, one kbd per key. Decorative: the button carries aria-keyshortcuts.
  */
 export function KeyHint({ keys }: { keys: string | readonly string[] }) {
   const list = typeof keys === 'string' ? [keys] : keys;
@@ -20,7 +20,7 @@ export function KeyHint({ keys }: { keys: string | readonly string[] }) {
       {list.map((key, index) => (
         <span key={index} className="inline-flex items-center gap-0.5">
           {index > 0 && <span className="text-xs opacity-70">+</span>}
-          <kbd className="keycap">{key}</kbd>
+          <kbd className="kbd kbd-sm">{key}</kbd>
         </span>
       ))}
     </span>
@@ -268,7 +268,7 @@ export function Row({ label, children, className = '' }: { label: ReactNode; chi
 
 export function TableBox({ children }: { children: ReactNode }) {
   return (
-    <div className="overflow-x-auto rounded-box border border-base-content/5 bg-base-100">{children}</div>
+    <div className="card card-border bg-base-100 overflow-x-auto">{children}</div>
   );
 }
 
@@ -285,7 +285,7 @@ export function QtyStepper({
   children?: ReactNode;
 }) {
   const { t } = useLanguage();
-  const btn = 'btn btn-square size-[44px] shrink-0';
+  const btn = 'btn btn-square btn-lg shrink-0';
   const step = (delta: 1 | -1) => (e: React.MouseEvent) => {
     e.stopPropagation();
     onStep(delta);
@@ -299,7 +299,7 @@ export function QtyStepper({
         <span
           aria-live="polite"
           aria-label={`${t.forms.quantity} ${label}`}
-          className="input h-[44px] w-auto min-w-8 justify-center px-1 font-bold select-none"
+          className="badge badge-lg badge-ghost min-w-8 justify-center font-bold tabular-nums select-none"
         >
           {value}
         </span>

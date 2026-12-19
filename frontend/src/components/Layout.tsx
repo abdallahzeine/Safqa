@@ -115,9 +115,11 @@ export default function Layout({ activePage, onNavigate, shopName, username, rol
           </div>
           <div className="navbar-end w-auto min-w-0 gap-3">
             <bdi dir="ltr" className="hidden shrink-0 text-sm opacity-70 md:inline">{today}</bdi>
-            <span className="flex min-w-0 items-baseline gap-1 text-sm opacity-70">
-              <bdi className="max-w-40 truncate" title={username}>{username}</bdi>
-              <span className="shrink-0">({t.status[role]})</span>
+            <span className="flex min-w-0 items-baseline gap-1 text-sm">
+              <span className="tooltip tooltip-bottom min-w-0" data-tip={username}>
+                <bdi className="block max-w-40 truncate opacity-70">{username}</bdi>
+              </span>
+              <span className="shrink-0 opacity-70">({t.status[role]})</span>
             </span>
             <button type="button" className="btn btn-sm btn-ghost" onClick={handleLogout}>
               {t.auth.logout}

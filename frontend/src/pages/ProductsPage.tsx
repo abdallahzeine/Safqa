@@ -154,7 +154,7 @@ export default function ProductsPage() {
     const arrow = ordering === key ? ' ▲' : ordering === `-${key}` ? ' ▼' : '';
     return (
       <th>
-        <button type="button" className="link link-hover font-bold" onClick={() => toggleOrdering(key)}>
+        <button type="button" className="btn btn-ghost btn-xs -ms-2 text-sm font-bold" onClick={() => toggleOrdering(key)}>
           {label}
           {arrow}
         </button>
