@@ -295,7 +295,7 @@ export default function DebtsPage({ openPrinterSettings }: PrinterSettingsLink) 
       <Stats>
         <Stat title={t.debts.totalOwed} value={formatCents(totalOwed, lang, currency)} />
       </Stats>
-      <div className={panelOpen ? 'grid items-start gap-6 min-[1100px]:grid-cols-[minmax(0,1fr)_minmax(0,1.5fr)]' : ''}>
+      <div className={panelOpen ? 'grid items-start gap-6 min-[1100px]:grid-cols-[minmax(0,1fr)_minmax(0,1.5fr)]' : 'max-w-2xl'}>
         <Panel className="min-w-0">
           <Field label={t.common.search}>
             <input type="search" className="input w-full" aria-label={t.common.search}
@@ -328,10 +328,10 @@ export default function DebtsPage({ openPrinterSettings }: PrinterSettingsLink) 
             key={customer}
             customer={account ? accountLabel(account) : customerData?.history.customer_name ?? ''}
             accountActions={isAdmin && account && (
-              <div className="flex flex-wrap gap-2">
+              <>
                 <Button className="btn-sm" disabled={!canWrite} onClick={() => openAccountAction({ kind: 'edit', account })}>{t.accounts.edit}</Button>
                 <Button className="btn-sm" disabled={!canWrite || list.data.length < 2} onClick={() => openAccountAction({ kind: 'merge', account })}>{t.accounts.merge}</Button>
-              </div>
+              </>
             )}
             onCorrect={isAdmin ? (kind, payment, debt) => openAccountAction({ kind, payment, debt }) : undefined}
             history={customerData?.history}

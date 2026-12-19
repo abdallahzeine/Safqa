@@ -73,6 +73,7 @@ export default function CustomerDebtPanel({
                   {t.debts.addDebt}
                 </Button>
               )}
+              {accountActions && <div className="ms-auto flex flex-wrap gap-2">{accountActions}</div>}
             </div>
             {statement}
             {payment}
@@ -119,16 +120,17 @@ export default function CustomerDebtPanel({
                 </ul>
               )}
             </section>
-            {accountActions}
             <section className="flex flex-col gap-1">
               <h4 className="font-semibold">{t.debts.paymentHistory}</h4>
               {history.payment_count === 0 ? <EmptyBox message={emptyMessage('customerPayments', false)} /> : (
                 <ul className="list rounded-box bg-base-100">
                   {history.entries.filter((entry) => entry.kind === 'payment').map((entry) => (
                     <li key={entry.id} className="list-row items-center py-2 text-sm">
-                      <Badge code={entry.method} className="badge-xs">{t.status[entry.method]}</Badge>
-                      <bdi dir="ltr" className="text-xs opacity-70">{formatDateTime(entry.occurred_at, settings.timeZone)}</bdi>
-                      <bdi className="font-bold tabular-nums">{money(entry.amount)}</bdi>
+                      <div className="list-col-grow flex flex-wrap items-center gap-2">
+                        <Badge code={entry.method} className="badge-xs">{t.status[entry.method]}</Badge>
+                        <bdi dir="ltr" className="text-xs opacity-70">{formatDateTime(entry.occurred_at, settings.timeZone)}</bdi>
+                      </div>
+                      <bdi className="font-bold whitespace-nowrap tabular-nums">{money(entry.amount)}</bdi>
                       {entry.reversed_at ? <span>{t.accounts.reversed}</span> : onCorrect && (
                         <div className="list-col-wrap col-span-full flex flex-wrap gap-1">
                           <Button className="btn-ghost btn-xs" disabled={!canWrite}

@@ -65,7 +65,7 @@ export default function DebtPaymentForm({ balance, busy, checking, canWrite, onS
             </div>
             {fieldError && <p id={errorId} className="text-xs text-error">{fieldError}</p>}
           </Field>
-          <Choice value={method} onChange={(nextMethod) => {
+          <Choice value={method} itemClass="" onChange={(nextMethod) => {
             setMethod(nextMethod);
             setServerError(null);
           }} options={[
@@ -75,8 +75,8 @@ export default function DebtPaymentForm({ balance, busy, checking, canWrite, onS
         </fieldset>
         {checking && <p role="status" className="text-sm">{t.debts.checking}</p>}
         <div className="flex flex-wrap justify-end gap-2">
-          <Button className="btn-sm btn-ghost" disabled={busy} onClick={onClose}>{t.common.cancel}</Button>
-          <Button type="submit" className="btn-primary btn-sm" loading={busy} disabled={!canWrite || cents === null || !!amountError}>
+          <Button className="btn-ghost" disabled={busy} onClick={onClose}>{t.common.cancel}</Button>
+          <Button type="submit" className="btn-primary" loading={busy} disabled={!canWrite || cents === null || !!amountError}>
             {t.debts.recordPayment}
           </Button>
         </div>
