@@ -283,7 +283,7 @@ export default function ProductsPage() {
           placeholder={`${t.common.search}…`}
           aria-label={t.common.search}
         />
-        <select className="select select-sm w-auto" value={categoryFilter} onChange={(e) => setCategoryFilter(e.target.value)} aria-label={t.forms.category}>
+        <select className="select w-auto" value={categoryFilter} onChange={(e) => setCategoryFilter(e.target.value)} aria-label={t.forms.category}>
           <option value="">{t.products.allCategories}</option>
           {categoryOptions.map((c) => (
             <option key={c} value={c}>
@@ -385,27 +385,23 @@ export default function ProductsPage() {
             <Field label={t.forms.category}>
               <input type="text" className="input w-full" value={form.category} onChange={(e) => setForm((f) => ({ ...f, category: e.target.value }))} maxLength={100} />
             </Field>
-            <Field
-              label={
-                <span className="flex w-full items-center justify-between">
-                  {t.products.variants}
-                  <button type="button" className="btn btn-ghost btn-xs" onClick={() => setForm((f) => ({ ...f, variants: [...f.variants, newRow()] }))}>
-                    + {t.products.addVariant}
-                  </button>
-                </span>
-              }
-              hint={errors.variants && <span className="text-error">{errorText(errors.variants)}</span>}
-            >
-              <ul className="list rounded-box border border-base-300 bg-base-100">
+            <fieldset className="fieldset" aria-labelledby="product-variants-heading">
+              <div className="flex items-center justify-between">
+                <span id="product-variants-heading" className="fieldset-legend">{t.products.variants}</span>
+                <button type="button" className="btn btn-ghost btn-xs" onClick={() => setForm((f) => ({ ...f, variants: [...f.variants, newRow()] }))}>
+                  + {t.products.addVariant}
+                </button>
+              </div>
+              <ul className="divide-y divide-base-300 rounded-box border border-base-300 bg-base-100">
                 {form.variants.map((row, index) => {
                   const nameError = errors[`variants.${index}.name`];
                   const priceError = errors[`variants.${index}.price`];
                   return (
-                    <li key={row.id ?? `new-${index}`} className={`list-row items-center${row.is_active ? '' : ' opacity-60'}`}>
-                      <div className="flex flex-col gap-1">
+                    <li key={row.id ?? `new-${index}`} className={`flex items-start gap-2 p-2.5 ${row.is_active ? '' : 'opacity-60'}`}>
+                      <div className="flex min-w-0 flex-1 flex-col gap-1">
                         <input
                           type="text"
-                          className={`input input-sm ${nameError ? 'input-error' : ''}`}
+                          className={`input input-sm w-full ${nameError ? 'input-error' : ''}`}
                           value={row.name}
                           onChange={(e) => setVariantRow(index, { name: e.target.value })}
                           placeholder={t.forms.variant}
@@ -413,13 +409,15 @@ export default function ProductsPage() {
                           aria-label={t.forms.variant}
                           aria-invalid={nameError !== undefined}
                         />
+                        {/* A size hidden because it was sold before keeps its place, marked as turned off. */}
+                        {!row.is_active && <span className="badge badge-ghost badge-sm self-start">{t.productForm.sizeOff}</span>}
                         {nameError && <span className="text-xs text-error">{errorText(nameError)}</span>}
                       </div>
-                      <div className="flex flex-col gap-1">
+                      <div className="flex w-28 shrink-0 flex-col gap-1">
                         <input
                           type="text"
                           inputMode="decimal"
-                          className={`input input-sm w-24 ${priceError ? 'input-error' : ''}`}
+                          className={`input input-sm w-full tabular-nums ${priceError ? 'input-error' : ''}`}
                           value={row.price}
                           onChange={(e) => setVariantRow(index, { price: e.target.value })}
                           placeholder={t.forms.price}
@@ -428,11 +426,9 @@ export default function ProductsPage() {
                         />
                         {priceError && <span className="text-xs text-error">{errorText(priceError)}</span>}
                       </div>
-                      {/* A size hidden because it was sold before keeps its place, marked as turned off. */}
-                      {!row.is_active && <span className="badge badge-ghost badge-sm">{t.productForm.sizeOff}</span>}
                       <input
                         type="checkbox"
-                        className="toggle toggle-sm"
+                        className="toggle toggle-sm mt-1.5 shrink-0"
                         checked={row.is_active}
                         onChange={(e) => setVariantRow(index, { is_active: e.target.checked })}
                         aria-label={`${row.name || index + 1} ${t.productForm.sizeForSale}`}
@@ -440,7 +436,7 @@ export default function ProductsPage() {
                       {form.variants.length > 1 && (
                         <button
                           type="button"
-                          className="btn btn-square btn-ghost btn-xs text-error"
+                          className="btn btn-square btn-ghost btn-xs mt-1 shrink-0 text-error"
                           onClick={() => setForm((f) => ({ ...f, variants: f.variants.filter((_, i) => i !== index) }))}
                           aria-label={`${t.common.delete} ${row.name || index + 1}`}
                         >
@@ -452,7 +448,8 @@ export default function ProductsPage() {
                 })}
               </ul>
               {form.variants.length === 1 && <p className="mt-1 text-xs opacity-70">{t.productForm.lastSize}</p>}
-            </Field>
+              {errors.variants && <p className="label whitespace-normal text-error">{errorText(errors.variants)}</p>}
+            </fieldset>
             {editing && (
               <label className="label gap-3 py-2 text-base-content">
                 <input type="checkbox" className="toggle toggle-sm" checked={form.is_active} onChange={(e) => setForm((f) => ({ ...f, is_active: e.target.checked }))} />
