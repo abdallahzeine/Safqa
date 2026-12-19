@@ -170,9 +170,9 @@ export interface Strings {
     reason: string;
     receipt: string;
     fullyReturned: string;
-    count: string;
     /** A whole-sale cancellation, as a line of a customer's account. */
     cancelledSale: string;
+    count: string;
     value: string;
     debtReduced: string;
     cash: string;

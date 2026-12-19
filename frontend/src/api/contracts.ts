@@ -252,7 +252,6 @@ const ledgerEntry = z.discriminatedUnion('kind', [
     debt_id: idSchema,
     recorded_by: nullableId,
   }),
-])
   // A return, or a whole-sale cancellation, that lowered the customer's debt. `amount` is the
   // debt reduced.
   ledgerRow.extend({
@@ -262,21 +261,22 @@ const ledgerEntry = z.discriminatedUnion('kind', [
     order_number: orderNumber,
     is_cancel: flag,
   }),
-const customerLedger = z.strictObject({
+])
 // total_debts - total_paid - total_returned = total_remaining. Debts on a cancelled sale are
 // listed in `entries` but counted in none of the totals; the backend works the totals out.
+const customerLedger = z.strictObject({
   customer_id: nullableId.optional(),
   customer_phone: text.nullable().optional(),
   customer_name: text,
   entries: ledgerEntry.array(),
-  total_remaining: wireMoneySchema,
   total_debts: wireMoneySchema,
   total_paid: wireMoneySchema,
   total_returned: wireMoneySchema,
+  total_remaining: wireMoneySchema,
   debt_count: count,
   payment_count: count,
-})
   return_count: count,
+})
 const paymentHistoryRow = z.strictObject({
   amount: storedMoney,
   method,

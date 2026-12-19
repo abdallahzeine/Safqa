@@ -471,11 +471,6 @@ pub enum LedgerEntry {
         #[serde(skip_serializing_if = "Option::is_none")]
         reversed_at: Option<UtcMicros>,
     },
-}
-#[derive(Debug, Serialize)]
-pub struct CustomerLedger {
-    pub customer_id: Option<Id>,
-    pub customer_phone: Option<String>,
     /// A return (or a whole-sale cancellation) that lowered this customer's debt: one entry for
     /// each `sale_returns` row with `debt_reduced_cents` above zero. `amount` is the debt reduced.
     Return {
@@ -488,24 +483,29 @@ pub struct CustomerLedger {
         order_number: u64,
         is_cancel: bool,
     },
-    pub customer_name: String,
+}
 /// `total_debts - total_paid - total_returned = total_remaining` for every debt this app made.
 /// (An imported old-shop debt whose balance disagrees with its payments breaks it; the import
 /// reports those.) A debt on a cancelled sale is listed but not counted, and neither are its
 /// payments and returns.
-    pub entries: Vec<LedgerEntry>,
-    pub total_remaining: String,
-    pub debt_count: u64,
-    pub payment_count: u64,
-}
 #[derive(Debug, Serialize)]
+pub struct CustomerLedger {
+    pub customer_id: Option<Id>,
+    pub customer_phone: Option<String>,
+    pub customer_name: String,
+    pub entries: Vec<LedgerEntry>,
     pub total_debts: String,
     pub total_paid: String,
     pub total_returned: String,
+    pub total_remaining: String,
+    pub debt_count: u64,
+    pub payment_count: u64,
+    pub return_count: u64,
+}
+#[derive(Debug, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PaymentKind {
     Sale,
-    pub return_count: u64,
     Debt,
 }
 #[derive(Debug, Serialize)]
