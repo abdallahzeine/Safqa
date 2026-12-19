@@ -74,7 +74,7 @@ export default function OpenDrawerForm({
   return (
     <form
       noValidate
-      className="flex flex-col gap-4"
+      className="flex max-w-2xl flex-col gap-4"
       onSubmit={(e) => {
         e.preventDefault();
         void handleOpen();
@@ -83,7 +83,7 @@ export default function OpenDrawerForm({
       {lastCounted !== null && (
         <p className="text-sm">{t.register.lastCounted}: <b>{formatMoney(lastCounted, lang, currency)}</b></p>
       )}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-[12rem_minmax(0,1fr)]">
         <Field
           label={t.register.openingFloat}
           hint={openCents === null && <span className="text-error">{t.register.invalidAmount}</span>}

@@ -272,7 +272,7 @@ export default function RegisterPage({ openPrinterSettings }: PrinterSettingsLin
               <div className="card card-border card-sm bg-base-100">
                 <div className="card-body">
                   <h3 className="card-title">
-                    {t.register.lastSession} #{lastSession.id}
+                    <span>{t.register.lastSession} <bdi dir="ltr">#{lastSession.id}</bdi></span>
                   </h3>
                   <div className="flex flex-wrap gap-x-6 gap-y-1 text-sm">
                     <span className="opacity-70">
@@ -321,7 +321,7 @@ export default function RegisterPage({ openPrinterSettings }: PrinterSettingsLin
           </Panel>
         ) : (
           <Panel
-            title={`${t.register.currentSession} #${session.id}`}
+            title={<span>{t.register.currentSession} <bdi dir="ltr">#{session.id}</bdi></span>}
             actions={<Badge code="open">{t.status.open}</Badge>}
           >
             <p className="text-xs opacity-70">
@@ -337,20 +337,13 @@ export default function RegisterPage({ openPrinterSettings }: PrinterSettingsLin
           </Panel>
         )}
 
-        {closeout && (
-          <Panel
-            title={`${t.register.receiptTitle} — #${closeout.id}`}
-            actions={
-              <Button className="btn-sm" loading={printing.isPrinting(closeout)} disabled={busy} onClick={() => void printing.print(closeout)}>
-                {t.register.printClose}
-              </Button>
-            }
-          >
-            <DocumentPreview input={closeout} />
-          </Panel>
-        )}
-
-        <Panel title={`${t.register.movements}${movementsId !== null ? ` — #${movementsId}` : ''}`}>
+        <Panel
+          title={
+            movementsId !== null
+              ? <span>{t.register.movements} — <bdi dir="ltr">#{movementsId}</bdi></span>
+              : t.register.movements
+          }
+        >
           {openMovementsHidden ? (
             <EmptyBox message={t.register.openMovementsHidden} />
           ) : (
@@ -393,12 +386,25 @@ export default function RegisterPage({ openPrinterSettings }: PrinterSettingsLin
           )}
         </Panel>
 
+        {closeout && (
+          <Panel
+            title={<span>{t.register.receiptTitle} — <bdi dir="ltr">#{closeout.id}</bdi></span>}
+            actions={
+              <Button className="btn-sm" loading={printing.isPrinting(closeout)} disabled={busy} onClick={() => void printing.print(closeout)}>
+                {t.register.printClose}
+              </Button>
+            }
+          >
+            <DocumentPreview input={closeout} />
+          </Panel>
+        )}
+
         <Panel title={t.register.history}>
           {history.length === 0 ? (
             <EmptyBox message={emptyMessage('registerSessions', false)} />
           ) : (
             <TableBox>
-              <table className="table table-zebra">
+              <table className="table table-sm table-zebra">
                 <thead>
                   <tr>
                     <th>{t.register.session}</th>
@@ -420,41 +426,46 @@ export default function RegisterPage({ openPrinterSettings }: PrinterSettingsLin
                       <tr key={s.id} className={s.id === movementsId ? 'bg-base-200' : ''}>
                         <td className="font-mono">#{s.id}</td>
                         <td className="text-xs">
-                          <bdi dir="ltr">{formatDateTime(s.opened_at, settings.timeZone)}</bdi>
+                          <bdi dir="ltr" className="whitespace-nowrap">{formatDateTime(s.opened_at, settings.timeZone)}</bdi>
                           <div className="opacity-70">
                             {t.register.openedBy}: {whoText(s.opened_by_username)}
                           </div>
                         </td>
                         <td className="text-xs">
-                          {s.closed_at ? <bdi dir="ltr">{formatDateTime(s.closed_at, settings.timeZone)}</bdi> : '—'}
+                          {s.closed_at ? <bdi dir="ltr" className="whitespace-nowrap">{formatDateTime(s.closed_at, settings.timeZone)}</bdi> : '—'}
                           {s.closed_at && (
                             <div className="opacity-70">
                               {t.register.closedBy}: {whoText(s.closed_by_username)}
                             </div>
                           )}
                         </td>
-                        <td>{money(s.opening_float)}</td>
-                        <td>{orDash(s.opening_difference)}</td>
-                        <td>{orDash(s.expected_total)}</td>
-                        <td>{orDash(s.closing_count)}</td>
-                        <td className={`font-bold ${TONE_CLASS[tone]}`}>
-                          {s.difference !== null ? `${money(s.difference)} (${toneLabel[tone]})` : '—'}
+                        <td className="whitespace-nowrap tabular-nums">{money(s.opening_float)}</td>
+                        <td className="whitespace-nowrap tabular-nums">{orDash(s.opening_difference)}</td>
+                        <td className="whitespace-nowrap tabular-nums">{orDash(s.expected_total)}</td>
+                        <td className="whitespace-nowrap tabular-nums">{orDash(s.closing_count)}</td>
+                        <td className={`whitespace-nowrap font-bold tabular-nums ${TONE_CLASS[tone]}`}>
+                          {s.difference !== null ? (
+                            <>
+                              {money(s.difference)}
+                              <span className="block text-xs font-normal">{toneLabel[tone]}</span>
+                            </>
+                          ) : '—'}
                         </td>
                         <td>
-                          <div className="flex gap-1">
-                            <button type="button" className="btn btn-ghost btn-xs" onClick={() => setPickedId(s.id)}>
+                          <div className="flex flex-wrap gap-1">
+                            <button type="button" className="btn btn-ghost btn-xs whitespace-nowrap" onClick={() => setPickedId(s.id)}>
                               {t.common.view}
                             </button>
                             {s.status === 'closed' && (
                               <>
-                                <Button className="btn-ghost btn-xs" loading={printing.isPrinting(input)} disabled={busy} onClick={() => {
+                                <Button className="btn-ghost btn-xs whitespace-nowrap" loading={printing.isPrinting(input)} disabled={busy} onClick={() => {
                                   setReceiptSessionId(s.id);
                                   void printing.print(input);
                                 }}>
                                   {t.common.print}
                                 </Button>
                                 {isAdmin && (
-                                  <button type="button" className="btn btn-ghost btn-xs" disabled={busy} onClick={() => openFixDialog(s)}>
+                                  <button type="button" className="btn btn-ghost btn-xs whitespace-nowrap" disabled={busy} onClick={() => openFixDialog(s)}>
                                     {t.register.fixCount}
                                   </button>
                                 )}
@@ -523,7 +534,7 @@ export default function RegisterPage({ openPrinterSettings }: PrinterSettingsLin
 
       {closeDialog && isOpen && session && (
         <Modal
-          title={`${t.register.closeRegister} #${session.id}`}
+          title={<span>{t.register.closeRegister} <bdi dir="ltr">#{session.id}</bdi></span>}
           onClose={() => setCloseDialog(false)}
           className="max-w-sm"
           actions={
@@ -616,17 +627,17 @@ export default function RegisterPage({ openPrinterSettings }: PrinterSettingsLin
 
       {closed && (
         <Modal
-          title={`${t.register.closeSuccess} #${closed.id}`}
+          title={<span>{t.register.closeSuccess} <bdi dir="ltr">#{closed.id}</bdi></span>}
           onClose={() => setClosed(null)}
           className="max-w-sm"
           actions={
             <>
-              <Button className="btn-primary btn-sm" loading={printing.isPrinting(closed)} onClick={() => void printing.print(closed)}>
-                {t.register.printClose}
-              </Button>
               <button type="button" className="btn btn-sm" onClick={() => setClosed(null)}>
                 {t.common.close}
               </button>
+              <Button className="btn-primary btn-sm" loading={printing.isPrinting(closed)} onClick={() => void printing.print(closed)}>
+                {t.register.printClose}
+              </Button>
             </>
           }
         >
