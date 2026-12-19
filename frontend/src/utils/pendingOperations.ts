@@ -22,6 +22,7 @@ const operationSchema = z.discriminatedUnion('command', [
   z.strictObject({ command: z.literal('sale_cancel'), input: commandSchemas.sale_cancel.input }),
   z.strictObject({ command: z.literal('debt_create'), input: commandSchemas.debt_create.input }),
   z.strictObject({ command: z.literal('debt_payment_create'), input: commandSchemas.debt_payment_create.input }),
+  z.strictObject({ command: z.literal('customer_payment_create'), input: commandSchemas.customer_payment_create.input }),
   z.strictObject({ command: z.literal('register_open'), input: commandSchemas.register_open.input }),
   z.strictObject({ command: z.literal('cash_movement_create'), input: commandSchemas.cash_movement_create.input }),
 ])

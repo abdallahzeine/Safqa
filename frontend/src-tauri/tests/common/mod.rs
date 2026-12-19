@@ -44,6 +44,22 @@ pub fn cancel_input(id: &Value) -> Value {
     json!({"id": id, "reason": "Wrong order", "client_reference": Uuid::new_v4().to_string()})
 }
 
+/// Take the shop one step back from migration 11: the table of saved operations is the one that
+/// migration 5 left, which does not know `customer_payment_create`. Edit a shop that is stopped.
+pub fn remove_customer_payment_schema(connection: &rusqlite::Connection) {
+    let migration = safqa::migrations::MIGRATIONS[4].sql;
+    let start = migration.find("CREATE TABLE operation_receipts").unwrap();
+    let table = migration[start..].split_once("STRICT;").unwrap().0;
+    connection
+        .execute_batch(&format!(
+            "ALTER TABLE operation_receipts RENAME TO adjusted_operation_receipts;
+         {table}STRICT;
+         INSERT INTO operation_receipts SELECT * FROM adjusted_operation_receipts;
+         DROP TABLE adjusted_operation_receipts;"
+        ))
+        .expect("restore the operation table of version 10");
+}
+
 pub fn remove_return_schema(connection: &rusqlite::Connection) {
     let migration = safqa::migrations::MIGRATIONS[0].sql;
     let start = migration.find("CREATE TABLE operation_receipts").unwrap();
@@ -381,6 +397,11 @@ impl Shop {
                 body,
                 &mut warning,
             )),
+            "customer_payment_create" => reply(debt_commands::customer_payment_create(
+                store,
+                body,
+                &mut warning,
+            )),
             "debts_outstanding" => reply(debt_commands::debts_outstanding(store, body)),
             "customer_ledger" => reply(debt_commands::customer_ledger(store, body)),
             "debt_statement" => reply(debt_commands::debt_statement(store, body)),
@@ -586,6 +607,17 @@ impl Shop {
         .expect("debt_payment_create")
     }
 
+    /// One payment from a customer, spread over their open debts, with a fresh reference.
+    /// Returns the whole `customer_payment_create` reply.
+    pub fn pay_customer(&mut self, customer_id: &Value, amount: &str, method: &str) -> Value {
+        let reference = Uuid::new_v4().to_string();
+        self.call(
+            "customer_payment_create",
+            customer_payment_input(&reference, customer_id, amount, method),
+        )
+        .expect("customer_payment_create")
+    }
+
     /// Ask whether this pending request was saved, like the window after a lost reply.
     pub fn lookup(&mut self, command: &str, request: &Value) -> Result<Value, String> {
         self.call(
@@ -731,6 +763,21 @@ pub fn payment_input(reference: &str, debt_id: i64, amount: &str, method: &str) 
     json!({
         "client_reference": reference,
         "debt": debt_id,
+        "amount": amount,
+        "method": method,
+    })
+}
+
+/// The JSON that `customer_payment_create` takes.
+pub fn customer_payment_input(
+    reference: &str,
+    customer_id: &Value,
+    amount: &str,
+    method: &str,
+) -> Value {
+    json!({
+        "client_reference": reference,
+        "customer_id": customer_id,
         "amount": amount,
         "method": method,
     })

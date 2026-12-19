@@ -10,7 +10,7 @@ macro_rules! with_commands {
             implemented [settings_get, settings_save],
             implemented [audit_list],
             implemented [sales_list, sale_create, sale_cancel, sale_return],
-            implemented [debts_list, debt_get, debt_create, debt_update, debt_delete, debt_payment_create],
+            implemented [debts_list, debt_get, debt_create, debt_update, debt_delete, debt_payment_create, customer_payment_create],
             implemented [debts_outstanding, customer_ledger, debt_statement],
             implemented [customers_list, customer_create, customer_update, customer_merge, debt_payment_move, debt_payment_reverse],
             implemented [register_current, register_sessions, register_movements, register_open, register_close, register_count_fix, cash_movement_create, register_receipt],

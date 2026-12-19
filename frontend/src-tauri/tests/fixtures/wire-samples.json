@@ -31,7 +31,7 @@
     "app_status": {
       "dataset_epoch": "0b6f1d2e-3c4a-4b5d-8e9f-a1b2c3d4e5f6",
       "reason": null,
-      "schema_version": 10,
+      "schema_version": 11,
       "state": "ready"
     },
     "audit_list": {
@@ -139,6 +139,37 @@
     "customer_merge": {
       "duplicate": false,
       "id": 1
+    },
+    "customer_payment_create": {
+      "amount": "7.00",
+      "balance_after": "3.00",
+      "balance_before": "10.00",
+      "cash_attached": true,
+      "customer_id": 5,
+      "customer_name": "Mona",
+      "customer_phone": null,
+      "duplicate": false,
+      "method": "cash",
+      "occurred_at": "2026-11-29T09:30:00.123456Z",
+      "payments": [
+        {
+          "amount": "4.00",
+          "debt": 4,
+          "id": 2,
+          "order_number": null,
+          "remaining": "0.00",
+          "sale": null
+        },
+        {
+          "amount": "3.00",
+          "debt": 5,
+          "id": 3,
+          "order_number": null,
+          "remaining": "3.00",
+          "sale": null
+        }
+      ],
+      "recorded_by": 1
     },
     "customer_update": {
       "balance": "0.00",
@@ -391,7 +422,7 @@
       "backup_created_at": "2026-11-29T09:30:00.123456Z",
       "candidate_id": "0b6f1d2e-3c4a-4b5d-8e9f-a1b2c3d4e5f6",
       "counts": {
-        "open_debts": 3,
+        "open_debts": 4,
         "products": 1,
         "sales": 1,
         "users": 1
@@ -399,7 +430,7 @@
       "kind": "backup_restore",
       "report_path": "",
       "requires_owner_login": false,
-      "schema_version": 10,
+      "schema_version": 11,
       "shop_name": "Test",
       "source_filename": "shop-backup.sqlite3",
       "staff_changes": [
@@ -814,7 +845,7 @@
       "dataset_epoch": "0b6f1d2e-3c4a-4b5d-8e9f-a1b2c3d4e5f6",
       "reason": null,
       "recovery_code": "7K3M-0QX9-B2RT-H8VW",
-      "schema_version": 10,
+      "schema_version": 11,
       "state": "ready"
     }
   }

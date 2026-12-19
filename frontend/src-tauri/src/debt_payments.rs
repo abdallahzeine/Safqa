@@ -1,4 +1,8 @@
 //! Collect a debt and save its original result in the same transaction.
+//!
+//! `pay_debt` is the one place a payment on a debt is written. `debt_payment_create` calls it for
+//! one debt, and `customer_payments` calls it once for each debt a customer's payment covers, so
+//! the two can never write a payment differently.
 #![cfg(windows)]
 
 use rusqlite::{Transaction, TransactionBehavior, params};
@@ -31,6 +35,27 @@ struct PaymentRequest {
     method: Method,
 }
 
+/// One payment on one debt.
+pub(crate) struct Payment<'a> {
+    pub debt: Id,
+    pub amount: Money,
+    pub method: Method,
+    /// Saved with the payment row, which keeps it unique among payments.
+    pub reference: &'a str,
+}
+
+/// Take one payment on one debt inside the caller's transaction: the payment row, the sale it
+/// pays down, the drawer's cash and the audit entries. Nothing is committed here.
+pub(crate) fn pay_debt(
+    transaction: &Transaction<'_>,
+    payment: &Payment<'_>,
+    actor: Id,
+    now: UtcMicros,
+) -> Result<DebtPaymentCreated> {
+    let collection = prepare_collection(transaction, payment)?;
+    collect(transaction, payment, collection, actor, now)
+}
+
 pub fn debt_payment_create(
     store: &Store,
     session_id: &str,
@@ -45,12 +70,18 @@ pub fn debt_payment_create(
     )?;
     let reference = input.client_reference.as_str();
     validate_reference(reference)?;
+    let payment = Payment {
+        debt: input.debt,
+        amount: input.amount,
+        method: input.method,
+        reference,
+    };
     let (_, replay) = check_retry(&preflight, &actor, input)?;
     if let Some(saved) = replay {
         preflight.commit()?;
         return Ok(saved);
     }
-    prepare_collection(&preflight, input)?;
+    prepare_collection(&preflight, &payment)?;
     preflight.commit()?;
 
     *backup_warning = daily_backup_warning(store)?;
@@ -64,9 +95,8 @@ pub fn debt_payment_create(
         transaction.commit()?;
         return Ok(saved);
     }
-    let collection = prepare_collection(&transaction, input)?;
     let now = UtcMicros::now();
-    let result = collect(&transaction, input, collection, actor.id, now)?;
+    let result = pay_debt(&transaction, &payment, actor.id, now)?;
     operations::save(
         &transaction,
         DEBT_PAYMENT_CREATE,
@@ -138,10 +168,10 @@ struct SaleBalance {
 
 fn prepare_collection(
     transaction: &Transaction<'_>,
-    input: &DebtPaymentCreate,
+    payment: &Payment<'_>,
 ) -> Result<Collection> {
-    let amount = input.amount.positive()?;
-    let debt = project_debt(transaction, input.debt)?
+    let amount = payment.amount.positive()?;
+    let debt = project_debt(transaction, payment.debt)?
         .ok_or_else(|| ApiError::new("not_found", "Debt was not found."))?;
     if debt.status == DebtStatus::Cancelled {
         return Err(ApiError::new(
@@ -194,7 +224,7 @@ fn prepare_collection(
             })
         })
         .transpose()?;
-    let session = if input.method == Method::Cash {
+    let session = if payment.method == Method::Cash {
         Some(require_open_drawer(transaction)?)
     } else {
         None
@@ -209,16 +239,16 @@ fn prepare_collection(
 
 fn collect(
     transaction: &Transaction<'_>,
-    input: &DebtPaymentCreate,
+    payment: &Payment<'_>,
     collection: Collection,
     actor: Id,
     now: UtcMicros,
 ) -> Result<DebtPaymentCreated> {
-    let debt_id = input.debt.value();
-    let amount = input.amount.cents();
+    let debt_id = payment.debt.value();
+    let amount = payment.amount.cents();
     let actor = actor.value();
     let time = now.value();
-    let method = match input.method {
+    let method = match payment.method {
         Method::Cash => "cash",
         Method::Card => "card",
         Method::Other => "other",
@@ -229,7 +259,7 @@ fn collect(
     let payment_id: i64 = transaction.query_row(
         "INSERT INTO debt_payments(debt_id, amount_cents, method, occurred_at, recorded_by, client_reference)
          VALUES(?1, ?2, ?3, ?4, ?5, ?6) RETURNING id",
-        params![debt_id, amount, method, time, actor, input.client_reference],
+        params![debt_id, amount, method, time, actor, payment.reference],
         |row| row.get(0),
     )?;
     let remaining = collection.remaining;
@@ -303,31 +333,31 @@ fn collect(
         "payment",
         "debt",
         debt_id,
-        json!({"amount": input.amount, "method": input.method, "remaining": remaining}),
+        json!({"amount": payment.amount, "method": payment.method, "remaining": remaining}),
     )?;
     if let Some(sale) = &collection.sale {
         write_audit(
             "payment",
             "sale",
             sale.id.value(),
-            json!({"amount": input.amount, "remaining": sale.remaining, "via_debt": true}),
+            json!({"amount": payment.amount, "remaining": sale.remaining, "via_debt": true}),
         )?;
     }
-    let debt = project_debt(transaction, input.debt)?.ok_or_else(storage_error)?;
-    let payment = debt
+    let debt = project_debt(transaction, payment.debt)?.ok_or_else(storage_error)?;
+    let saved = debt
         .payments
         .iter()
-        .find(|payment| payment.id.value() == payment_id)
+        .find(|saved| saved.id.value() == payment_id)
         .ok_or_else(storage_error)?;
     let payment = DebtPayment {
-        id: payment.id,
-        debt: payment.debt,
-        amount: payment.amount,
-        method: payment.method,
-        occurred_at: payment.occurred_at,
-        recorded_by: payment.recorded_by,
-        cash_attached: payment.cash_attached,
-        reversed_at: payment.reversed_at,
+        id: saved.id,
+        debt: saved.debt,
+        amount: saved.amount,
+        method: saved.method,
+        occurred_at: saved.occurred_at,
+        recorded_by: saved.recorded_by,
+        cash_attached: saved.cash_attached,
+        reversed_at: saved.reversed_at,
     };
     let sale = collection
         .sale

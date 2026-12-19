@@ -5,15 +5,16 @@ import { useLanguage } from '../i18n/useLanguage';
 import { BannerContext, useBanner } from './useBanner';
 import type { BannerValue } from './useBanner';
 
-type BannerKind = 'error' | 'warning';
+type BannerKind = 'error' | 'warning' | 'success';
 
 // Fixed class names so Tailwind/daisyUI generates them (a runtime `alert-${kind}` is never scanned).
 const KIND_CLASS: Record<BannerKind, string> = {
   error: 'alert-error',
   warning: 'alert-warning',
+  success: 'alert-success',
 };
 
-/** One red or yellow message with a × button. Red stays until closed or until the next action; yellow stays until closed. */
+/** One red, yellow or green message with a × button. Red stays until closed or until the next action; yellow and green stay until closed. */
 export function Banner({ kind, onClose, children }: { kind: BannerKind; onClose: () => void; children: ReactNode }) {
   const { t } = useLanguage();
   return (

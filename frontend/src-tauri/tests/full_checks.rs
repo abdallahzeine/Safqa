@@ -181,6 +181,7 @@ fn stopped_v7_shop() -> Shop {
              PRAGMA user_version = 7;",
         )
         .expect("recreate the v7 schema");
+    common::remove_customer_payment_schema(&connection);
     drop(connection);
     shop
 }

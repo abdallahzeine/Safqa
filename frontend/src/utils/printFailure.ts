@@ -19,5 +19,7 @@ export function printFailureView(error: unknown, kind: DocumentRequest['kind'], 
   const message = missing ? t.printing.printerMissing
     : code === 'print_failed' ? t.printing.printFailed
       : errorMessage(error, t);
-  return { text: `${message}${canRetry && kind === 'receipt' ? ` ${t.printing.saleSaved}` : ''}`, canRetry, missing };
+  // A receipt is printed after its sale or payment is saved, so a failed print says the money part is done.
+  const saved = kind === 'receipt' ? t.printing.saleSaved : kind === 'payment_receipt' ? t.printing.paymentSaved : null;
+  return { text: `${message}${canRetry && saved ? ` ${saved}` : ''}`, canRetry, missing };
 }

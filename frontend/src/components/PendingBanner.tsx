@@ -213,6 +213,7 @@ function amountOf(operation: PendingOperation): string | null {
     case 'debt_create':
       return normalized(operation.input.original_amount)
     case 'debt_payment_create':
+    case 'customer_payment_create':
     case 'cash_movement_create':
       return normalized(operation.input.amount)
     case 'register_open':

@@ -5,7 +5,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::{
-    checkout, debt_payments, debt_writes,
+    checkout, customer_payments, debt_payments, debt_writes,
     dto::{Id, OperationLookup, OperationResult, PosUser, Reference},
     error::{ApiError, Result},
     register,
@@ -18,6 +18,7 @@ pub(crate) const SALE_RETURN: &str = "sale_return";
 pub(crate) const SALE_CREATE: &str = "sale_create";
 pub(crate) const DEBT_CREATE: &str = "debt_create";
 pub(crate) const DEBT_PAYMENT_CREATE: &str = "debt_payment_create";
+pub(crate) const CUSTOMER_PAYMENT_CREATE: &str = "customer_payment_create";
 pub(crate) const REGISTER_OPEN: &str = "register_open";
 pub(crate) const CASH_MOVEMENT_CREATE: &str = "cash_movement_create";
 
@@ -144,6 +145,7 @@ fn canonical_request(input: &Reference, actor: Id) -> Option<String> {
         SALE_CREATE => checkout::canonical_request(&decode(request)?, actor),
         DEBT_CREATE => debt_writes::canonical_request(&decode(request)?, actor),
         DEBT_PAYMENT_CREATE => debt_payments::canonical_request(&decode(request)?, actor),
+        CUSTOMER_PAYMENT_CREATE => customer_payments::canonical_request(&decode(request)?, actor),
         REGISTER_OPEN => register::canonical_open(&decode(request)?, actor),
         CASH_MOVEMENT_CREATE => register::canonical_cash_movement(&decode(request)?, actor),
         command => return crate::customers::canonical(command, request, actor),
@@ -189,6 +191,7 @@ fn decode_result(command: &str, response: &str) -> Result<OperationResult> {
         OperationResult::Sale(result) => &mut result.duplicate,
         OperationResult::Debt(result) => &mut result.duplicate,
         OperationResult::Payment(result) => &mut result.duplicate,
+        OperationResult::CustomerPayment(result) => &mut result.duplicate,
         OperationResult::Register(result) => &mut result.duplicate,
         OperationResult::Cash(result) => &mut result.duplicate,
         OperationResult::CustomerCorrection(result) => &mut result.duplicate,
@@ -205,6 +208,9 @@ pub(crate) fn decode_saved_result(command: &str, response: &str) -> Result<Opera
         SALE_CREATE => serde_json::from_str(response).map(OperationResult::Sale),
         DEBT_CREATE => serde_json::from_str(response).map(OperationResult::Debt),
         DEBT_PAYMENT_CREATE => serde_json::from_str(response).map(OperationResult::Payment),
+        CUSTOMER_PAYMENT_CREATE => {
+            serde_json::from_str(response).map(OperationResult::CustomerPayment)
+        }
         REGISTER_OPEN => serde_json::from_str(response).map(OperationResult::Register),
         CASH_MOVEMENT_CREATE => serde_json::from_str(response).map(OperationResult::Cash),
         crate::customers::MERGE | crate::customers::MOVE | crate::customers::REVERSE => {

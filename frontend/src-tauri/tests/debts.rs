@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{OWNER, OWNER_PASSWORD, Shop, payment_input, sale_input};
+use common::{OWNER, OWNER_PASSWORD, Shop, customer_payment_input, payment_input, sale_input};
 use rusqlite::{Connection, params};
 use safqa::error::ApiError;
 use serde_json::{Value, json};
@@ -3002,4 +3002,336 @@ fn merging_customers_and_reversing_a_payment_may_take_a_customer_over_the_limit(
             .code,
         "credit_limit"
     );
+}
+
+// ---- One payment from a customer, spread over their open debts --------------------------------
+
+fn customer_of(shop: &mut Shop, debt: i64) -> Value {
+    debt_now(shop, debt)["customer_id"].clone()
+}
+
+/// A customer who owes 40.00 and then 60.00 as two manual debts, the older one first.
+/// Returns the customer id and the two debt ids.
+fn owes_forty_then_sixty(shop: &mut Shop) -> (Value, i64, i64) {
+    shop.freeze_clock("2026-11-22T10:00:00.000000Z");
+    let first = new_debt(shop, "أحمد", "40.00");
+    shop.freeze_clock("2026-11-23T10:00:00.000000Z");
+    let second = new_debt(shop, "أحمد", "60.00");
+    shop.freeze_clock("2026-11-24T11:30:00.000000Z");
+    (customer_of(shop, first), first, second)
+}
+
+fn payment_audit_entity_ids(shop: &mut Shop) -> Vec<i64> {
+    let mut ids: Vec<i64> = shop
+        .rows("audit_list", json!({}))
+        .expect("audit_list")
+        .as_array()
+        .expect("audit rows")
+        .iter()
+        .filter(|row| row["action"] == "payment" && row["entity_type"] == "debt")
+        .map(|row| row["entity_id"].as_i64().expect("debt id"))
+        .collect();
+    ids.sort_unstable();
+    ids
+}
+
+fn payment_count(shop: &mut Shop, debt: i64) -> usize {
+    debt_now(shop, debt)["payments"]
+        .as_array()
+        .expect("payments")
+        .len()
+}
+
+#[test]
+fn one_payment_over_two_debts_pays_the_oldest_first_and_saves_everything_together() {
+    let mut shop = Shop::new();
+    let (customer, first, second) = owes_forty_then_sixty(&mut shop);
+    let drawer = shop.open_drawer("0.00");
+
+    let paid = shop.pay_customer(&customer, "80.00", "cash");
+
+    assert_eq!(paid["duplicate"], false);
+    assert_eq!(paid["amount"], "80.00");
+    assert_eq!(paid["method"], "cash");
+    assert_eq!(paid["balance_before"], "100.00");
+    assert_eq!(paid["balance_after"], "20.00");
+    assert_eq!(paid["cash_attached"], true);
+    let lines = paid["payments"].as_array().expect("payments");
+    assert_eq!(lines.len(), 2);
+    assert_eq!(lines[0]["debt"], first);
+    assert_eq!(lines[0]["amount"], "40.00");
+    assert_eq!(lines[0]["remaining"], "0.00");
+    assert_eq!(lines[1]["debt"], second);
+    assert_eq!(lines[1]["amount"], "40.00");
+    assert_eq!(lines[1]["remaining"], "20.00");
+
+    // The first debt is paid off, the second has 20.00 left.
+    let first_now = debt_now(&mut shop, first);
+    assert_eq!(first_now["status"], "paid");
+    assert_eq!(first_now["remaining_balance"], "0.00");
+    let second_now = debt_now(&mut shop, second);
+    assert_eq!(second_now["status"], "open");
+    assert_eq!(second_now["remaining_balance"], "20.00");
+    assert_eq!(
+        shop.call("customer_ledger", json!({"customer_id": customer}))
+            .unwrap()["total_remaining"],
+        "20.00"
+    );
+
+    // The drawer got 80.00, one movement for each debt.
+    let current = shop.call("register_current", json!({})).unwrap();
+    assert_eq!(current["summary"]["debt_cash_total"], "80.00");
+    assert_eq!(current["summary"]["debt_cash_count"], 2);
+    assert_eq!(
+        shop.call("register_movements", json!({"session": drawer}))
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    // The audit has both.
+    assert_eq!(payment_audit_entity_ids(&mut shop), [first, second]);
+}
+
+#[test]
+fn a_card_payment_over_a_sale_debt_and_a_manual_debt_updates_the_sale_and_leaves_the_drawer_alone() {
+    let mut shop = Shop::new();
+    shop.freeze_clock("2026-11-22T10:00:00.000000Z");
+    let tea = shop.product("Tea", &[("Standard", "100.00")])[0];
+    shop.open_drawer("0.00");
+    let sold = shop.sell(&[(tea, 1, "100.00")], "40.00", "cash", Some("Ali"));
+    let sale_id = sold["sale"]["id"].clone();
+    shop.freeze_clock("2026-11-23T10:00:00.000000Z");
+    let manual = new_debt(&mut shop, "Ali", "25.00");
+    let customer = customer_of(&mut shop, manual);
+    shop.freeze_clock("2026-11-24T10:00:00.000000Z");
+
+    let paid = shop.pay_customer(&customer, "70.00", "card");
+
+    assert_eq!(paid["balance_before"], "85.00");
+    assert_eq!(paid["balance_after"], "15.00");
+    assert_eq!(paid["cash_attached"], Value::Null);
+    let lines = paid["payments"].as_array().expect("payments");
+    assert_eq!(lines.len(), 2);
+    // The older debt is the one from the sale.
+    assert_eq!(lines[0]["sale"], sale_id);
+    assert_eq!(lines[0]["order_number"], sold["sale"]["order_number"]);
+    assert_eq!(lines[0]["amount"], "60.00");
+    assert_eq!(lines[0]["remaining"], "0.00");
+    assert_eq!(lines[1]["debt"], manual);
+    assert_eq!(lines[1]["sale"], Value::Null);
+    assert_eq!(lines[1]["order_number"], Value::Null);
+    assert_eq!(lines[1]["amount"], "10.00");
+    assert_eq!(lines[1]["remaining"], "15.00");
+
+    let sales = shop.rows("sales_list", json!({})).expect("sales_list");
+    let sale = sales
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|sale| sale["id"] == sale_id)
+        .expect("the sale");
+    assert_eq!(sale["amount_paid"], "100.00");
+    assert_eq!(sale["remaining"], "0.00");
+    assert_eq!(sale["status"], "paid");
+    assert_eq!(
+        shop.call("register_current", json!({})).unwrap()["summary"]["debt_cash_total"],
+        "0.00"
+    );
+}
+
+#[test]
+fn a_customer_payment_above_the_whole_balance_is_refused_and_nothing_is_saved() {
+    let mut shop = Shop::new();
+    let (customer, first, second) = owes_forty_then_sixty(&mut shop);
+    let drawer = shop.open_drawer("0.00");
+    let input = customer_payment_input(&Uuid::new_v4().to_string(), &customer, "120.00", "cash");
+
+    let (code, _details) = shop.call_err("customer_payment_create", input.clone());
+
+    assert_eq!(code, "overpayment");
+    assert_eq!(debt_now(&mut shop, first)["remaining_balance"], "40.00");
+    assert_eq!(debt_now(&mut shop, second)["remaining_balance"], "60.00");
+    assert_eq!(payment_count(&mut shop, first) + payment_count(&mut shop, second), 0);
+    assert_eq!(
+        shop.call("register_movements", json!({"session": drawer}))
+            .unwrap(),
+        json!([])
+    );
+    assert!(payment_audit_entity_ids(&mut shop).is_empty());
+    assert_eq!(
+        shop.lookup("customer_payment_create", &input).unwrap(),
+        json!({"state": "absent"})
+    );
+}
+
+#[test]
+fn a_failure_on_the_second_debt_takes_back_the_first() {
+    let mut shop = Shop::new();
+    let (customer, first, second) = owes_forty_then_sixty(&mut shop);
+    // The drawer has room for the 40.00 of the first debt and not for the 40.00 of the second,
+    // so the second part of the payment fails after the first part was already written.
+    let drawer = shop.open_drawer("9999999959.99");
+    let input = customer_payment_input(&Uuid::new_v4().to_string(), &customer, "80.00", "cash");
+
+    let error = shop
+        .run("customer_payment_create", input.clone())
+        .unwrap_err();
+
+    assert_eq!(error.code, "validation");
+    assert!(error.fields.unwrap().contains_key("amount"));
+    let first_now = debt_now(&mut shop, first);
+    assert_eq!(first_now["remaining_balance"], "40.00");
+    assert_eq!(first_now["status"], "open");
+    assert_eq!(debt_now(&mut shop, second)["remaining_balance"], "60.00");
+    assert_eq!(payment_count(&mut shop, first) + payment_count(&mut shop, second), 0);
+    assert_eq!(
+        shop.call("register_movements", json!({"session": drawer}))
+            .unwrap(),
+        json!([])
+    );
+    assert!(payment_audit_entity_ids(&mut shop).is_empty());
+    assert_eq!(
+        shop.call("customer_ledger", json!({"customer_id": customer}))
+            .unwrap()["total_remaining"],
+        "100.00"
+    );
+    assert_eq!(
+        shop.lookup("customer_payment_create", &input).unwrap(),
+        json!({"state": "absent"})
+    );
+}
+
+#[test]
+fn the_same_customer_payment_sent_twice_is_taken_once() {
+    let mut shop = Shop::new();
+    let (customer, first, second) = owes_forty_then_sixty(&mut shop);
+    shop.open_drawer("0.00");
+    let reference = Uuid::new_v4().to_string();
+    let request = customer_payment_input(&reference, &customer, "80.00", "cash");
+
+    let saved = shop
+        .call("customer_payment_create", request.clone())
+        .expect("first send");
+    let again = shop
+        .call("customer_payment_create", request.clone())
+        .expect("second send");
+
+    assert_eq!(saved["duplicate"], false);
+    let mut same = saved.clone();
+    same["duplicate"] = json!(true);
+    assert_eq!(again, same);
+    assert_eq!(payment_count(&mut shop, first), 1);
+    assert_eq!(payment_count(&mut shop, second), 1);
+    assert_eq!(debt_now(&mut shop, second)["remaining_balance"], "20.00");
+    assert_eq!(
+        shop.call("register_current", json!({})).unwrap()["summary"]["debt_cash_total"],
+        "80.00"
+    );
+    assert_eq!(payment_audit_entity_ids(&mut shop), [first, second]);
+
+    // After a lost reply the window asks, and gets the saved result.
+    assert_eq!(
+        shop.lookup("customer_payment_create", &request).unwrap(),
+        json!({"state": "committed", "command": "customer_payment_create", "result": same})
+    );
+    shop.restart();
+    shop.login(OWNER, OWNER_PASSWORD);
+    assert_eq!(
+        shop.call("customer_payment_create", request).unwrap(),
+        same
+    );
+
+    // The reference belongs to this request: another amount, or another command, is refused.
+    assert_eq!(
+        shop.call_err(
+            "customer_payment_create",
+            customer_payment_input(&reference, &customer, "10.00", "cash")
+        )
+        .0,
+        "reference_conflict"
+    );
+    assert_eq!(
+        shop.call_err(
+            "debt_payment_create",
+            payment_input(&reference, second, "10.00", "cash")
+        )
+        .0,
+        "reference_conflict"
+    );
+    assert_eq!(payment_count(&mut shop, second), 1);
+}
+
+#[test]
+fn a_customer_payment_that_cannot_be_taken_changes_nothing() {
+    let mut shop = Shop::new();
+    let (customer, first, second) = owes_forty_then_sixty(&mut shop);
+    let reference = || Uuid::new_v4().to_string();
+
+    // Nothing to pay.
+    let zero = customer_payment_input(&reference(), &customer, "0.00", "card");
+    let error = shop.run("customer_payment_create", zero).unwrap_err();
+    assert_eq!(error.code, "validation");
+    assert!(error.fields.unwrap().contains_key("amount"));
+
+    // Cash needs an open drawer, as a payment on one debt does.
+    let cash = customer_payment_input(&reference(), &customer, "50.00", "cash");
+    assert_eq!(
+        shop.call_err("customer_payment_create", cash).0,
+        "register_required"
+    );
+    assert_eq!(payment_count(&mut shop, first) + payment_count(&mut shop, second), 0);
+
+    // A customer with nothing open owes nothing, so any amount is too much.
+    let paid_up = new_debt(&mut shop, "سارة", "10.00");
+    shop.receive(paid_up, "10.00", "card");
+    let sara = customer_of(&mut shop, paid_up);
+    let none = customer_payment_input(&reference(), &sara, "1.00", "card");
+    assert_eq!(
+        shop.call_err("customer_payment_create", none).0,
+        "overpayment"
+    );
+    assert_eq!(payment_count(&mut shop, paid_up), 1);
+
+    // A customer that does not exist.
+    let nobody = customer_payment_input(&reference(), &json!(999_999), "1.00", "card");
+    assert_eq!(
+        shop.call_err("customer_payment_create", nobody).0,
+        "not_found"
+    );
+    assert_eq!(debt_now(&mut shop, first)["remaining_balance"], "40.00");
+    assert_eq!(debt_now(&mut shop, second)["remaining_balance"], "60.00");
+    assert_eq!(payment_audit_entity_ids(&mut shop), [paid_up]);
+}
+
+#[test]
+fn a_cashier_can_take_one_payment_over_several_debts() {
+    let mut shop = Shop::new();
+    shop.add_cashier("cashier");
+    let (customer, first, second) = owes_forty_then_sixty(&mut shop);
+    shop.open_drawer("0.00");
+    shop.login("cashier", "password2");
+
+    let paid = shop.pay_customer(&customer, "100.00", "cash");
+
+    assert_eq!(paid["balance_after"], "0.00");
+    assert_eq!(paid["payments"].as_array().unwrap().len(), 2);
+    assert_eq!(debt_now(&mut shop, first)["status"], "paid");
+    assert_eq!(debt_now(&mut shop, second)["status"], "paid");
+    let payments = debt_now(&mut shop, second)["payments"].clone();
+    assert_eq!(payments[0]["recorded_by"], paid["recorded_by"]);
+}
+
+#[test]
+fn paying_one_debt_by_itself_still_works_as_before() {
+    let mut shop = Shop::new();
+    let (_customer, first, second) = owes_forty_then_sixty(&mut shop);
+    shop.open_drawer("0.00");
+
+    let single = shop.receive(second, "10.00", "cash");
+
+    assert_eq!(single["payment"]["cash_attached"], true);
+    assert_eq!(debt_now(&mut shop, second)["remaining_balance"], "50.00");
+    assert_eq!(debt_now(&mut shop, first)["remaining_balance"], "40.00");
 }

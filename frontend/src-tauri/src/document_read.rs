@@ -4,14 +4,15 @@
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior};
 
 use crate::{
+    customer_payments,
     debts::project_customer_ledger,
     document_texts::language_of,
-    documents::{self, Doc, ReceiptSale, ReturnReceipt, ShopText},
+    documents::{self, Doc, PaymentReceipt, ReceiptSale, ReturnReceipt, ShopText},
     dto::{DocumentGet, DocumentKind, Id, Language, RegisterStatus, ReportInput, Sale},
     error::{ApiError, Result},
     money::Money,
     receipt_texts,
-    register::{receipt_settings, session_with_summary, shop_language},
+    register::{receipt_settings, session_with_summary, shop_language, validate_reference},
     render::Paper,
     reports::report_for,
     sales::read_sale,
@@ -20,16 +21,17 @@ use crate::{
     time::UtcMicros,
 };
 
-// Receipts, return receipts and the drawer close-out are open to cashiers, like the sale
-// details (`sales_list`) and the drawer close-out (`register_receipt`) they mirror. The spec
-// gives the owner the sales reports and the customer statements, so those two and the test
-// print (the owner's printer settings) are owner-only. `debt_statement` and `sales_report`
-// follow the same rule.
+// Receipts, return receipts, payment receipts and the drawer close-out are open to cashiers,
+// like the sale details (`sales_list`), the debt payment they record (`customer_payment_create`)
+// and the drawer close-out (`register_receipt`) they mirror. The spec gives the owner the sales
+// reports and the customer statements, so those two and the test print (the owner's printer
+// settings) are owner-only. `debt_statement` and `sales_report` follow the same rule.
 fn gate(kind: DocumentKind) -> Gate {
     match kind {
-        DocumentKind::Receipt | DocumentKind::ReturnReceipt | DocumentKind::Closeout => {
-            Gate::Staff
-        }
+        DocumentKind::Receipt
+        | DocumentKind::ReturnReceipt
+        | DocumentKind::PaymentReceipt
+        | DocumentKind::Closeout => Gate::Staff,
         DocumentKind::Statement | DocumentKind::Report | DocumentKind::Test => Gate::Admin,
     }
 }
@@ -154,6 +156,21 @@ pub fn document_with<T>(
                 customer: customer.as_deref(),
             };
             documents::return_doc(&receipt, &shop, language, &currency, zone)?
+        }
+        DocumentKind::PaymentReceipt => {
+            // The receipt is read back from the payment saved under its reference, so it needs
+            // no table of its own and prints the same every time.
+            let reference = input.client_reference.as_deref().ok_or_else(|| {
+                ApiError::validation("client_reference", "Choose what to show.")
+            })?;
+            validate_reference(reference)?;
+            let payment = customer_payments::saved(&transaction, reference)?;
+            let cashier = username(&transaction, payment.recorded_by)?;
+            let receipt = PaymentReceipt {
+                payment: &payment,
+                cashier: cashier.as_deref(),
+            };
+            documents::payment_receipt_doc(&receipt, &today, language, &currency, zone)?
         }
         DocumentKind::Closeout => {
             let (session, summary) = session_with_summary(&transaction, required_id(input)?)?

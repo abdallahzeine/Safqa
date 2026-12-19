@@ -479,6 +479,7 @@ export interface Strings {
     printerMissing: string;
     printFailed: string;
     saleSaved: string;
+    paymentSaved: string;
     tryAgain: string;
   };
   products: {
@@ -588,8 +589,9 @@ export interface Strings {
     saleLinkedAmount: string;
     checking: string;
     invalidAmount: string;
-    paymentInterrupted: string;
-    partialPayment: string;
+    /** The notice after a customer payment is saved. `{amount}` is what was paid. */
+    paymentSaved: string;
+    printReceipt: string;
     moveSearchHint: string;
     clearedByReturn: string;
   };

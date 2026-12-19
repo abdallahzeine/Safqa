@@ -2,11 +2,11 @@
 #![cfg(windows)]
 
 use crate::{
-    debt_payments, debt_statement, debt_writes, debts,
+    customer_payments, debt_payments, debt_statement, debt_writes, debts,
     dto::{
-        self, AuthEnvelope, ById, Customer, CustomerLedger, Debt, DebtCreate, DebtCreated,
-        DebtFilter, DebtPaymentCreate, DebtPaymentCreated, DebtUpdate, DeleteResult, Empty,
-        Outstanding, Page, Receipt,
+        self, AuthEnvelope, ById, Customer, CustomerLedger, CustomerPaymentCreate,
+        CustomerPaymentCreated, Debt, DebtCreate, DebtCreated, DebtFilter, DebtPaymentCreate,
+        DebtPaymentCreated, DebtUpdate, DeleteResult, Empty, Outstanding, Page, Receipt,
     },
     error::Result,
     register::RegisterBackupWarning,
@@ -62,6 +62,21 @@ pub fn debt_payment_create(
     *backup_warning = None;
     let request = dto::decode::<AuthEnvelope<DebtPaymentCreate>>(body)?.request;
     debt_payments::debt_payment_create(store, &request.session_id, &request.input, backup_warning)
+}
+
+pub fn customer_payment_create(
+    store: &Store,
+    body: Value,
+    backup_warning: &mut Option<RegisterBackupWarning>,
+) -> Result<CustomerPaymentCreated> {
+    *backup_warning = None;
+    let request = dto::decode::<AuthEnvelope<CustomerPaymentCreate>>(body)?.request;
+    customer_payments::customer_payment_create(
+        store,
+        &request.session_id,
+        &request.input,
+        backup_warning,
+    )
 }
 
 pub fn debts_outstanding(store: &Store, body: Value) -> Result<Vec<Outstanding>> {

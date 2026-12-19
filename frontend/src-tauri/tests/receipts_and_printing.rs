@@ -1121,6 +1121,7 @@ fn manual_print_all_documents_to_pdf() {
                 customer_id: None,
                 kind,
                 id: id.map(|id| Id::new(id).expect("a valid id")),
+                client_reference: None,
                 customer: customer.map(str::to_owned),
                 preset,
                 from_date: None,

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, apiErrorCode, errorMessage } from '../api/client';
-import { idSchema, type CommandInput, type CommandOutput, type CustomerLedger, type DocumentRequest } from '../api/contracts';
+import { commandSchemas, idSchema, type CommandInput, type CommandOutput, type DocumentRequest } from '../api/contracts';
 import { runWithRecovery } from '../api/runWithRecovery';
 import { useAuth } from '../auth/AuthContext';
 import AccountEditor, { type AccountAction } from '../components/AccountEditor';
@@ -17,16 +17,25 @@ import { useEmptyText } from '../components/useEmptyText';
 import { Async, Button, Field, PageHeader, Panel, Stat, Stats } from '../components/ui';
 import { useLoad } from '../hooks';
 import { useLanguage } from '../i18n/useLanguage';
+import { useShopSettings } from '../settings/ShopSettingsProvider';
+import { customerPaymentInput, takeCustomerPayment, type CustomerPaymentInput } from '../utils/customerPayment';
 import { formatCents, formatMoney } from '../utils/format';
-import { formatWire, sumCents, wireToCents } from '../utils/money';
+import { sumCents, wireToCents } from '../utils/money';
 
 type PendingWrite =
   | { command: 'debt_create'; input: CommandInput<'debt_create'> }
-  | { command: 'debt_payment_create'; input: CommandInput<'debt_payment_create'> };
+  | { command: 'customer_payment_create'; input: CustomerPaymentInput };
+/** The payment that was just saved: what it came to, and the receipt the cashier can print for it. */
+type SavedPayment = { amount: string; receipt: DocumentRequest };
+function savedPaymentOf(reference: string, amount: string): SavedPayment {
+  const receipt = commandSchemas.document_get.input.parse({ kind: 'payment_receipt', client_reference: reference });
+  return { amount, receipt };
+}
 export default function DebtsPage({ openPrinterSettings }: PrinterSettingsLink) {
   const { t, lang, currency } = useLanguage();
   const { isAdmin, recorder } = useAuth();
   const { ready, waiting, check } = usePending();
+  const { settings } = useShopSettings();
   const printing = useDocumentPrint();
   const emptyMessage = useEmptyText();
   const list = useLoad(api.customers, []);
@@ -40,7 +49,7 @@ export default function DebtsPage({ openPrinterSettings }: PrinterSettingsLink) 
   const [checking, setChecking] = useState(false);
   const [pendingWrite, setPendingWrite] = useState<PendingWrite | null>(null);
   const [cashMissed, setCashMissed] = useState(false);
-  const [paymentNotice, setPaymentNotice] = useState<string | null>(null);
+  const [savedPayment, setSavedPayment] = useState<SavedPayment | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [showStatement, setShowStatement] = useState(false);
   const inFlight = useRef(false);
@@ -64,7 +73,7 @@ export default function DebtsPage({ openPrinterSettings }: PrinterSettingsLink) 
   const account = list.data.find(row => row.id === customer);
   const totalOwed = useMemo(() => sumCents(list.data.map((row) => wireToCents(row.balance))), [list.data]);
   const pendingDebt = waiting.some(({ operation }) =>
-    operation.command === 'debt_create' || operation.command === 'debt_payment_create'
+    operation.command === 'debt_create' || operation.command === 'debt_payment_create' || operation.command === 'customer_payment_create'
       || operation.command === 'customer_merge' || operation.command === 'debt_payment_move' || operation.command === 'debt_payment_reverse',
   );
   const canWrite = recorder !== null && ready && !pendingDebt && pendingWrite === null && !busy;
@@ -103,11 +112,15 @@ export default function DebtsPage({ openPrinterSettings }: PrinterSettingsLink) 
       if (!active) return;
       setPendingWrite(null);
       if (reply?.state === 'committed' && reply.command === pendingWrite.command) {
-        if (reply.command === 'debt_payment_create' && reply.result.payment.cash_attached === false) {
-          setCashMissed(true);
+        if (reply.command === 'customer_payment_create' && pendingWrite.command === 'customer_payment_create') {
+          // Found saved after a lost answer: the receipt can be printed, but it is not printed on its own.
+          setSavedPayment(savedPaymentOf(pendingWrite.input.client_reference, reply.result.amount));
+          if (reply.result.cash_attached === false) setCashMissed(true);
+          void refresh(reply.result.customer_id);
+        } else if (reply.command === 'debt_create') {
+          setSearch('');
+          void refresh(reply.result.debt.customer_id);
         }
-        if (reply.command === 'debt_create') setSearch('');
-        void refresh(reply.result.debt.customer_id);
       } else {
         void refresh();
       }
@@ -139,55 +152,31 @@ export default function DebtsPage({ openPrinterSettings }: PrinterSettingsLink) 
     await refresh();
   }
 
-  async function handlePayment(ledger: CustomerLedger, amount: number, method: DebtPayMethod) {
-    if (!canWrite || !recorder || inFlight.current) return null;
-    let remaining = amount;
+  // One request for the whole amount. Rust spreads it over the customer's open debts, oldest first, and
+  // saves all of it or none of it, so there is no half-applied payment to untangle.
+  async function handlePayment(amount: number, method: DebtPayMethod) {
+    if (!canWrite || !recorder || customer === null || inFlight.current) return null;
     let fieldError: string | null = null;
-    setPaymentNotice(null);
+    setSavedPayment(null);
     await run(async () => {
-      // The ledger is oldest first. Each write can be replayed by its own reference.
-      for (const entry of ledger.entries) {
-        if (entry.kind !== 'debt' || entry.status !== 'open') continue;
-        const portion = Math.min(remaining, wireToCents(entry.remaining_balance));
-        if (portion <= 0) continue;
-        const input = {
-          client_reference: crypto.randomUUID(),
-          debt: entry.id,
-          amount: formatWire(portion),
-          method,
-        };
-        const outcome = await runWithRecovery(recorder, 'debt_payment_create', input, () => setChecking(true));
-        if (outcome.state === 'pending' || outcome.state === 'conflict') {
-          if (remaining > portion) {
-            setPaymentNotice(t.debts.paymentInterrupted.replace('{amount}', formatCents(remaining - portion, lang, currency)));
-          }
-          await waitForPending({ command: 'debt_payment_create', input });
-          return;
-        }
-        setChecking(false);
-        if (method === 'cash') {
-          if (outcome.state === 'saved') {
-            if (outcome.result.payment.cash_attached === false) setCashMissed(true);
-          } else {
-            const reply = await api.operationLookup('debt_payment_create', input).catch(() => null);
-            if (reply?.state === 'committed' && reply.command === 'debt_payment_create' && reply.result.payment.cash_attached === false) {
-              setCashMissed(true);
-            }
-          }
-        }
-        remaining -= portion;
-        if (remaining === 0) break;
+      const input = customerPaymentInput(customer, amount, method);
+      const outcome = await takeCustomerPayment(recorder, input, () => setChecking(true));
+      if (outcome.state === 'unconfirmed') {
+        await waitForPending({ command: 'customer_payment_create', input });
+        return;
       }
+      setChecking(false);
+      const saved = savedPaymentOf(input.client_reference, outcome.result?.amount ?? input.amount);
+      setSavedPayment(saved);
+      if (outcome.result?.cash_attached === false) setCashMissed(true);
+      // Like a sale: print by itself only for a payment saved just now, not one found saved afterwards.
+      if (outcome.state === 'saved' && !outcome.result.duplicate && settings.autoPrint) void printing.print(saved.receipt);
       setPaying(false);
       await refresh();
     }, async (err) => {
-      if (remaining < amount) {
-        setPaying(false);
-        setPaymentNotice(t.debts.partialPayment.replace('{amount}', formatCents(amount - remaining, lang, currency)));
-      }
       const code = apiErrorCode(err);
-      if (remaining === amount && code === 'overpayment') fieldError = t.messages.amountExceeds;
-      else if (remaining === amount && code === 'register_required') fieldError = errorMessage(err, t);
+      if (code === 'overpayment') fieldError = t.messages.amountExceeds;
+      else if (code === 'register_required') fieldError = errorMessage(err, t);
       else setActionError(errorMessage(err, t));
       await refresh();
     });
@@ -273,7 +262,17 @@ export default function DebtsPage({ openPrinterSettings }: PrinterSettingsLink) 
     <>
       <PrintWarning printing={printing} openPrinterSettings={openPrinterSettings} />
       {cashMissed && <Banner kind="warning" onClose={() => setCashMissed(false)}>{t.messages.debtCashMissed}</Banner>}
-      {paymentNotice && <Banner kind="warning" onClose={() => setPaymentNotice(null)}>{paymentNotice}</Banner>}
+      {savedPayment && (
+        <Banner kind="success" onClose={() => setSavedPayment(null)}>
+          <span className="flex flex-wrap items-center gap-2">
+            <span>{t.debts.paymentSaved.replace('{amount}', formatMoney(savedPayment.amount, lang, currency))}</span>
+            <Button className="btn-sm" loading={printing.isPrinting(savedPayment.receipt)}
+              onClick={() => void printing.print(savedPayment.receipt)}>
+              {t.debts.printReceipt}
+            </Button>
+          </span>
+        </Banner>
+      )}
       {actionError && <Banner kind="error" onClose={() => setActionError(null)}>{actionError}</Banner>}
     </>
   );
@@ -290,7 +289,7 @@ export default function DebtsPage({ openPrinterSettings }: PrinterSettingsLink) 
           </Button>
         )}
       />
-      {!editor && (printing.failure || cashMissed || paymentNotice || actionError) && (
+      {!editor && (printing.failure || cashMissed || savedPayment || actionError) && (
         <div className={panelOpen ? 'hidden flex-col gap-2 min-[1100px]:flex' : 'flex flex-col gap-2'}>
           {notices}
         </div>
@@ -364,7 +363,7 @@ export default function DebtsPage({ openPrinterSettings }: PrinterSettingsLink) 
                 busy={busy}
                 checking={checking}
                 canWrite={canWrite && !ledger.loading && !ledger.error}
-                onSubmit={(amount, method) => handlePayment(customerData.history, amount, method)}
+                onSubmit={handlePayment}
                 onClose={() => setPaying(false)}
               />
             )}

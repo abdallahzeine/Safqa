@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{OWNER_PASSWORD, Shop, sale_input};
+use common::{OWNER_PASSWORD, Shop, customer_payment_input, sale_input};
 use safqa::command_inventory::COMMANDS;
 use serde_json::{Value, json};
 use std::{
@@ -13,6 +13,7 @@ use std::{
 const NOW: &str = "2026-11-29T09:30:00.123456Z";
 const SALE_REFERENCE: &str = "5f0c2a8e-1b7d-4c3e-9a6f-2d8b7e4c1a90";
 const SHORT_REFERENCE: &str = "a3e1f9c4-6d2b-4e8a-b7c5-0f1d3e5a7b92";
+const CUSTOMER_PAYMENT_REFERENCE: &str = "3b9d7e41-5c28-4a60-9f1e-8d2c6b0a4e75";
 // Every shop gets a new random dataset id; the sample keeps a fixed one of the same form.
 const DATASET_EPOCH: &str = "0b6f1d2e-3c4a-4b5d-8e9f-a1b2c3d4e5f6";
 // Recovery codes and session ids are random too; the samples keep fixed ones of the same form.
@@ -193,6 +194,20 @@ fn samples() -> Value {
     let customers_list = shop
         .call("customers_list", json!({"search":"079"}))
         .unwrap();
+    // One payment over two debts of a new customer: the first is paid in full, the second in part.
+    let first = shop.debt("Mona", "4.00");
+    shop.debt("Mona", "6.00");
+    let customer_payment_create = shop
+        .call(
+            "customer_payment_create",
+            customer_payment_input(
+                CUSTOMER_PAYMENT_REFERENCE,
+                &first["debt"]["customer_id"],
+                "7.00",
+                "cash",
+            ),
+        )
+        .unwrap();
 
     let pending_operations_save = shop
         .call(
@@ -272,6 +287,7 @@ fn samples() -> Value {
             "payments_history": payments_history,
             "operation_lookup": operation_lookup,
             "customers_list": customers_list,
+            "customer_payment_create": customer_payment_create,
             "customer_create": customer,
             "customer_update": customer_update,
             "customer_merge": customer_merge,

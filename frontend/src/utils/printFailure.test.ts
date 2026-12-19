@@ -26,6 +26,14 @@ test.each(newCodes)('%s on a receipt adds the sale-saved note', (code) => {
   }
 })
 
+test('a failed payment receipt print says the payment was saved, in both languages', () => {
+  for (const t of [en, ar]) {
+    const view = printFailureView(backend('printer_paper_out'), 'payment_receipt', t)
+    expect(view.text).toBe(`${t.errors.printer_paper_out} ${t.printing.paymentSaved}`)
+    expect(view.canRetry).toBe(true)
+  }
+})
+
 test('printer_missing keeps its own text, the retry button and the Settings link', () => {
   for (const t of [en, ar]) {
     expect(printFailureView(backend('printer_missing'), 'report', t)).toEqual({

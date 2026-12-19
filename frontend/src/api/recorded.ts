@@ -22,6 +22,7 @@ export type RecordedCommand =
   | 'debt_payment_reverse'
   | 'debt_create'
   | 'debt_payment_create'
+  | 'customer_payment_create'
   | 'register_open'
   | 'cash_movement_create'
 

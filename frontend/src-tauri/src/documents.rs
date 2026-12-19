@@ -13,8 +13,8 @@ use crate::{
     document_format::{currency_label, money_text, money_with_currency, time_text},
     document_texts::{Texts, texts},
     dto::{
-        CustomerLedger, DebtStatus, Language, LedgerEntry, Method, RegisterSession, RegisterStatus,
-        RegisterSummary, Sale, SaleItem, SaleReturn, SalesReport,
+        CustomerLedger, CustomerPaymentCreated, DebtStatus, Language, LedgerEntry, Method,
+        RegisterSession, RegisterStatus, RegisterSummary, Sale, SaleItem, SaleReturn, SalesReport,
     },
     error::{ApiError, Result},
     money::{Money, format_cents},
@@ -395,6 +395,70 @@ fn statement_label(
         });
     }
     Ok(label)
+}
+
+/// One saved payment from a customer, with the name of who took it.
+pub struct PaymentReceipt<'a> {
+    pub payment: &'a CustomerPaymentCreated,
+    /// Who took the payment, by the name they have today.
+    pub cashier: Option<&'a str>,
+}
+
+fn method_name(t: &Texts, method: Method) -> &'static str {
+    match method {
+        Method::Cash => t.cash,
+        Method::Card => t.card,
+        Method::Other => t.other,
+    }
+}
+
+/// "Order #12". In Arabic the number is isolated left-to-right (U+2066 … U+2069, both invisible),
+/// or the words before it would draw it as "12#".
+fn order_label(t: &Texts, number: u64, language: Language) -> String {
+    match language {
+        Language::Ar => format!("{} \u{2066}#{number}\u{2069}", t.order),
+        Language::En => format!("{} #{number}", t.order),
+    }
+}
+
+/// What one customer payment says: who paid and who took it, each debt it went to and how much,
+/// the total with its method, and the customer's balance before and after. The amounts on the
+/// total lines carry the currency; each debt's amount is a bare number so it never wraps.
+pub fn payment_receipt_doc(
+    receipt: &PaymentReceipt<'_>,
+    shop: &ShopText,
+    language: Language,
+    currency: &str,
+    zone: Tz,
+) -> Result<Doc> {
+    let payment = receipt.payment;
+    let t = texts(language);
+    let mut b = Builder::new(language, currency);
+    b.head(shop);
+    b.text(t.payment_receipt, Align::Center, Size::Normal, true);
+    b.row(t.date, time_text(payment.occurred_at, zone)?, false);
+    if let Some(cashier) = receipt.cashier {
+        b.row(t.cashier, cashier, false);
+    }
+    b.row(t.customer, payment.customer_name.as_str(), false);
+    if let Some(phone) = &payment.customer_phone {
+        b.row(t.phone, phone.as_str(), false);
+    }
+    b.rule();
+    for line in &payment.payments {
+        let label = match line.order_number {
+            Some(number) => order_label(t, number, language),
+            None => t.manual_debt.to_owned(),
+        };
+        b.row(label, money_text(&line.amount.to_string()), false);
+    }
+    b.rule();
+    b.row(t.amount_paid, b.money(&payment.amount.to_string()), true);
+    b.row(t.payment_method, method_name(t, payment.method), false);
+    b.row(t.balance_before, b.money(&payment.balance_before), false);
+    b.row(t.balance_after, b.money(&payment.balance_after), true);
+    b.foot(shop);
+    Ok(b.finish())
 }
 
 /// One saved return: who made it and the customer, as saved with it.

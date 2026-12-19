@@ -3,7 +3,8 @@ use crate::{
     documents::Doc,
     dto::{
         self, AppStatus, AuditEntry, AuthSession, BackupResult, Candidate, CashMovementCreated,
-        CustomerLedger, DailyCopy, Debt, DebtCreated, DebtPaymentCreated, DeleteResult,
+        CustomerLedger, CustomerPaymentCreated, DailyCopy, Debt, DebtCreated, DebtPaymentCreated,
+        DeleteResult,
         DocumentImage, Empty,
         OperationLookup, Outstanding, Page, PasswordReset, PosUser, Printed, PrinterInfo, Product,
         PublicEnvelope, Receipt, RegisterClosed, RegisterCurrent, RegisterMovement, RegisterOpened,
@@ -461,6 +462,26 @@ pub async fn debt_payment_create(
         .blocking(move |store| {
             let mut warning = None;
             let result = debt_commands::debt_payment_create(store, body, &mut warning);
+            Ok((result, warning))
+        })
+        .await?;
+    if let Some(warning) = warning {
+        let _ = app.emit("safqa:daily-backup-warning", &warning);
+    }
+    result
+}
+
+#[tauri::command]
+pub async fn customer_payment_create(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<CustomerPaymentCreated> {
+    let body = json_body(&request)?;
+    let (result, warning) = state
+        .blocking(move |store| {
+            let mut warning = None;
+            let result = debt_commands::customer_payment_create(store, body, &mut warning);
             Ok((result, warning))
         })
         .await?;

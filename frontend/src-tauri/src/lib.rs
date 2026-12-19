@@ -12,6 +12,7 @@ pub mod command_inventory;
 pub mod command_names;
 #[cfg(feature = "desktop")]
 pub mod commands;
+pub mod customer_payments;
 #[cfg(windows)]
 pub mod customers;
 pub mod daily_backup;

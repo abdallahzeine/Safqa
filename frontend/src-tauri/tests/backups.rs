@@ -1548,6 +1548,7 @@ fn stopped_v7_shop() -> Shop {
              PRAGMA user_version = 7;",
         )
         .expect("recreate the v7 schema");
+    common::remove_customer_payment_schema(&connection);
     drop(connection);
     fs::remove_dir_all(&shop.paths.recovery).expect("remove setup records");
     shop
@@ -1610,6 +1611,7 @@ fn restoring_a_version_7_backup_upgrades_it_to_8_and_keeps_its_debts() {
              PRAGMA user_version = 7;",
         )
         .expect("recreate the v7 backup");
+    common::remove_customer_payment_schema(&connection);
     connection.close().expect("close backup fixture");
     assert_eq!(db::inspect(&backup).expect("a v7 backup").schema_version, 7);
 
@@ -1723,6 +1725,7 @@ fn a_version_8_shop_upgrades_to_9_and_fixes_sale_status_after_returns() {
              PRAGMA user_version = 8;"
         ))
         .expect("recreate v8 shop with stale partial statuses");
+    common::remove_customer_payment_schema(&connection);
     drop(connection);
     fs::remove_dir_all(&shop.paths.recovery).expect("remove setup records");
 
@@ -1825,6 +1828,7 @@ fn a_version_9_shop_upgrades_to_10_with_password_attempts_and_a_pre_upgrade_copy
              PRAGMA user_version = 9;",
         )
         .expect("recreate v9 shop");
+    common::remove_customer_payment_schema(&connection);
     drop(connection);
     fs::remove_dir_all(&shop.paths.recovery).expect("remove setup records");
 
@@ -1839,7 +1843,7 @@ fn a_version_9_shop_upgrades_to_10_with_password_attempts_and_a_pre_upgrade_copy
     shop.login(OWNER, OWNER_PASSWORD);
     let status = shop.call("app_status", json!({})).expect("app_status");
     assert_eq!(status["state"], "ready");
-    assert_eq!(status["schema_version"], 10);
+    assert_eq!(status["schema_version"], SCHEMA_VERSION);
 
     let copies: Vec<_> = fs::read_dir(shop.paths.backups.join("pre-upgrade"))
         .expect("pre-upgrade folder")

@@ -442,6 +442,37 @@ pub struct DebtPaymentCreated {
     pub sale: Option<Sale>,
     pub duplicate: bool,
 }
+/// One debt a customer's payment went to: the saved payment and what the debt had left after it.
+/// `sale` and `order_number` are empty for a manual debt.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CustomerPaymentLine {
+    pub id: Id,
+    pub debt: Id,
+    pub sale: Option<Id>,
+    pub order_number: Option<u64>,
+    pub amount: Money,
+    pub remaining: Money,
+}
+/// What `customer_payment_create` saved and what its receipt prints: the payments it made, oldest
+/// debt first, the customer as named when it was made, and their balance before and after (money
+/// text, as the ledger's totals are: a customer can owe more than one debt may hold).
+/// `cash_attached` is empty unless the payment was cash; then it says whether every part of it
+/// went into the drawer.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CustomerPaymentCreated {
+    pub customer_id: Id,
+    pub customer_name: String,
+    pub customer_phone: Option<String>,
+    pub amount: Money,
+    pub method: Method,
+    pub balance_before: String,
+    pub balance_after: String,
+    pub occurred_at: UtcMicros,
+    pub recorded_by: Id,
+    pub cash_attached: Option<bool>,
+    pub payments: Vec<CustomerPaymentLine>,
+    pub duplicate: bool,
+}
 #[derive(Debug, Serialize)]
 pub struct Outstanding {
     pub customer_id: Id,
@@ -837,6 +868,7 @@ pub enum OperationResult {
     Return(Box<SaleCancelled>),
     Debt(DebtCreated),
     Payment(DebtPaymentCreated),
+    CustomerPayment(CustomerPaymentCreated),
     Register(RegisterOpened),
     Cash(CashMovementCreated),
     CustomerCorrection(crate::customers::CorrectionResult),
@@ -1095,6 +1127,15 @@ pub struct DebtPaymentCreate {
     pub amount: Money,
     pub method: Method,
 }
+/// One payment from a customer, to be spread over their open debts, oldest first.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CustomerPaymentCreate {
+    pub client_reference: String,
+    pub customer_id: Id,
+    pub amount: Money,
+    pub method: Method,
+}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Customer {
@@ -1278,10 +1319,13 @@ pub enum DocumentKind {
     Statement,
     Report,
     Test,
+    #[serde(rename = "payment_receipt")]
+    PaymentReceipt,
 }
 /// What a document needs: a receipt takes a sale `id`, a close-out a drawer `id`, a statement
-/// the `customer`, and a report a period (`preset` or the two dates) or a `shift_id`, and
-/// optionally a `cashier_id`. Times are always in the shop's own time zone.
+/// the `customer`, a payment receipt the `client_reference` of the customer payment, and a report
+/// a period (`preset` or the two dates) or a `shift_id`, and optionally a `cashier_id`. Times are
+/// always in the shop's own time zone.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DocumentGet {
@@ -1290,6 +1334,8 @@ pub struct DocumentGet {
     pub kind: DocumentKind,
     #[serde(default, deserialize_with = "present")]
     pub id: Option<Id>,
+    #[serde(default, deserialize_with = "present")]
+    pub client_reference: Option<String>,
     #[serde(default, deserialize_with = "present")]
     pub customer: Option<String>,
     #[serde(default, deserialize_with = "present")]

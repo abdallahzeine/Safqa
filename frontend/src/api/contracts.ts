@@ -227,6 +227,30 @@ const debtPaymentCreated = debtCreated.extend({
   payment: debtPayment,
   sale: sale.nullable(),
 })
+// One payment from a customer, spread over their open debts, oldest first. `sale` and
+// `order_number` are null for a manual debt. `cash_attached` is null unless the payment was cash.
+const customerPaymentLine = z.strictObject({
+  id: idSchema,
+  debt: idSchema,
+  sale: nullableId,
+  order_number: orderNumber.nullable(),
+  amount: storedMoney,
+  remaining: storedMoney,
+})
+const customerPaymentCreated = z.strictObject({
+  customer_id: idSchema,
+  customer_name: text,
+  customer_phone: nullableText,
+  amount: storedMoney,
+  method,
+  balance_before: wireMoneySchema,
+  balance_after: wireMoneySchema,
+  occurred_at: utcMicrosSchema,
+  recorded_by: idSchema,
+  cash_attached: nullableCashAttachment,
+  payments: customerPaymentLine.array(),
+  duplicate: flag,
+})
 const outstanding = z.strictObject({
   customer_id: idSchema.optional(),
   customer_phone: text.nullable().optional(),
@@ -506,6 +530,7 @@ export const operationLookupSchema = z.discriminatedUnion('state', [
     committedOperation('debt_payment_reverse', correctionResult),
     committedOperation('debt_create', debtCreated),
     committedOperation('debt_payment_create', debtPaymentCreated),
+    committedOperation('customer_payment_create', customerPaymentCreated),
     committedOperation('register_open', registerOpened),
     committedOperation('cash_movement_create', cashMovementCreated),
   ]),
@@ -652,13 +677,14 @@ const reportInput = period.safeExtend({
     || (value.preset === undefined && value.from_date === undefined && value.to_date === undefined),
   { message: 'Use a shift or a period.' },
 )
-// A receipt takes a sale `id`, a close-out a drawer `id`, a statement the `customer`, and a
-// report a period or a shift, and optionally a cashier. A test print needs only the kind.
-// Times use the shop's time zone.
+// A receipt takes a sale `id`, a close-out a drawer `id`, a statement the `customer`, a payment
+// receipt the `client_reference` of the customer payment, and a report a period or a shift, and
+// optionally a cashier. A test print needs only the kind. Times use the shop's time zone.
 const documentGet = z.strictObject({
   customer_id: idSchema.optional(),
-  kind: z.enum(['receipt', 'return_receipt', 'closeout', 'statement', 'report', 'test']),
+  kind: z.enum(['receipt', 'return_receipt', 'closeout', 'statement', 'report', 'test', 'payment_receipt']),
   id: idSchema.optional(),
+  client_reference: newReference.optional(),
   customer: text.optional(),
   preset: preset.optional(),
   from_date: text.optional(),
@@ -745,6 +771,12 @@ const debtPaymentCreate = z.strictObject({
   amount: positiveMoneyInput,
   method,
 })
+const customerPaymentCreate = z.strictObject({
+  client_reference: newReference,
+  customer_id: idSchema,
+  amount: positiveMoneyInput,
+  method,
+})
 const customer = z.strictObject({ customer: text.optional(), customer_id: idSchema.optional() })
 const account = z.strictObject({
   id: idSchema, name: text, phone: text.nullable(), note: text.nullable(),
@@ -776,7 +808,7 @@ const paymentFilter = period.safeExtend({ method: method.or(z.literal('all')).op
 // `command` and `request` are the pending write: only that exact request counts as saved.
 const operationReference = z.strictObject({
   client_reference: text,
-  command: z.enum(['sale_create', 'sale_cancel', 'sale_return', 'debt_create', 'debt_payment_create', 'register_open', 'cash_movement_create', 'customer_merge', 'debt_payment_move', 'debt_payment_reverse']),
+  command: z.enum(['sale_create', 'sale_cancel', 'sale_return', 'debt_create', 'debt_payment_create', 'customer_payment_create', 'register_open', 'cash_movement_create', 'customer_merge', 'debt_payment_move', 'debt_payment_reverse']),
   request: z.record(text, z.unknown()),
 })
 
@@ -862,6 +894,7 @@ export const commandSchemas = {
   debt_update: authenticatedCommand(debtUpdate, debt),
   debt_delete: authenticatedCommand(byId, deleteResult),
   debt_payment_create: authenticatedCommand(debtPaymentCreate, debtPaymentCreated),
+  customer_payment_create: authenticatedCommand(customerPaymentCreate, customerPaymentCreated),
   debts_outstanding: authenticatedCommand(empty, outstanding.array()),
   customer_ledger: authenticatedCommand(customer, customerLedger),
   debt_statement: authenticatedCommand(customer, receipt),
@@ -939,6 +972,7 @@ export type SalesPage = z.infer<typeof salesPage>
 export type SaleCreated = z.infer<typeof saleCreated>
 export type Debt = z.infer<typeof debt>
 export type DebtPaymentCreated = z.infer<typeof debtPaymentCreated>
+export type CustomerPaymentCreated = z.infer<typeof customerPaymentCreated>
 export type LedgerEntry = z.infer<typeof ledgerEntry>
 export type CustomerLedger = z.infer<typeof customerLedger>
 export type UnifiedPayment = z.infer<typeof unifiedPayment>

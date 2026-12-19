@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-customer-payment-create"
+description = "Enables the customer_payment_create command without any pre-configured scope."
+commands.allow = ["customer_payment_create"]
+
+[[permission]]
+identifier = "deny-customer-payment-create"
+description = "Denies the customer_payment_create command without any pre-configured scope."
+commands.deny = ["customer_payment_create"]
