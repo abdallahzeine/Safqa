@@ -55,18 +55,18 @@ export default function CustomerPicker({ accounts, query, selected, disabled, in
       {chosen && <p className="text-sm">{accountLabel(chosen)} · {formatMoney(chosen.balance, lang, currency)}</p>}
       {!draft && selected === undefined && (
         <>
-          <ul className="list max-h-28 overflow-y-auto">
+          <ul className="menu menu-lg w-full max-h-40 flex-nowrap overflow-y-auto p-0">
             {matches.map(account => (
               <li key={account.id}>
-                <Button className="btn-ghost btn-sm h-auto w-full justify-between py-1 text-start" disabled={disabled}
+                <button type="button" className="flex justify-between" disabled={disabled}
                   onClick={() => onSelect(account)}>
                   <bdi>{accountLabel(account)}</bdi>
                   <bdi>{formatMoney(account.balance, lang, currency)}</bdi>
-                </Button>
+                </button>
               </li>
             ))}
           </ul>
-          <Button className="btn-sm" disabled={disabled} onClick={() => {
+          <Button disabled={disabled} onClick={() => {
             setError(null);
             setDuplicateNames(null);
             setDraft({ name: query.trim(), phone: '', note: '' });
@@ -92,8 +92,8 @@ export default function CustomerPicker({ accounts, query, selected, disabled, in
               <span>{t.accounts.duplicateWarning.replace('{names}', () => duplicateNames.join(lang === 'ar' ? '، ' : ', '))}</span>
             </div>
           )}
-          <Button className="btn-sm" disabled={saving} onClick={() => { setDraft(null); setError(null); setDuplicateNames(null); }}>{t.common.cancel}</Button>
-          <Button className="btn-primary btn-sm" loading={saving} disabled={disabled || !draft.name.trim()}
+          <Button disabled={saving} onClick={() => { setDraft(null); setError(null); setDuplicateNames(null); }}>{t.common.cancel}</Button>
+          <Button className="btn-primary" loading={saving} disabled={disabled || !draft.name.trim()}
             onClick={() => void create()}>{t.accounts.new}</Button>
         </div>
       )}

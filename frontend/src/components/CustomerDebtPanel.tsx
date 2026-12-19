@@ -81,37 +81,39 @@ export default function CustomerDebtPanel({
               {history.debt_count === 0 ? <EmptyBox message={emptyMessage('customerDebts', false)} /> : (
                 <ul className="list rounded-box bg-base-100">
                   {history.entries.filter((entry) => entry.kind === 'debt').map((entry) => (
-                    <li key={entry.id} className="border-b border-base-300 p-3 last:border-b-0">
-                      <div className="flex flex-wrap items-start justify-between gap-2">
-                        <div className="min-w-0">
-                          <p className="font-medium">
-                            {entry.order_number === null ? t.debts.manualDebt : (
-                              <>{t.debts.saleLink} <bdi className="font-mono">#{entry.order_number}</bdi></>
-                            )}
+                    <li key={entry.id} className="list-row">
+                      <div className="list-col-grow">
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <p className="font-medium">
+                              {entry.order_number === null ? t.debts.manualDebt : (
+                                <>{t.debts.saleLink} <bdi className="font-mono">#{entry.order_number}</bdi></>
+                              )}
+                            </p>
+                            <p className="text-xs opacity-70"><bdi dir="ltr">{formatDateTime(entry.occurred_at, settings.timeZone)}</bdi></p>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <Badge code={entry.status}>{debtStatusLabel(entry.status, t.status)}</Badge>
+                            <bdi className="font-semibold tabular-nums">{money(entry.amount)}</bdi>
+                          </div>
+                        </div>
+                        {entry.items.map((item) => (
+                          <p key={item.id} className="mt-1 break-words text-sm">
+                            <bdi>{variantLabel(item.product_name, item.variant_name)}</bdi> × <bdi>{item.quantity}</bdi>
                           </p>
-                          <p className="text-xs opacity-70"><bdi dir="ltr">{formatDateTime(entry.occurred_at, settings.timeZone)}</bdi></p>
-                        </div>
-                        <div className="flex flex-wrap items-center gap-2">
-                          <Badge code={entry.status}>{debtStatusLabel(entry.status, t.status)}</Badge>
-                          <bdi className="font-semibold tabular-nums">{money(entry.amount)}</bdi>
-                        </div>
+                        ))}
+                        {entry.notes.trim() && <p className="mt-2 break-words text-sm">{entry.notes}</p>}
+                        {onEdit && (
+                          <div className="mt-2 flex flex-wrap gap-2">
+                            <Button className="btn-outline btn-xs" disabled={!canWrite} onClick={() => onEdit({ kind: 'edit', customer, entry })}>
+                              {t.common.edit}
+                            </Button>
+                            <Button className="btn-ghost btn-xs text-error" disabled={!canWrite} onClick={() => onEdit({ kind: 'delete', customer, entry })}>
+                              {t.common.delete}
+                            </Button>
+                          </div>
+                        )}
                       </div>
-                      {entry.items.map((item) => (
-                        <p key={item.id} className="mt-1 break-words text-sm">
-                          <bdi>{variantLabel(item.product_name, item.variant_name)}</bdi> × <bdi>{item.quantity}</bdi>
-                        </p>
-                      ))}
-                      {entry.notes.trim() && <p className="mt-2 break-words text-sm">{entry.notes}</p>}
-                      {onEdit && (
-                        <div className="mt-2 flex flex-wrap gap-2">
-                          <Button className="btn-outline btn-xs" disabled={!canWrite} onClick={() => onEdit({ kind: 'edit', customer, entry })}>
-                            {t.common.edit}
-                          </Button>
-                          <Button className="btn-ghost btn-xs text-error" disabled={!canWrite} onClick={() => onEdit({ kind: 'delete', customer, entry })}>
-                            {t.common.delete}
-                          </Button>
-                        </div>
-                      )}
                     </li>
                   ))}
                 </ul>
@@ -128,7 +130,7 @@ export default function CustomerDebtPanel({
                       <bdi dir="ltr" className="text-xs opacity-70">{formatDateTime(entry.occurred_at, settings.timeZone)}</bdi>
                       <bdi className="font-bold tabular-nums">{money(entry.amount)}</bdi>
                       {entry.reversed_at ? <span>{t.accounts.reversed}</span> : onCorrect && (
-                        <div className="list-col-span-full flex flex-wrap gap-1">
+                        <div className="list-col-wrap col-span-full flex flex-wrap gap-1">
                           <Button className="btn-ghost btn-xs" disabled={!canWrite}
                             onClick={() => onCorrect('move', entry.id, entry.debt_id)}>{t.accounts.move}</Button>
                           <Button className="btn-ghost btn-xs" disabled={!canWrite}

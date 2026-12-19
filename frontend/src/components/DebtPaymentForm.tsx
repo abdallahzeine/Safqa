@@ -51,33 +51,35 @@ export default function DebtPaymentForm({ balance, busy, checking, canWrite, onS
   }
 
   return (
-    <form noValidate className="rounded-box border border-base-300 p-3" onSubmit={(event) => void submit(event)}>
-      <fieldset disabled={!canWrite} className="flex min-w-0 flex-col gap-2">
-        <Field label={t.debts.paymentAmount}>
-          <div className="join w-full">
-            <input type="text" inputMode="decimal" autoFocus aria-label={t.debts.paymentAmount} aria-invalid={!!fieldError}
-              aria-describedby={fieldError ? errorId : undefined}
-              className={`input join-item w-full min-w-0 ${fieldError ? 'input-error' : ''}`}
-              value={amount} onChange={(event) => changeAmount(event.target.value)}
-            />
-            <Button className="join-item btn-outline" onClick={() => changeAmount(balance)}>{t.actions.payInFull}</Button>
-          </div>
-          {fieldError && <p id={errorId} className="text-xs text-error">{fieldError}</p>}
-        </Field>
-        <Choice value={method} onChange={(nextMethod) => {
-          setMethod(nextMethod);
-          setServerError(null);
-        }} options={[
-          { id: 'cash', label: t.status.cash },
-          { id: 'card', label: t.status.card },
-        ]} />
-      </fieldset>
-      {checking && <p role="status" className="mt-2 text-sm">{t.debts.checking}</p>}
-      <div className="mt-3 flex flex-wrap justify-end gap-2">
-        <Button className="btn-sm btn-ghost" disabled={busy} onClick={onClose}>{t.common.cancel}</Button>
-        <Button type="submit" className="btn-primary btn-sm" loading={busy} disabled={!canWrite || cents === null || !!amountError}>
-          {t.debts.recordPayment}
-        </Button>
+    <form noValidate className="card card-border card-sm" onSubmit={(event) => void submit(event)}>
+      <div className="card-body text-sm">
+        <fieldset disabled={!canWrite} className="fieldset flex min-w-0 flex-col gap-2 text-sm">
+          <Field label={t.debts.paymentAmount}>
+            <div className="join w-full">
+              <input type="text" inputMode="decimal" autoFocus aria-label={t.debts.paymentAmount} aria-invalid={!!fieldError}
+                aria-describedby={fieldError ? errorId : undefined}
+                className={`input join-item w-full min-w-0 ${fieldError ? 'input-error' : ''}`}
+                value={amount} onChange={(event) => changeAmount(event.target.value)}
+              />
+              <Button className="join-item btn-outline" onClick={() => changeAmount(balance)}>{t.actions.payInFull}</Button>
+            </div>
+            {fieldError && <p id={errorId} className="text-xs text-error">{fieldError}</p>}
+          </Field>
+          <Choice value={method} onChange={(nextMethod) => {
+            setMethod(nextMethod);
+            setServerError(null);
+          }} options={[
+            { id: 'cash', label: t.status.cash },
+            { id: 'card', label: t.status.card },
+          ]} />
+        </fieldset>
+        {checking && <p role="status" className="text-sm">{t.debts.checking}</p>}
+        <div className="flex flex-wrap justify-end gap-2">
+          <Button className="btn-sm btn-ghost" disabled={busy} onClick={onClose}>{t.common.cancel}</Button>
+          <Button type="submit" className="btn-primary btn-sm" loading={busy} disabled={!canWrite || cents === null || !!amountError}>
+            {t.debts.recordPayment}
+          </Button>
+        </div>
       </div>
     </form>
   );

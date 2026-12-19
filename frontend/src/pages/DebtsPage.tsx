@@ -305,14 +305,14 @@ export default function DebtsPage({ openPrinterSettings }: PrinterSettingsLink) 
           <Async loading={list.loading && list.data.length === 0} error={list.error} onRetry={() => void reloadList()}
             empty={customers.length === 0} emptyText={emptyMessage('debts', list.data.length > 0 && query !== '')}
           >
-            <ul className="list gap-1">
+            <ul className="menu menu-lg w-full gap-1 p-0">
               {customers.map((row) => {
                 const selected = panelOpen && customer === row.id;
                 return (
                   <li key={row.id}>
                     <button type="button" aria-pressed={selected} disabled={busy}
                       onClick={() => openCustomer(row.id)}
-                      className={`btn h-auto min-h-11 w-full justify-between gap-3 py-2 text-start ${selected ? 'btn-primary' : 'btn-ghost'}`}
+                      className={selected ? 'flex justify-between gap-3 menu-active' : 'flex justify-between gap-3'}
                     >
                       <bdi className="min-w-0 break-words">{accountLabel(row)}</bdi>
                       <bdi className="shrink-0 tabular-nums">{formatMoney(row.balance, lang, currency)}</bdi>

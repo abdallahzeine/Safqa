@@ -10,6 +10,7 @@ import { expect, test } from 'vitest';
 export const BANNED_STRINGS: readonly string[] = [
   'keycap',
   'title={username}',
+  'list-col-span-full',
 ];
 
 type DirEntry = { name: string; isDirectory: () => boolean; isFile: () => boolean };
