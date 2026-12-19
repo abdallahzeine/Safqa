@@ -143,7 +143,7 @@ export default function UsersPage() {
       <Panel title={t.usersPage.title}>
         <form noValidate onSubmit={handleCreate} className="join w-full flex-wrap sm:flex-nowrap">
           <input
-            className={`input join-item w-full ${createError?.field === 'username' ? 'input-error' : ''}`}
+            className={`input join-item w-full sm:min-w-0 sm:flex-1 ${createError?.field === 'username' ? 'input-error' : ''}`}
             placeholder={t.usersPage.username}
             aria-label={t.usersPage.username}
             value={form.username}
@@ -154,7 +154,7 @@ export default function UsersPage() {
           />
           <input
             type="password"
-            className={`input join-item w-full ${createError?.field === 'password' ? 'input-error' : ''}`}
+            className={`input join-item w-full sm:min-w-0 sm:flex-1 ${createError?.field === 'password' ? 'input-error' : ''}`}
             placeholder={t.usersPage.password}
             aria-label={t.usersPage.password}
             value={form.password}
@@ -164,11 +164,11 @@ export default function UsersPage() {
             aria-describedby={createError?.field === 'password' ? 'new-user-error' : undefined}
             onChange={(e) => editForm({ password: e.target.value })}
           />
-          <select className="select join-item w-full sm:w-40" aria-label={t.usersPage.role} value={form.role} onChange={(e) => editForm({ role: e.target.value === 'admin' ? 'admin' : 'user' })}>
+          <select className="select join-item w-full sm:w-44 sm:shrink-0" aria-label={t.usersPage.role} value={form.role} onChange={(e) => editForm({ role: e.target.value === 'admin' ? 'admin' : 'user' })}>
             <option value="user">{t.status.user}</option>
             <option value="admin">{t.status.admin}</option>
           </select>
-          <Button type="submit" className="btn-primary join-item" loading={busy}>
+          <Button type="submit" className="btn-primary join-item sm:shrink-0" loading={busy}>
             {t.usersPage.addUser}
           </Button>
         </form>
@@ -231,7 +231,7 @@ export default function UsersPage() {
       <Panel title={t.audit.title}>
         <input
           type="search"
-          className="input input-sm w-full"
+          className="input input-sm w-full sm:max-w-md"
           aria-label={t.audit.searchPlaceholder}
           placeholder={t.audit.searchPlaceholder}
           value={auditSearch}
@@ -262,7 +262,7 @@ export default function UsersPage() {
                       <td className="text-xs whitespace-nowrap"><bdi dir="ltr">{formatDateTime(a.occurred_at, settings.timeZone)}</bdi></td>
                       <td><bdi>{a.username ?? '—'}</bdi></td>
                       <td>
-                        {auditSentence(a, t)}
+                        {auditSentence(a, t).replace(/#\d+/g, '\u2066$&\u2069')}
                         {reason !== null && <div className="text-xs opacity-70">{t.audit.reason.replace('{reason}', () => reason)}</div>}
                       </td>
                     </tr>
