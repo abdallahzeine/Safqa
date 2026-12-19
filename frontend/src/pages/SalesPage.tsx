@@ -147,7 +147,7 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
   const emptyMessage = useEmptyText();
   const { settings, loaded, failed, reload } = useShopSettings();
   const { recorder } = useAuth();
-  const { lines, draft, add, setQty, setLines, setDraft, clear, persistWarning } = useCart();
+  const { lines, draft, add, setQty, setLines, setDraft, clear, persistWarning, tooLarge, dismissTooLarge } = useCart();
   const { ready: pendingReady, waiting, check } = usePending();
   const money = (wire: string) => formatMoney(wire, lang, currency);
   const moneyCents = (cents: number) => formatCents(cents, lang, currency);
@@ -542,6 +542,19 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
         {persistWarning && (
           <div role="status" className="alert alert-warning alert-soft py-2 text-sm">
             <span>{t.cart.persistWarning}</span>
+          </div>
+        )}
+        {tooLarge && (
+          <div role="alert" className="alert alert-warning alert-soft py-2 text-sm">
+            <span>{t.cart.tooLarge}</span>
+            <button
+              type="button"
+              className="btn btn-ghost btn-square btn-sm"
+              aria-label={t.common.close}
+              onClick={dismissTooLarge}
+            >
+              <X aria-hidden="true" className="size-4" />
+            </button>
           </div>
         )}
         {!loaded && failed && (

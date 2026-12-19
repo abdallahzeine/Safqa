@@ -1,8 +1,8 @@
 // Money is always whole cents (a safe integer) inside React. Rust sends and
 // receives strings such as "125.50". Nothing here uses floating-point maths.
 
-// 9 999 999 999.99, the largest amount the app accepts.
-const MAX_CENTS = 999_999_999_999
+// 9 999 999 999.99, the largest amount the app accepts (mirrors Rust's MAX_CENTS).
+export const MAX_CENTS = 999_999_999_999
 
 // What a person types: digits, then optionally "." and up to two more digits.
 const TYPED_AMOUNT = /^(\d*)(?:\.(\d{0,2}))?$/
@@ -64,4 +64,26 @@ export function sumCents(list: readonly number[]): number {
   const total = list.reduce((sum, cents) => sum + cents, 0)
   if (!Number.isSafeInteger(total)) throw new Error('Total is too large')
   return total
+}
+
+/** True when every line total and the sum stay safe integers at or below MAX_CENTS. */
+export function cartTotalsWithinLimit(
+  lines: readonly { expected_unit_price: string; quantity: number }[],
+): boolean {
+  let total = 0
+  for (const line of lines) {
+    if (!Number.isSafeInteger(line.quantity) || line.quantity < 0) return false
+    let unit: number
+    try {
+      unit = wireToCents(line.expected_unit_price)
+    } catch {
+      return false
+    }
+    if (unit < 0 || unit > MAX_CENTS) return false
+    const lineCents = unit * line.quantity
+    if (!Number.isSafeInteger(lineCents) || lineCents > MAX_CENTS) return false
+    total += lineCents
+    if (!Number.isSafeInteger(total) || total > MAX_CENTS) return false
+  }
+  return true
 }

@@ -4,6 +4,7 @@ import type { Product, Variant } from '../api/client'
 import type { CartLine, CheckoutDraft } from '../utils/checkout'
 import { createCartPersistence } from '../utils/cartPersistence'
 import type { CartDraftOwner, CartDraftStorage } from '../utils/cartPersistence'
+import { cartTotalsWithinLimit } from '../utils/money'
 
 /** The most of one size a single sale line can hold (Rust's limit). */
 const MAX_QUANTITY = 100_000
@@ -29,6 +30,59 @@ interface CartState {
 
 const EMPTY: CartState = { lines: [], draft: EMPTY_DRAFT }
 
+export type CartLinesChange =
+  | { kind: 'set'; change: CartLine[] | ((lines: CartLine[]) => CartLine[]) }
+  | { kind: 'qty'; variant: number; quantity: number }
+  | { kind: 'add'; product: Product; variant: Variant; quantity?: number }
+  | { kind: 'clear' }
+
+/** Applies a cart line change, refusing any result whose line or cart total exceeds MAX_CENTS. */
+// eslint-disable-next-line react-refresh/only-export-components
+export function nextCartLines(
+  current: CartLine[],
+  action: CartLinesChange,
+): { lines: CartLine[]; tooLarge: boolean; accepted: boolean } {
+  let candidate: CartLine[]
+  switch (action.kind) {
+    case 'clear':
+      return { lines: [], tooLarge: false, accepted: true }
+    case 'set':
+      candidate = typeof action.change === 'function' ? action.change(current) : action.change
+      break
+    case 'qty': {
+      const capped = Math.min(action.quantity, MAX_QUANTITY)
+      candidate =
+        capped <= 0
+          ? current.filter(line => line.variant !== action.variant)
+          : current.map(line => (line.variant === action.variant ? { ...line, quantity: capped } : line))
+      break
+    }
+    case 'add': {
+      const { product, variant, quantity = 1 } = action
+      const existing = current.find(line => line.variant === variant.id)
+      if (existing) {
+        return nextCartLines(current, { kind: 'qty', variant: variant.id, quantity: existing.quantity + quantity })
+      }
+      candidate = [
+        ...current,
+        {
+          variant: variant.id,
+          quantity: Math.min(quantity, MAX_QUANTITY),
+          expected_unit_price: variant.price,
+          product: product.id,
+          product_name: product.name,
+          variant_name: variant.name,
+        },
+      ]
+      break
+    }
+  }
+  if (!cartTotalsWithinLimit(candidate)) {
+    return { lines: current, tooLarge: true, accepted: false }
+  }
+  return { lines: candidate, tooLarge: false, accepted: true }
+}
+
 export interface CartValue {
   lines: readonly CartLine[]
   /** What the cashier has typed in the checkout dialog. `clientReference` is the sale being paid right now ('' if none). */
@@ -45,6 +99,9 @@ export interface CartValue {
   clear: (onlyForReference?: string) => void
   /** True when the cart could not be saved, so closing the app would lose it. */
   persistWarning: boolean
+  /** True after a cart change was refused because a line or cart total would exceed MAX_CENTS. */
+  tooLarge: boolean
+  dismissTooLarge: () => void
 }
 
 const CartContext = createContext<CartValue | null>(null)
@@ -88,6 +145,7 @@ export function CartProvider({ owner, children }: { owner: CartDraftOwner; child
   const [initial] = useState(() => loadInitial(persistence))
   const [state, setState] = useState<CartState>(initial.state)
   const [persistWarning, setPersistWarning] = useState(initial.warning)
+  const [tooLarge, setTooLarge] = useState(false)
   // The newest state, so two quick changes in a row both build on the latest one.
   const latest = useRef(initial.state)
 
@@ -108,46 +166,30 @@ export function CartProvider({ owner, children }: { owner: CartDraftOwner; child
     [persistence],
   )
 
-  const setLines = useCallback(
-    (change: CartLine[] | ((lines: CartLine[]) => CartLine[])) =>
-      commit({ ...latest.current, lines: typeof change === 'function' ? change(latest.current.lines) : change }),
+  const applyLines = useCallback(
+    (action: CartLinesChange) => {
+      const result = nextCartLines(latest.current.lines, action)
+      setTooLarge(result.tooLarge)
+      if (!result.accepted) return
+      if (action.kind === 'clear') commit(EMPTY)
+      else commit({ ...latest.current, lines: result.lines })
+    },
     [commit],
   )
 
+  const setLines = useCallback(
+    (change: CartLine[] | ((lines: CartLine[]) => CartLine[])) => applyLines({ kind: 'set', change }),
+    [applyLines],
+  )
+
   const setQty = useCallback(
-    (variant: number, quantity: number) => {
-      const { lines } = latest.current
-      const capped = Math.min(quantity, MAX_QUANTITY)
-      setLines(
-        capped <= 0
-          ? lines.filter(line => line.variant !== variant)
-          : lines.map(line => (line.variant === variant ? { ...line, quantity: capped } : line)),
-      )
-    },
-    [setLines],
+    (variant: number, quantity: number) => applyLines({ kind: 'qty', variant, quantity }),
+    [applyLines],
   )
 
   const add = useCallback(
-    (product: Product, variant: Variant, quantity = 1) => {
-      const { lines } = latest.current
-      const existing = lines.find(line => line.variant === variant.id)
-      if (existing) {
-        setQty(variant.id, existing.quantity + quantity)
-        return
-      }
-      setLines([
-        ...lines,
-        {
-          variant: variant.id,
-          quantity: Math.min(quantity, MAX_QUANTITY),
-          expected_unit_price: variant.price,
-          product: product.id,
-          product_name: product.name,
-          variant_name: variant.name,
-        },
-      ])
-    },
-    [setLines, setQty],
+    (product: Product, variant: Variant, quantity = 1) => applyLines({ kind: 'add', product, variant, quantity }),
+    [applyLines],
   )
 
   const remove = useCallback((variant: number) => setQty(variant, 0), [setQty])
@@ -164,10 +206,12 @@ export function CartProvider({ owner, children }: { owner: CartDraftOwner; child
   const clear = useCallback(
     (onlyForReference?: string) => {
       if (onlyForReference !== undefined && latest.current.draft.clientReference !== onlyForReference) return
-      commit(EMPTY)
+      applyLines({ kind: 'clear' })
     },
-    [commit],
+    [applyLines],
   )
+
+  const dismissTooLarge = useCallback(() => setTooLarge(false), [])
 
   const value = useMemo<CartValue>(
     () => ({
@@ -180,8 +224,10 @@ export function CartProvider({ owner, children }: { owner: CartDraftOwner; child
       setDraft,
       clear,
       persistWarning,
+      tooLarge,
+      dismissTooLarge,
     }),
-    [state, add, setQty, remove, setLines, setDraft, clear, persistWarning],
+    [state, add, setQty, remove, setLines, setDraft, clear, persistWarning, tooLarge, dismissTooLarge],
   )
 
   return <CartContext.Provider value={value}>{children}</CartContext.Provider>

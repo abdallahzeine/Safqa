@@ -652,6 +652,7 @@ export const ar: Strings = {
   },
   cart: {
     persistWarning: 'تعذّر حفظ هذه السلة. إذا أُغلق التطبيق فستُفقد.',
+    tooLarge: 'هذا المبلغ كبير جداً.',
   },
   pending: {
     notSaved: 'لم يُعثر على سجل محفوظ لهذا الطلب.',

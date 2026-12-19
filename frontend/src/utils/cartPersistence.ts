@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { appStatusSchema, commandSchemas, idSchema } from '../api/contracts.ts'
+import { cartTotalsWithinLimit } from './money.ts'
 
 const ownerSchema = z.strictObject({
   dataset_epoch: appStatusSchema.options[1].shape.dataset_epoch,
@@ -29,10 +30,13 @@ const checkoutDraftSchema = z.strictObject({
 })
 
 const cartDraftSchema = z.strictObject({
-  lines: cartLineSchema.array().refine(
-    lines => new Set(lines.map(line => line.variant)).size === lines.length,
-    { message: 'Use distinct variants.' },
-  ),
+  lines: cartLineSchema
+    .array()
+    .refine(
+      lines => new Set(lines.map(line => line.variant)).size === lines.length,
+      { message: 'Use distinct variants.' },
+    )
+    .refine(cartTotalsWithinLimit, { message: 'Cart total is out of range.' }),
   checkout: checkoutDraftSchema,
 })
 

@@ -652,6 +652,7 @@ export const en: Strings = {
   },
   cart: {
     persistWarning: 'This cart cannot be saved. If the app closes, it will be lost.',
+    tooLarge: 'This amount is too large.',
   },
   pending: {
     notSaved: 'No saved record was found for this request.',

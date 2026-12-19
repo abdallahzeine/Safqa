@@ -647,6 +647,7 @@ export interface Strings {
   };
   cart: {
     persistWarning: string;
+    tooLarge: string;
   };
   /** Records from earlier that may or may not have been saved (the banner at the top of every page). */
   pending: {

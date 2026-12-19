@@ -81,3 +81,93 @@ test('a cart saved before the typed cash was kept still loads, with nothing type
     expect(loaded.draft.checkout.received).toBe('')
   }
 })
+
+function seedRawCart(storage: ReturnType<typeof memoryStorage>, lines: CartDraftInput['lines']) {
+  const key = `safqa.cart.v2:${EPOCH}:${ownerA.user_id}`
+  storage.setItem(key, JSON.stringify({ owner: ownerA, lines, checkout: twoLines.checkout }))
+  return key
+}
+
+test('a saved cart with a line total above the limit or unsafe integer is discarded as invalid', () => {
+  for (const [price, quantity] of [
+    ['9999999999.99', 2],
+    ['9999999999.99', 100_000],
+  ] as const) {
+    const storage = memoryStorage()
+    const key = seedRawCart(storage, [
+      {
+        variant: 1,
+        quantity,
+        expected_unit_price: price,
+        product: 1,
+        product_name: 'Gold',
+        variant_name: 'Bar',
+      },
+    ])
+
+    expect(createCartPersistence(ownerA, () => storage).load()).toEqual({ kind: 'missing' })
+    expect(storage.getItem(key)).toBeNull()
+  }
+})
+
+test('a saved cart whose combined total exceeds the limit uses the invalid-record path', () => {
+  const overTotalLines: CartDraftInput['lines'] = [
+    {
+      variant: 1,
+      quantity: 1,
+      expected_unit_price: '5000000000.00',
+      product: 1,
+      product_name: 'A',
+      variant_name: 'One',
+    },
+    {
+      variant: 2,
+      quantity: 1,
+      expected_unit_price: '5000000000.00',
+      product: 2,
+      product_name: 'B',
+      variant_name: 'One',
+    },
+  ]
+
+  const removableStorage = memoryStorage()
+  const key = seedRawCart(removableStorage, overTotalLines)
+  expect(createCartPersistence(ownerA, () => removableStorage).load()).toEqual({ kind: 'missing' })
+  expect(removableStorage.getItem(key)).toBeNull()
+
+  const lockedStorage = memoryStorage()
+  seedRawCart(lockedStorage, overTotalLines)
+  const unremovable = {
+    getItem: (k: string) => lockedStorage.getItem(k),
+    setItem: (k: string, v: string) => lockedStorage.setItem(k, v),
+    removeItem: () => {
+      throw new Error('blocked')
+    },
+  }
+  expect(createCartPersistence(ownerA, () => unremovable).load()).toEqual({ kind: 'invalid-record' })
+})
+
+test('a saved cart whose combined total equals the limit still loads', () => {
+  const storage = memoryStorage()
+  seedRawCart(storage, [
+    {
+      variant: 1,
+      quantity: 1,
+      expected_unit_price: '5000000000.00',
+      product: 1,
+      product_name: 'A',
+      variant_name: 'One',
+    },
+    {
+      variant: 2,
+      quantity: 1,
+      expected_unit_price: '4999999999.99',
+      product: 2,
+      product_name: 'B',
+      variant_name: 'One',
+    },
+  ])
+
+  const loaded = createCartPersistence(ownerA, () => storage).load()
+  expect(loaded.kind).toBe('loaded')
+})
