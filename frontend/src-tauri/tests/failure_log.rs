@@ -233,28 +233,27 @@ fn shop_with_sale_drawer_and_debt(shop: &mut Shop) -> (Value, i64) {
     (sold["sale"]["id"].clone(), drawer)
 }
 
-fn document_calls(sale: &Value, drawer: i64) -> [(&'static str, Value); 4] {
+// Every way a document is built: the preview of a statement, a close-out and a receipt, and the
+// print of a receipt. Each is named for what it does, then the command and its input.
+fn document_calls(sale: &Value, drawer: i64) -> [(&'static str, &'static str, Value); 4] {
     let receipt = json!({"kind": "receipt", "id": sale});
     [
-        ("debt_statement", json!({"customer": "Ali"})),
-        ("register_receipt", json!({"id": drawer})),
-        ("document_get", receipt.clone()),
-        ("print_document", receipt),
+        (
+            "statement preview",
+            "document_image",
+            json!({"kind": "statement", "customer": "Ali"}),
+        ),
+        (
+            "close-out preview",
+            "document_image",
+            json!({"kind": "closeout", "id": drawer}),
+        ),
+        ("receipt preview", "document_image", receipt.clone()),
+        ("receipt print", "print_document", receipt),
     ]
 }
 
-#[test]
-fn receipt_settings_log_only_when_a_setting_is_missing_on_every_document_path() {
-    let mut shop = Shop::new();
-    shop.freeze_clock(NOW);
-    let (sale, drawer) = shop_with_sale_drawer_and_debt(&mut shop);
-
-    for (name, input) in document_calls(&sale, drawer) {
-        shop.call(name, input)
-            .unwrap_or_else(|code| panic!("{name} failed: {code}"));
-    }
-    assert_eq!(list(&mut shop, json!({})), json!([]));
-
+fn remove_the_receipt_footer(shop: &mut Shop) {
     shop.stop();
     let database = Connection::open(&shop.paths.database).expect("open the test shop");
     database
@@ -263,22 +262,58 @@ fn receipt_settings_log_only_when_a_setting_is_missing_on_every_document_path() 
     database.close().expect("close the test shop");
     shop.start();
     shop.login(OWNER, OWNER_PASSWORD);
+}
+
+#[test]
+fn receipt_settings_log_only_when_a_setting_is_missing_on_every_document_path() {
+    let mut shop = Shop::new();
+    shop.freeze_clock(NOW);
+    let (sale, drawer) = shop_with_sale_drawer_and_debt(&mut shop);
+
+    for (label, command, input) in document_calls(&sale, drawer) {
+        shop.call(command, input)
+            .unwrap_or_else(|code| panic!("{label} failed: {code}"));
+    }
+    assert_eq!(list(&mut shop, json!({})), json!([]));
+
+    remove_the_receipt_footer(&mut shop);
 
     let entry = json!({
         "at_utc": NOW, "kind": "receipt_settings", "code": "default_used",
         "detail": "receipt_footer"
     });
-    for (done, (name, input)) in document_calls(&sale, drawer).into_iter().enumerate() {
-        shop.call(name, input)
-            .unwrap_or_else(|code| panic!("{name} failed: {code}"));
+    for (done, (label, command, input)) in document_calls(&sale, drawer).into_iter().enumerate() {
+        shop.call(command, input)
+            .unwrap_or_else(|code| panic!("{label} failed: {code}"));
         let entries = list(&mut shop, json!({}));
-        assert_eq!(entries.as_array().unwrap().len(), done + 1, "after {name}");
-        assert_eq!(entries[0], entry, "after {name}");
+        assert_eq!(entries.as_array().unwrap().len(), done + 1, "after {label}");
+        assert_eq!(entries[0], entry, "after {label}");
     }
 }
 
+// A preview is one call that returns the document with its image, so the document is built, and
+// its fallbacks logged, once.
 #[test]
-fn a_closed_drawer_receipt_whose_total_no_longer_matches_is_logged() {
+fn a_preview_builds_its_document_once() {
+    let mut shop = Shop::new();
+    shop.freeze_clock(NOW);
+    let (sale, _) = shop_with_sale_drawer_and_debt(&mut shop);
+    remove_the_receipt_footer(&mut shop);
+
+    shop.call("document_image", json!({"kind": "receipt", "id": sale}))
+        .expect("the preview");
+
+    assert_eq!(
+        list(&mut shop, json!({})),
+        json!([{
+            "at_utc": NOW, "kind": "receipt_settings", "code": "default_used",
+            "detail": "receipt_footer"
+        }])
+    );
+}
+
+#[test]
+fn a_closed_drawers_closeout_whose_total_no_longer_matches_is_logged_and_keeps_the_saved_total() {
     let mut shop = Shop::new();
     shop.freeze_clock(NOW);
     let (_, drawer) = shop_with_sale_drawer_and_debt(&mut shop);
@@ -300,8 +335,18 @@ fn a_closed_drawer_receipt_whose_total_no_longer_matches_is_logged() {
     shop.start();
     shop.login(OWNER, OWNER_PASSWORD);
 
-    shop.call("register_receipt", json!({"id": drawer}))
-        .expect("register_receipt");
+    let closeout = shop
+        .document(json!({"kind": "closeout", "id": drawer}))
+        .expect("the close-out document");
+    let values: Vec<&str> = closeout["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|line| line["type"] == "row")
+        .map(|line| line["value"].as_str().unwrap())
+        .collect();
+    assert!(values.iter().any(|value| value.contains("12.35")), "{values:?}");
+    assert!(!values.iter().any(|value| value.contains("13.35")), "{values:?}");
 
     assert_eq!(
         list(&mut shop, json!({})),

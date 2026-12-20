@@ -348,6 +348,13 @@ impl Shop {
             .map_err(|error| error.code.to_string())
     }
 
+    /// The document the input names, as the screen gets it: `document_image` returns it beside
+    /// the image drawn from it. Ok is the document's JSON; Err is the error `code`.
+    pub fn document(&mut self, input: Value) -> Result<Value, String> {
+        self.call("document_image", input)
+            .map(|mut preview| preview["doc"].take())
+    }
+
     /// Like `call` for a paged command, but Ok is only the `rows` of the page: the list
     /// the command returned before it was paged. Pass `limit` and `offset` to move.
     pub fn rows(&mut self, name: &str, input: Value) -> Result<Value, String> {
@@ -425,7 +432,6 @@ impl Shop {
             )),
             "debts_outstanding" => reply(debt_commands::debts_outstanding(store, body)),
             "customer_ledger" => reply(debt_commands::customer_ledger(store, body)),
-            "debt_statement" => reply(debt_commands::debt_statement(store, body)),
             "customers_list" => reply(safqa::customers::customers_list(store, body)),
             "customer_create" => reply(safqa::customers::customer_create(store, body)),
             "customer_update" => reply(safqa::customers::customer_update(store, body)),
@@ -443,10 +449,8 @@ impl Shop {
                 body,
                 &mut warning,
             )),
-            "register_receipt" => reply(register_commands::register_receipt(store, body)),
             "payments_history" => reply(report_commands::payments_history(store, body)),
             "sales_report" => reply(report_commands::sales_report(store, body)),
-            "document_get" => reply(document_commands::document_get(store, body)),
             "document_image" => reply(document_commands::document_image(store, body)),
             "printers_list" => reply(print_commands::printers_list(store, body)),
             // Like the window: read under the Store, then print without it.

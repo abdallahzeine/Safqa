@@ -32,7 +32,7 @@ fn save(shop: &mut Shop, values: Value) {
 }
 
 fn doc(shop: &mut Shop, input: Value) -> Value {
-    shop.call("document_get", input).expect("document_get")
+    shop.document(input).expect("document")
 }
 
 // The value of the first row with this label.

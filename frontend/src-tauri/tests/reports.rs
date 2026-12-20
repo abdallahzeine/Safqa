@@ -328,7 +328,7 @@ fn a_sale_near_midnight_has_one_date_everywhere_in_the_shop_zone() {
     };
 
     let receipt = shop
-        .call("document_get", json!({"kind": "receipt", "id": id}))
+        .document(json!({"kind": "receipt", "id": id}))
         .unwrap();
     assert_eq!(find_row(&receipt, "Date"), Some("06/12/2026 00:30"));
     let today = shop.today_report();
@@ -356,7 +356,7 @@ fn a_sale_near_midnight_has_one_date_everywhere_in_the_shop_zone() {
     )
     .unwrap();
     let receipt = shop
-        .call("document_get", json!({"kind": "receipt", "id": id}))
+        .document(json!({"kind": "receipt", "id": id}))
         .unwrap();
     assert_eq!(find_row(&receipt, "Date"), Some("05/12/2026 21:30"));
     let today = shop.today_report();
@@ -374,7 +374,7 @@ fn a_sale_near_midnight_has_one_date_everywhere_in_the_shop_zone() {
 
     assert_eq!(
         shop.call_err(
-            "document_get",
+            "document_image",
             json!({"kind": "receipt", "id": id, "utc_offset_minutes": 180})
         )
         .0,
@@ -409,7 +409,7 @@ fn the_day_end_keeps_a_late_night_in_the_same_report_day() {
     assert_eq!(today["summary"]["order_count"], 1);
     assert_eq!(today["from_date"], "2026-12-05T23:00:00.000000Z");
     let printed = shop
-        .call("document_get", json!({"kind": "report", "preset": "today"}))
+        .document(json!({"kind": "report", "preset": "today"}))
         .unwrap();
     assert_eq!(find_row(&printed, "From"), Some("06/12/2026 02:00"));
     assert_eq!(find_row(&printed, "To"), Some("07/12/2026 01:59"));
@@ -481,10 +481,7 @@ fn a_picked_date_ends_at_the_day_end_so_a_night_sale_stays_on_the_day_before() {
 
     // The printed report names the same window.
     let printed = shop
-        .call(
-            "document_get",
-            json!({"kind": "report", "from_date": "2026-12-18", "to_date": "2026-12-18"}),
-        )
+        .document(json!({"kind": "report", "from_date": "2026-12-18", "to_date": "2026-12-18"}))
         .unwrap();
     assert_eq!(find_row(&printed, "From"), Some("18/12/2026 04:00"));
     assert_eq!(find_row(&printed, "To"), Some("19/12/2026 03:59"));
@@ -601,10 +598,7 @@ fn reports_filter_by_cashier_and_shift_and_break_down_each_cashier() {
     }
 
     let printed = shop
-        .call(
-            "document_get",
-            json!({"kind": "report", "shift_id": drawer, "cashier_id": sara_id}),
-        )
+        .document(json!({"kind": "report", "shift_id": drawer, "cashier_id": sara_id}))
         .unwrap();
     let lines = printed["lines"].as_array().unwrap();
     assert_eq!(
@@ -910,7 +904,7 @@ fn returned_only_period_has_no_best_sellers_and_keeps_negative_net_items() {
     assert_eq!(report["net_sales"], "-100.00");
 
     let printed = shop
-        .call("document_get", json!({"kind": "report", "preset": "today"}))
+        .document(json!({"kind": "report", "preset": "today"}))
         .expect("printed report");
     let text = doc_text(&printed);
     assert!(!text.contains("Top items"), "unexpected Top items in:\n{text}");
@@ -954,7 +948,7 @@ fn best_sellers_lists_coffee_and_omits_returned_jacket_from_yesterday() {
     assert_eq!(report["net_sales"], "-85.00");
 
     let printed = shop
-        .call("document_get", json!({"kind": "report", "preset": "today"}))
+        .document(json!({"kind": "report", "preset": "today"}))
         .expect("printed report");
     let text = doc_text(&printed);
     assert!(text.contains("Top items"), "missing Top items in:\n{text}");
@@ -1237,7 +1231,7 @@ fn daily_copies_use_calendar_dates_and_resetting_the_day_end_or_switching_to_utc
     // Document receipt shows UTC time 15/06/2026 22:30.
     let doc = doc_text(
         &shop
-            .call("document_get", json!({"kind": "receipt", "id": sale["sale"]["id"]}))
+            .document(json!({"kind": "receipt", "id": sale["sale"]["id"]}))
             .expect("utc receipt"),
     );
     assert!(doc.contains("15/06/2026 22:30"), "receipt should show UTC time:\n{doc}");
@@ -1572,7 +1566,7 @@ fn with_a_kept_sale_and_a_cancelled_one_on_a_day_both_screens_count_only_the_kep
 
     // The printed report reads the same figures (money may carry the currency after it).
     let printed = shop
-        .call("document_get", json!({"kind": "report", "preset": "today"}))
+        .document(json!({"kind": "report", "preset": "today"}))
         .expect("printed report");
     let printed_row = |label: &str| find_row(&printed, label).unwrap_or_else(|| panic!("no {label} row"));
     assert!(printed_row("Total sales").starts_with("150.00"));
@@ -2269,11 +2263,8 @@ fn the_printed_report_of_the_day_after_shows_the_cancel_as_a_return_and_the_mone
     reverse_payment(&mut shop, payment);
 
     let printed = |shop: &mut Shop, day: &str| {
-        shop.call(
-            "document_get",
-            json!({"kind": "report", "from_date": day, "to_date": day}),
-        )
-        .expect("printed report")
+        shop.document(json!({"kind": "report", "from_date": day, "to_date": day}))
+            .expect("printed report")
     };
     let row = |doc: &Value, label: &str| -> String {
         find_row(doc, label)
@@ -2300,10 +2291,7 @@ fn the_printed_report_of_the_day_after_shows_the_cancel_as_a_return_and_the_mone
 
     // Both days: the sale is only a cancelled order.
     let both = shop
-        .call(
-            "document_get",
-            json!({"kind": "report", "from_date": MONDAY, "to_date": TUESDAY}),
-        )
+        .document(json!({"kind": "report", "from_date": MONDAY, "to_date": TUESDAY}))
         .expect("printed report");
     assert!(row(&both, "Orders made and cancelled in this period").starts_with("1 (100.00"));
     assert!(row(&both, "Total sales").starts_with("0.00"));
@@ -2696,7 +2684,7 @@ fn the_report_of_a_shift_saved_with_its_close_before_its_open_still_opens() {
     // The sale was saved while the shift was open, so the report holds it whatever the saved
     // close says.
     assert_eq!(report["summary"]["order_count"], 1);
-    shop.call("document_get", json!({"kind": "report", "shift_id": drawer}))
+    shop.document(json!({"kind": "report", "shift_id": drawer}))
         .expect("the printed report opens too");
 }
 
@@ -2712,7 +2700,7 @@ fn a_report_period_picked_with_its_end_before_its_start_is_still_refused() {
         assert_eq!(shop.call_err("sales_report", period.clone()).0, "validation", "{period}");
         let mut document = period.clone();
         document["kind"] = json!("report");
-        assert_eq!(shop.call_err("document_get", document).0, "validation", "{period}");
+        assert_eq!(shop.call_err("document_image", document).0, "validation", "{period}");
     }
     // A single day, and a shift of the same day, are not refused.
     shop.call("sales_report", json!({"from_date": "2026-06-15", "to_date": "2026-06-15"}))
@@ -2773,7 +2761,7 @@ fn when_the_clock_goes_back_between_two_shifts_each_report_holds_only_its_own_sa
 
     // The printed report of the first shift holds the same two sales.
     let printed = shop
-        .call("document_get", json!({"kind": "report", "shift_id": first}))
+        .document(json!({"kind": "report", "shift_id": first}))
         .expect("the printed report");
     assert_eq!(find_row(&printed, "Total sales"), Some("20.00 SYP"), "{}", doc_text(&printed));
 }

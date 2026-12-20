@@ -5,10 +5,9 @@ use serde_json::Value;
 
 use crate::{
     dto::{
-        self, AuthEnvelope, ById, CashMovementCreate, CashMovementCreated, Empty, MovementFilter,
-        Receipt, RegisterClose, RegisterClosed, RegisterCountFix, RegisterCountFixed,
-        RegisterCurrent, RegisterCurrentInput, RegisterMovement, RegisterOpen, RegisterOpened,
-        RegisterSession,
+        self, AuthEnvelope, CashMovementCreate, CashMovementCreated, Empty, MovementFilter,
+        RegisterClose, RegisterClosed, RegisterCountFix, RegisterCountFixed, RegisterCurrent,
+        RegisterCurrentInput, RegisterMovement, RegisterOpen, RegisterOpened, RegisterSession,
     },
     error::Result,
     register::{self, RegisterBackupWarning},
@@ -63,9 +62,4 @@ pub fn cash_movement_create(
     *backup_warning = None;
     let request = dto::decode::<AuthEnvelope<CashMovementCreate>>(body)?.request;
     register::cash_movement_create(store, &request.session_id, &request.input, backup_warning)
-}
-
-pub fn register_receipt(store: &Store, body: Value) -> Result<Receipt> {
-    let request = dto::decode::<AuthEnvelope<ById>>(body)?.request;
-    register::receipt(store, &request.session_id, request.input.id)
 }

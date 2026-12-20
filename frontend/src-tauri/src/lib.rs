@@ -19,7 +19,6 @@ pub mod daily_backup;
 pub mod db;
 pub mod debt_commands;
 pub mod debt_payments;
-pub mod debt_statement;
 pub mod debt_writes;
 pub mod debts;
 #[cfg(feature = "maintenance-cli")]
@@ -51,7 +50,6 @@ mod period_rule;
 #[cfg(windows)]
 pub mod print_commands;
 pub mod printer;
-mod printing;
 pub mod receipt_texts;
 pub mod recovery;
 pub mod register;

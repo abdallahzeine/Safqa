@@ -140,10 +140,7 @@ fn backup_from_before_cash_tender_restores_an_old_sale() {
     assert_eq!(sales[0].get("cash_received"), Some(&Value::Null));
     assert_eq!(sales[0].get("change"), Some(&Value::Null));
     // The old sale is not only listed: its receipt prints and it can be cancelled.
-    let receipt = shop.call(
-        "document_get",
-        json!({"kind": "receipt", "id": old_sale["sale"]["id"]}),
-    );
+    let receipt = shop.document(json!({"kind": "receipt", "id": old_sale["sale"]["id"]}));
     assert!(receipt.is_ok(), "the old sale's receipt: {receipt:?}");
     let cancelled = shop.cancel(&old_sale["sale"]["id"]);
     assert_eq!(cancelled.expect("cancel the old sale")["sale"]["is_cancelled"], true);
@@ -221,10 +218,7 @@ fn an_old_sale_with_cash_received_and_nothing_paid_shows_no_change() {
     assert_eq!(sales[0]["cash_received"], "5.00");
     assert_eq!(sales[0]["change"], Value::Null);
     let receipt = shop
-        .call(
-            "document_get",
-            json!({"kind": "receipt", "id": sold["sale"]["id"]}),
-        )
+        .document(json!({"kind": "receipt", "id": sold["sale"]["id"]}))
         .expect("receipt");
     let labels: Vec<&str> = receipt["lines"]
         .as_array()

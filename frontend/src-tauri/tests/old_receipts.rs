@@ -137,10 +137,7 @@ fn old_sales_show_in_the_history_and_print_a_receipt() {
         assert_eq!(cash["on_credit"], false, "{name}");
         assert_eq!(credit["amount_paid"], "5.00", "{name}");
         for sold in [&old.cash_sale, &old.credit_sale] {
-            let receipt = old.shop.call(
-                "document_get",
-                json!({"kind": "receipt", "id": id_of(sold)}),
-            );
+            let receipt = old.shop.document(json!({"kind": "receipt", "id": id_of(sold)}));
             assert!(receipt.is_ok(), "{name}: the receipt: {receipt:?}");
         }
     }

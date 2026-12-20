@@ -598,7 +598,7 @@ fn item_names(sale: &Value) -> Vec<String> {
 // The item lines a receipt prints, as the names it prints them under, in print order.
 fn receipt_names(shop: &mut Shop, sale: &Value, names: &[&str]) -> Vec<String> {
     let receipt = shop
-        .call("document_get", json!({"kind": "receipt", "id": sale["id"]}))
+        .document(json!({"kind": "receipt", "id": sale["id"]}))
         .expect("the receipt");
     receipt["lines"]
         .as_array()

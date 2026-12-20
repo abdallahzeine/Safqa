@@ -6,7 +6,11 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use chrono::{DateTime, Duration, Utc};
 use common::{OWNER, OWNER_PASSWORD, Shop, sale_input};
 use rusqlite::Connection;
-use safqa::printer::FakeFailure;
+use safqa::{
+    documents::{Align, Doc, Line, Size},
+    printer::FakeFailure,
+    render::{Paper, render_doc},
+};
 use serde_json::{Value, json};
 use std::time::{Duration as StdDuration, Instant};
 use uuid::Uuid;
@@ -85,7 +89,7 @@ fn save(shop: &mut Shop, values: Value) {
 }
 
 fn doc(shop: &mut Shop, input: Value) -> Value {
-    shop.call("document_get", input).expect("document_get")
+    shop.document(input).expect("document")
 }
 
 fn receipt_doc(shop: &mut Shop, sale: &Value) -> Value {
@@ -632,20 +636,6 @@ fn the_statement_lists_every_debt_and_payment_then_what_the_customer_owes_now() 
 }
 
 #[test]
-fn the_plain_text_statement_has_one_language_and_shop_time() {
-    let mut shop = Shop::new();
-    shop.freeze_clock("2026-12-05T21:30:00.000000Z");
-    shop.debt("Ali", "5.00");
-    let statement = shop
-        .call("debt_statement", json!({"customer": "Ali"}))
-        .expect("debt_statement");
-    let text = statement["receipt"].as_str().expect("text");
-    assert!(!text.contains("كشف"), "{text}");
-    assert!(!text.contains("UTC"), "{text}");
-    assert!(text.contains("2026-12-06 00:30"), "{text}");
-}
-
-#[test]
 fn the_report_shows_the_split_and_what_was_collected_from_debts() {
     let mut shop = english_shop();
     shop.freeze_clock("2026-11-22T10:00:00.000000Z");
@@ -778,7 +768,7 @@ fn only_the_owner_can_check_printers_and_retry_a_failed_test_print() {
     let input = json!({"kind": "test"});
     assert_eq!(shop.call_err("printers_list", json!({})).0, "forbidden");
     assert_eq!(
-        shop.call_err("document_get", input.clone()).0,
+        shop.call_err("document_image", input.clone()).0,
         "forbidden"
     );
     assert_eq!(
@@ -792,7 +782,7 @@ fn only_the_owner_can_check_printers_and_retry_a_failed_test_print() {
     let before = (Utc::now() + Duration::minutes(OFFSET))
         .format("%d/%m/%Y %H:%M")
         .to_string();
-    let test_doc = shop.call("document_get", input.clone()).unwrap();
+    let test_doc = shop.document(input.clone()).unwrap();
     let after = (Utc::now() + Duration::minutes(OFFSET))
         .format("%d/%m/%Y %H:%M")
         .to_string();
@@ -1011,7 +1001,7 @@ fn a_receipt_that_failed_to_print_is_reprinted_without_a_second_sale() {
         {"type": "rule"},
         {"type": "text", "text": "شكراً لكم", "align": "center", "size": "normal", "bold": false},
     ]});
-    assert_eq!(shop.call("document_get", input.clone()).unwrap(), on_screen);
+    assert_eq!(shop.document(input.clone()).unwrap(), on_screen);
 
     shop.printer().fail_with(Some(FakeFailure::Failed));
     assert_eq!(
@@ -1030,7 +1020,7 @@ fn a_receipt_that_failed_to_print_is_reprinted_without_a_second_sale() {
     shop.login(OWNER, OWNER_PASSWORD);
     let debts = shop.rows("debts_list", json!({})).unwrap();
     shop.receive(debts[0]["id"].as_i64().unwrap(), "500.00", "card");
-    assert_eq!(shop.call("document_get", input.clone()).unwrap(), on_screen);
+    assert_eq!(shop.document(input.clone()).unwrap(), on_screen);
     shop.call("print_document", input).unwrap();
 
     let jobs = shop.printer().jobs();
@@ -1130,7 +1120,7 @@ fn manual_print_all_documents_to_pdf() {
     use safqa::{
         auth_commands, document_read,
         documents::Doc,
-        dto::{DocumentGet, DocumentKind, Id, SettingsSave},
+        dto::{DocumentKind, DocumentRequest, Id, SettingsSave},
         printer::{JOB_WATCH_LIMIT, PrintRun, PrinterPort, WinPrinter},
         render::{Paper, render_doc},
         settings,
@@ -1225,7 +1215,7 @@ fn manual_print_all_documents_to_pdf() {
 
     let document =
         |kind: DocumentKind, id: Option<i64>, customer: Option<&str>, preset: Option<Preset>| {
-            let input = DocumentGet {
+            let input = DocumentRequest {
                 customer_id: None,
                 kind,
                 id: id.map(|id| Id::new(id).expect("a valid id")),
@@ -1330,7 +1320,7 @@ fn switching_language_between_arabic_and_english_updates_documents_and_fresh_eng
     let en_sale = en_shop.sell(&[(item, 1, "3.00")], "3.00", "card", None);
     let en_doc = doc_text(
         &en_shop
-            .call("document_get", json!({"kind": "receipt", "id": en_sale["sale"]["id"]}))
+            .document(json!({"kind": "receipt", "id": en_sale["sale"]["id"]}))
             .expect("en receipt"),
     );
     assert!(en_doc.contains("Order"), "English receipt should have English labels:\n{en_doc}");
@@ -1343,7 +1333,7 @@ fn switching_language_between_arabic_and_english_updates_documents_and_fresh_eng
 
     let ar_doc = doc_text(
         &shop
-            .call("document_get", json!({"kind": "receipt", "id": sale["sale"]["id"]}))
+            .document(json!({"kind": "receipt", "id": sale["sale"]["id"]}))
             .expect("ar receipt"),
     );
     assert!(ar_doc.contains("الطلب"), "Arabic receipt should have Arabic labels:\n{ar_doc}");
@@ -1355,7 +1345,7 @@ fn switching_language_between_arabic_and_english_updates_documents_and_fresh_eng
 
     let switched_doc = doc_text(
         &shop
-            .call("document_get", json!({"kind": "receipt", "id": sale["sale"]["id"]}))
+            .document(json!({"kind": "receipt", "id": sale["sale"]["id"]}))
             .expect("switched receipt"),
     );
     assert!(switched_doc.contains("Order"), "Switched receipt should use English labels:\n{switched_doc}");
@@ -1671,8 +1661,8 @@ fn arabic_shop_renders_and_prints_all_five_document_kinds_with_exact_numbers_and
 
     for (label, input, expected) in cases {
         let document = shop
-            .call("document_get", input.clone())
-            .unwrap_or_else(|e| panic!("document_get {label} failed: {e}"));
+            .document(input.clone())
+            .unwrap_or_else(|e| panic!("document {label} failed: {e}"));
         let text = doc_text(&document);
         assert!(
             !text.contains('?') && !text.contains('\u{FFFD}'),
@@ -1751,8 +1741,77 @@ fn document_image_on_58mm_paper_has_width_384() {
     );
 }
 
+// The lines of a preview's document, as the document they came from.
+fn doc_of(value: &Value) -> Doc {
+    let text = |line: &Value, key: &str| line[key].as_str().expect(key).to_owned();
+    let bold = |line: &Value| line["bold"].as_bool().expect("bold");
+    let lines = value["lines"]
+        .as_array()
+        .expect("a document has lines")
+        .iter()
+        .map(|line| match line["type"].as_str() {
+            Some("text") => Line::Text {
+                text: text(line, "text"),
+                align: match line["align"].as_str() {
+                    Some("start") => Align::Start,
+                    Some("center") => Align::Center,
+                    Some("end") => Align::End,
+                    other => panic!("unknown align {other:?}"),
+                },
+                size: match line["size"].as_str() {
+                    Some("normal") => Size::Normal,
+                    Some("large") => Size::Large,
+                    other => panic!("unknown size {other:?}"),
+                },
+                bold: bold(line),
+            },
+            Some("row") => Line::Row {
+                label: text(line, "label"),
+                value: text(line, "value"),
+                bold: bold(line),
+            },
+            Some("rule") => Line::Rule,
+            Some("gap") => Line::Gap,
+            other => panic!("unknown line {other:?}"),
+        })
+        .collect();
+    Doc { lines }
+}
+
 #[test]
-fn document_image_refuses_a_cashier_with_the_same_error_as_document_get() {
+fn one_preview_call_returns_the_document_and_the_image_drawn_from_that_same_document() {
+    let (mut shop, id) = shop_with_one_sale();
+
+    let preview = shop
+        .call("document_image", json!({"kind": "receipt", "id": id}))
+        .expect("the preview");
+
+    let mut fields: Vec<&str> = preview
+        .as_object()
+        .expect("a preview")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    fields.sort_unstable();
+    assert_eq!(fields, ["bits", "doc", "height", "width"]);
+    let doc = doc_of(&preview["doc"]);
+    assert!(doc.lines.contains(&Line::Row {
+        label: "المجموع".to_owned(),
+        value: syp_ar!("4,000.00").to_owned(),
+        bold: true,
+    }));
+    // The test shop is Arabic, so its paper reads right to left.
+    let drawn = render_doc(&doc, Paper::Mm80, true);
+    assert_eq!(preview["width"], drawn.width);
+    assert_eq!(preview["height"], drawn.height);
+    assert_eq!(
+        decode_bits(preview["bits"].as_str().expect("base64 bits")),
+        drawn.bits
+    );
+}
+
+#[test]
+fn document_image_refuses_a_cashier_with_the_same_error_as_print_document() {
     let mut shop = english_shop();
     let drawer = shop.open_drawer("100.00");
     let customer = shop
@@ -1767,7 +1826,7 @@ fn document_image_refuses_a_cashier_with_the_same_error_as_document_get() {
         json!({"kind": "test"}),
         json!({"kind": "closeout", "id": drawer}),
     ] {
-        let expected = shop.call_err("document_get", input.clone());
+        let expected = shop.call_err("print_document", input.clone());
         let actual = shop.call_err("document_image", input);
         assert_eq!(actual, expected);
         assert_eq!(actual.0, "forbidden");
@@ -1796,33 +1855,8 @@ fn give_back(shop: &mut Shop, sold: &Value, quantity: i64) {
     .expect("sale_return");
 }
 
-fn plain_statement(shop: &mut Shop, customer: &str) -> String {
-    shop.call("debt_statement", json!({"customer": customer}))
-        .expect("debt_statement")["receipt"]
-        .as_str()
-        .expect("text")
-        .to_owned()
-}
-
-// The value on the line that starts with `label`, as the plain-text statement prints it.
-fn plain_value<'a>(text: &'a str, label: &str) -> Option<&'a str> {
-    text.lines()
-        .find_map(|line| line.strip_prefix(label))
-        .map(str::trim)
-}
-
-// The lines under a heading up to the next dashed line, each with its spaces squeezed.
-fn plain_section(text: &str, heading: &str) -> Vec<String> {
-    text.lines()
-        .skip_while(|line| line.trim() != heading)
-        .skip(1)
-        .take_while(|line| !line.starts_with("---"))
-        .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
-        .collect()
-}
-
 #[test]
-fn a_return_on_credit_is_printed_on_both_statements_and_the_totals_add_up() {
+fn a_return_on_credit_is_printed_on_the_statement_and_the_totals_add_up() {
     let mut shop = english_shop();
     let sold = ali_owes_100_for_five_mugs(&mut shop);
     shop.freeze_clock("2026-11-22T11:00:00.000000Z");
@@ -1842,25 +1876,10 @@ fn a_return_on_credit_is_printed_on_both_statements_and_the_totals_add_up() {
             row_tuple("Owes now", syp_en!("60.00"), true),
         ]
     );
-
-    let text = plain_statement(&mut shop, "Ali");
-    assert_eq!(
-        plain_section(&text, "RETURNS"),
-        [format!("2026-11-22 14:00 #{order} -40.00")]
-    );
-    assert_eq!(plain_value(&text, "Total Debts:"), Some("100.00"));
-    assert_eq!(plain_value(&text, "Total Paid:"), Some("0.00"));
-    assert_eq!(plain_value(&text, "Total Returned:"), Some("40.00"));
-    assert_eq!(plain_value(&text, "Outstanding:"), Some("60.00"));
-    // The order of the three totals and what is owed.
-    let at = |label: &str| text.find(label).unwrap_or_else(|| panic!("{label} in\n{text}"));
-    assert!(at("Total Debts:") < at("Total Paid:"), "{text}");
-    assert!(at("Total Paid:") < at("Total Returned:"), "{text}");
-    assert!(at("Total Returned:") < at("Outstanding:"), "{text}");
 }
 
 #[test]
-fn a_cancelled_credit_sale_with_a_payment_prints_all_lines_and_counts_none_on_both_statements() {
+fn a_cancelled_credit_sale_with_a_payment_prints_all_lines_and_counts_none_on_the_statement() {
     let mut shop = english_shop();
     let sold = ali_owes_100_for_five_mugs(&mut shop);
     let debt = shop
@@ -1896,27 +1915,6 @@ fn a_cancelled_credit_sale_with_a_payment_prints_all_lines_and_counts_none_on_bo
             row_tuple("Owes now", syp_en!("0.00"), true),
         ]
     );
-
-    let text = plain_statement(&mut shop, "Ali");
-    assert_eq!(
-        plain_section(&text, "DEBTS"),
-        [
-            format!("2026-11-22 #{order} 100.00"),
-            "Remaining (cancelled): 0.00".to_owned(),
-        ]
-    );
-    assert_eq!(
-        plain_section(&text, "PAYMENTS"),
-        ["2026-11-22 14:00 30.00", "Method: Card"]
-    );
-    assert_eq!(
-        plain_section(&text, "RETURNS"),
-        [format!("2026-11-22 15:00 #{order} -70.00"), "Cancelled sale".to_owned()]
-    );
-    assert_eq!(plain_value(&text, "Total Debts:"), Some("0.00"));
-    assert_eq!(plain_value(&text, "Total Paid:"), Some("0.00"));
-    assert_eq!(plain_value(&text, "Total Returned:"), Some("0.00"));
-    assert_eq!(plain_value(&text, "Outstanding:"), Some("0.00"));
 }
 
 #[test]

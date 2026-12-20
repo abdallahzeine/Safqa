@@ -82,16 +82,13 @@ fn samples() -> Value {
         )
         .unwrap();
     let sales_report = shop.today_report();
-    let document_get = shop
+    let document_image = shop
         .call(
-            "document_get",
+            "document_image",
             json!({
                 "kind": "return_receipt", "id": sale_return["return_entry"]["id"]
             }),
         )
-        .unwrap();
-    let document_image = shop
-        .call("document_image", json!({"kind": "test"}))
         .unwrap();
 
     let customer = shop
@@ -281,7 +278,6 @@ fn samples() -> Value {
             "sales_list": sales_list,
             "debts_list": debts_list,
             "audit_list": audit_list,
-            "document_get": document_get,
             "document_image": document_image,
             "register_current": register_current,
             "payments_history": payments_history,

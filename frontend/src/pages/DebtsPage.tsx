@@ -28,7 +28,7 @@ type PendingWrite =
 /** The payment that was just saved: what it came to, and the receipt the cashier can print for it. */
 type SavedPayment = { amount: string; receipt: DocumentRequest };
 function savedPaymentOf(reference: string, amount: string): SavedPayment {
-  const receipt = commandSchemas.document_get.input.parse({ kind: 'payment_receipt', client_reference: reference });
+  const receipt = commandSchemas.document_image.input.parse({ kind: 'payment_receipt', client_reference: reference });
   return { amount, receipt };
 }
 export default function DebtsPage({ openPrinterSettings }: PrinterSettingsLink) {

@@ -71,9 +71,8 @@ pub struct ShopText {
 }
 
 /// The lines the owner typed into a header or footer: one per line, trimmed, empty ones skipped.
-/// Every printout (the screen document and the plain-text Z-report and statement) prints these
-/// as separate lines.
-pub(crate) fn typed_lines(text: &str) -> impl Iterator<Item = &str> {
+/// Every document prints these as separate lines.
+fn typed_lines(text: &str) -> impl Iterator<Item = &str> {
     text.lines().map(str::trim).filter(|line| !line.is_empty())
 }
 

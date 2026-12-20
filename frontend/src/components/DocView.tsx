@@ -3,7 +3,6 @@ import { api } from '../api/client';
 import type { Doc, DocumentImage, DocumentRequest } from '../api/contracts';
 import { useLoad } from '../hooks';
 import { bitsToRgba, decodeBase64, previewCssSize } from '../utils/docImage';
-import { docRows } from '../utils/docText';
 import { Async } from './ui';
 
 const TEXT_ALIGN = { start: 'text-start', center: 'text-center', end: 'text-end' };
@@ -11,8 +10,8 @@ const TEXT_ALIGN = { start: 'text-start', center: 'text-center', end: 'text-end'
 export function DocView({ doc }: { doc: Doc }) {
   return (
     <article className="mx-auto w-full max-w-xs rounded-box bg-base-100 p-3 text-sm leading-relaxed">
-      {docRows(doc).map((line, index) => {
-        switch (line.kind) {
+      {doc.lines.map((line, index) => {
+        switch (line.type) {
           case 'text':
             return (
               <p key={index} className={`${TEXT_ALIGN[line.align]} whitespace-pre-wrap wrap-anywhere ${line.size === 'large' ? 'text-lg' : ''} ${line.bold ? 'font-bold' : ''}`}>
@@ -76,7 +75,7 @@ export function DocumentPreviewContent({ image, doc }: { image: DocumentImage; d
 
 export function DocumentPreview({ input }: { input: DocumentRequest }) {
   const fetchPreview = useCallback(async () => {
-    const [image, doc] = await Promise.all([api.getDocumentImage(input), api.getDocument(input)]);
+    const { doc, ...image } = await api.getDocumentImage(input);
     return { input, image, doc };
   }, [input]);
   const { data, loading, error, reload } = useLoad(fetchPreview, null);

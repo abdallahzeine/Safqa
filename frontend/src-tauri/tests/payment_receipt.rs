@@ -126,7 +126,7 @@ fn a_cashier_gets_the_payment_receipt_in_english_with_every_line_and_the_currenc
     shop.login("cashier", "password2");
 
     let doc = shop
-        .call("document_get", receipt_input(&reference))
+        .document(receipt_input(&reference))
         .expect("a cashier may read the payment receipt");
 
     assert_eq!(
@@ -158,7 +158,7 @@ fn a_cashier_gets_the_payment_receipt_in_arabic_with_the_order_number_kept_left_
     let (mut shop, reference, _) = shop_with_a_payment();
 
     let doc = shop
-        .call("document_get", receipt_input(&reference))
+        .document(receipt_input(&reference))
         .expect("a cashier may read the payment receipt");
 
     assert_eq!(
@@ -194,7 +194,7 @@ fn the_receipt_shows_the_time_in_the_shop_time_zone_and_reads_the_same_when_prin
         json!({"values": {"time_zone": "Asia/Riyadh"}}),
     )
     .expect("settings_save");
-    let first = shop.call("document_get", receipt_input(&reference)).unwrap();
+    let first = shop.document(receipt_input(&reference)).unwrap();
     assert!(
         first["lines"]
             .as_array()
@@ -207,7 +207,7 @@ fn the_receipt_shows_the_time_in_the_shop_time_zone_and_reads_the_same_when_prin
     shop.freeze_clock("2026-12-30T08:00:00.000000Z");
     shop.restart();
     shop.login(common::OWNER, common::OWNER_PASSWORD);
-    let later = shop.call("document_get", receipt_input(&reference)).unwrap();
+    let later = shop.document(receipt_input(&reference)).unwrap();
     assert_eq!(later, first);
 }
 
@@ -235,7 +235,7 @@ fn a_receipt_is_found_only_for_a_customer_payment_made_with_that_reference() {
     // A reference nobody saved.
     assert_eq!(
         shop.call_err(
-            "document_get",
+            "document_image",
             receipt_input(&Uuid::new_v4().to_string())
         )
         .0,
@@ -243,12 +243,12 @@ fn a_receipt_is_found_only_for_a_customer_payment_made_with_that_reference() {
     );
     // No reference at all, or one that is not a reference.
     assert_eq!(
-        shop.call_err("document_get", json!({"kind": "payment_receipt"}))
+        shop.call_err("document_image", json!({"kind": "payment_receipt"}))
             .0,
         "validation"
     );
     assert_eq!(
-        shop.call_err("document_get", receipt_input("not-a-reference"))
+        shop.call_err("document_image", receipt_input("not-a-reference"))
             .0,
         "validation"
     );
@@ -268,11 +268,11 @@ fn a_receipt_is_found_only_for_a_customer_payment_made_with_that_reference() {
     )
     .expect("debt_create");
     assert_eq!(
-        shop.call_err("document_get", receipt_input(&other)).0,
+        shop.call_err("document_image", receipt_input(&other)).0,
         "not_found"
     );
     // The right one still reads.
-    assert!(shop.call("document_get", receipt_input(&reference)).is_ok());
+    assert!(shop.document(receipt_input(&reference)).is_ok());
 }
 
 #[test]
@@ -280,7 +280,7 @@ fn the_customer_statement_is_still_for_the_owner_only() {
     let (mut shop, _, ahmad) = shop_with_a_payment();
 
     assert_eq!(
-        shop.call_err("document_get", json!({"kind": "statement", "customer_id": ahmad}))
+        shop.call_err("document_image", json!({"kind": "statement", "customer_id": ahmad}))
             .0,
         "forbidden"
     );
@@ -321,16 +321,16 @@ fn every_payment_in_the_ledger_prints_the_receipt_of_its_whole_payment_again_fro
     let (payments, _) = ledger_ids(&mut shop, &ahmad);
     assert_eq!(payments.len(), 2, "the 70.00 went to two debts");
     let from_banner = shop
-        .call("document_get", receipt_input(&reference))
+        .document(receipt_input(&reference))
         .expect("by reference");
 
     for id in &payments {
         let first = shop
-            .call("document_get", receipt_of_payment(*id))
+            .document(receipt_of_payment(*id))
             .expect("a payment in the ledger has a receipt");
         assert_eq!(first, from_banner, "payment {id}: the same document as the banner's");
         let second = shop
-            .call("document_get", receipt_of_payment(*id))
+            .document(receipt_of_payment(*id))
             .expect("again");
         assert_eq!(second, first, "payment {id}: the same text every time");
     }
@@ -356,7 +356,7 @@ fn a_payment_saved_again_with_the_same_reference_still_prints_from_the_ledger() 
     let (mut shop, reference, ahmad) = shop_with_a_payment();
     let (payments, _) = ledger_ids(&mut shop, &ahmad);
     let before = shop
-        .call("document_get", receipt_of_payment(payments[0]))
+        .document(receipt_of_payment(payments[0]))
         .unwrap();
 
     let again = shop
@@ -372,7 +372,7 @@ fn a_payment_saved_again_with_the_same_reference_still_prints_from_the_ledger() 
     assert_eq!(ledger_ids(&mut shop, &ahmad).0, payments);
     for id in payments {
         assert_eq!(
-            shop.call("document_get", receipt_of_payment(id)).unwrap(),
+            shop.document(receipt_of_payment(id)).unwrap(),
             before
         );
     }
@@ -404,18 +404,18 @@ fn a_payment_on_one_debt_prints_a_receipt_with_its_debt_amount_and_what_is_left(
     let wanted = json!({"lines": lines});
 
     let from_ledger = shop
-        .call("document_get", receipt_of_payment(payments[0]))
+        .document(receipt_of_payment(payments[0]))
         .expect("a payment on one debt has a receipt");
     assert_eq!(from_ledger, wanted);
     // The reference of the payment finds the same receipt, and it reads the same later.
     assert_eq!(
-        shop.call("document_get", receipt_input(&reference)).unwrap(),
+        shop.document(receipt_input(&reference)).unwrap(),
         wanted
     );
     shop.restart();
     shop.login("cashier", "password2");
     assert_eq!(
-        shop.call("document_get", receipt_of_payment(payments[0]))
+        shop.document(receipt_of_payment(payments[0]))
             .unwrap(),
         wanted
     );
@@ -433,7 +433,7 @@ fn a_payment_on_one_debt_prints_in_arabic_with_the_order_number_kept_left_to_rig
     let (payments, _) = ledger_ids(&mut shop, &ahmad);
 
     let doc = shop
-        .call("document_get", receipt_of_payment(payments[0]))
+        .document(receipt_of_payment(payments[0]))
         .unwrap();
 
     let lines = doc["lines"].as_array().unwrap();
@@ -468,7 +468,7 @@ fn an_old_payment_with_no_saved_receipt_prints_without_a_balance_line() {
     let (payments, _) = ledger_ids(&mut shop, &ahmad);
 
     let doc = shop
-        .call("document_get", receipt_of_payment(payments[0]))
+        .document(receipt_of_payment(payments[0]))
         .expect("an imported payment prints too");
 
     let mut lines = english_head("20/11/2026 12:00", common::OWNER);
@@ -497,7 +497,7 @@ fn a_reversed_payment_has_no_receipt_and_the_parts_still_in_force_print_on_their
 
     // The reversed 60.00 is not a payment any more, so it prints nothing, however it is asked for.
     assert_eq!(
-        shop.call_err("document_get", receipt_of_payment(payments[0])).0,
+        shop.call_err("document_image", receipt_of_payment(payments[0])).0,
         "payment_changed"
     );
     assert_eq!(
@@ -507,7 +507,7 @@ fn a_reversed_payment_has_no_receipt_and_the_parts_still_in_force_print_on_their
     assert!(shop.printer().jobs().is_empty());
     // The receipt of the whole 70.00 would say 60.00 went to order #1, so it is refused too.
     assert_eq!(
-        shop.call_err("document_get", receipt_input(&reference)).0,
+        shop.call_err("document_image", receipt_input(&reference)).0,
         "payment_changed"
     );
     // The 10.00 that still stands prints as a payment of its own.
@@ -521,7 +521,7 @@ fn a_reversed_payment_has_no_receipt_and_the_parts_still_in_force_print_on_their
     ]);
     lines.extend(english_foot());
     assert_eq!(
-        shop.call("document_get", receipt_of_payment(payments[1])).unwrap(),
+        shop.document(receipt_of_payment(payments[1])).unwrap(),
         json!({"lines": lines})
     );
 }
@@ -548,7 +548,7 @@ fn a_payment_moved_to_another_debt_prints_for_the_debt_it_is_on_now() {
 
     // The saved 70.00 receipt still says order #1, which is no longer true.
     assert_eq!(
-        shop.call_err("document_get", receipt_input(&reference)).0,
+        shop.call_err("document_image", receipt_input(&reference)).0,
         "payment_changed"
     );
     // The moved 60.00 prints for where it is now, with no "left" line (it is not known any more).
@@ -561,12 +561,12 @@ fn a_payment_moved_to_another_debt_prints_for_the_debt_it_is_on_now() {
     ]);
     lines.extend(english_foot());
     assert_eq!(
-        shop.call("document_get", receipt_of_payment(payments[0])).unwrap(),
+        shop.document(receipt_of_payment(payments[0])).unwrap(),
         json!({"lines": lines})
     );
     // The part that never moved still knows what its debt had left.
     let other = shop
-        .call("document_get", receipt_of_payment(payments[1]))
+        .document(receipt_of_payment(payments[1]))
         .unwrap();
     assert!(
         other["lines"]
@@ -603,18 +603,18 @@ fn a_payment_receipt_is_found_by_an_id_or_a_reference_and_not_by_both_or_a_wrong
     let (payments, debts) = ledger_ids(&mut shop, &ahmad);
 
     assert_eq!(
-        shop.call_err("document_get", receipt_of_payment(999_999)).0,
+        shop.call_err("document_image", receipt_of_payment(999_999)).0,
         "not_found"
     );
     // A debt's id is not a payment's id: the id names a payment, whatever else shares the number.
     let unused = payments.iter().chain(&debts).max().unwrap() + 1;
     assert_eq!(
-        shop.call_err("document_get", receipt_of_payment(unused)).0,
+        shop.call_err("document_image", receipt_of_payment(unused)).0,
         "not_found"
     );
     assert_eq!(
         shop.call_err(
-            "document_get",
+            "document_image",
             json!({"kind": "payment_receipt", "id": payments[0], "client_reference": reference})
         )
         .0,

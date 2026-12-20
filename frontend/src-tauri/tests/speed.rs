@@ -909,6 +909,8 @@ fn ms(duration: Duration) -> f64 {
 fn count_rows(value: &Value) -> usize {
     match value {
         Value::Array(rows) => rows.len(),
+        // A document preview counts the lines of its document.
+        Value::Object(fields) if fields.contains_key("doc") => count_rows(&fields["doc"]),
         Value::Object(fields) => ["entries", "lines", "rows"]
             .iter()
             .find_map(|key| fields.get(*key).and_then(Value::as_array))
@@ -1415,13 +1417,13 @@ fn speed_of_every_screen_read_on_a_big_shop() {
     timed(&mut shop, &mut results, g, "register_movements, no session (no screen asks)", "register_movements", json!({}), 1);
 
     // Documents
-    let g = "Documents (document_get)";
-    timed(&mut shop, &mut results, g, "document_get receipt (a sale with a debt)", "document_get", json!({"kind": "receipt", "id": one_debt_sale}), 1);
-    timed(&mut shop, &mut results, g, "document_get return_receipt", "document_get", json!({"kind": "return_receipt", "id": one_return}), 1);
-    timed(&mut shop, &mut results, g, "document_get closeout (yesterday's shift)", "document_get", json!({"kind": "closeout", "id": yesterday_session}), 1);
-    timed(&mut shop, &mut results, g, "document_get statement, the customer with most debts", "document_get", json!({"kind": "statement", "customer_id": top_customer}), 10);
-    timed(&mut shop, &mut results, g, "document_get report this_month", "document_get", json!({"kind": "report", "preset": "this_month"}), 1);
-    timed(&mut shop, &mut results, g, "document_get report all time", "document_get", json!({"kind": "report"}), 1);
+    let g = "Documents (document_image)";
+    timed(&mut shop, &mut results, g, "document_image receipt (a sale with a debt)", "document_image", json!({"kind": "receipt", "id": one_debt_sale}), 1);
+    timed(&mut shop, &mut results, g, "document_image return_receipt", "document_image", json!({"kind": "return_receipt", "id": one_return}), 1);
+    timed(&mut shop, &mut results, g, "document_image closeout (yesterday's shift)", "document_image", json!({"kind": "closeout", "id": yesterday_session}), 1);
+    timed(&mut shop, &mut results, g, "document_image statement, the customer with most debts", "document_image", json!({"kind": "statement", "customer_id": top_customer}), 10);
+    timed(&mut shop, &mut results, g, "document_image report this_month", "document_image", json!({"kind": "report", "preset": "this_month"}), 1);
+    timed(&mut shop, &mut results, g, "document_image report all time", "document_image", json!({"kind": "report"}), 1);
 
     // Checkout. The first write of a new day makes the daily copy before it saves anything.
     let g = "Checkout (sale_create)";

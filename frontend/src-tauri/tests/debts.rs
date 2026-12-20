@@ -106,27 +106,9 @@ fn correcting_a_manual_debt_preserves_the_payment_and_statement_after_restart() 
     assert_eq!(ledger["total_remaining"], "25.25");
     assert_eq!(ledger["debt_count"], 1);
     assert_eq!(ledger["payment_count"], 1);
-    let statement = shop
-        .call("debt_statement", json!({"customer": "أحمد"}))
-        .unwrap();
-    assert_eq!(statement["width"], 32);
-    assert_eq!(statement["printed"], false);
-    let text = statement["receipt"].as_str().unwrap();
-    for (label, value) in [
-        ("Customer:", "أحمد"),
-        ("Total Debts:", "45.25"),
-        ("Total Paid:", "20.00"),
-        ("Outstanding:", "25.25"),
-    ] {
-        let amount = text
-            .lines()
-            .find_map(|line| line.strip_prefix(label))
-            .unwrap();
-        assert_eq!(amount.trim(), value, "{label}");
-    }
     let input = json!({"kind": "statement", "customer": "أحمد"});
     assert_eq!(
-        shop.call("document_get", input.clone()).unwrap(),
+        shop.document(input.clone()).unwrap(),
         json!({"lines": [
             {"type": "text", "text": "Test", "align": "center", "size": "large", "bold": true},
             {"type": "text", "text": "كشف حساب زبون", "align": "center", "size": "normal", "bold": true},
@@ -160,7 +142,7 @@ fn correcting_a_manual_debt_preserves_the_payment_and_statement_after_restart() 
 }
 
 #[test]
-fn the_plain_text_statement_prints_each_typed_header_and_footer_line_on_its_own_line() {
+fn the_statement_prints_each_typed_header_and_footer_line_on_its_own_line() {
     let mut shop = Shop::new();
     shop.call(
         "settings_save",
@@ -173,20 +155,30 @@ fn the_plain_text_statement_prints_each_typed_header_and_footer_line_on_its_own_
     new_debt(&mut shop, "Ali", "10.00");
 
     let statement = shop
-        .call("debt_statement", json!({"customer": "Ali"}))
-        .expect("debt_statement");
-    let text = statement["receipt"].as_str().expect("statement text");
-    let lines: Vec<&str> = text.lines().map(str::trim).collect();
-    // Each typed line stands alone; a line longer than the paper still wraps on its own.
-    for line in [
-        "12 Market Street",
-        "Tel 0999 111 222",
-        "Returns accepted within seven",
-        "days with the receipt",
-        "Thank you for your visit",
-    ] {
-        assert!(lines.contains(&line), "no `{line}` line in:\n{text}");
-    }
+        .document(json!({"kind": "statement", "customer": "Ali"}))
+        .expect("the statement document");
+    let texts: Vec<&str> = statement["lines"]
+        .as_array()
+        .expect("lines")
+        .iter()
+        .filter(|line| line["type"] == "text")
+        .map(|line| line["text"].as_str().expect("text"))
+        .collect();
+    // Each typed line stands alone and trimmed, the empty ones are dropped, and the header sits
+    // under the shop name and the footer ends the document.
+    assert_eq!(
+        texts[..3],
+        ["Test", "12 Market Street", "Tel 0999 111 222"],
+        "{texts:?}"
+    );
+    assert_eq!(
+        texts[texts.len() - 2..],
+        [
+            "Returns accepted within seven days with the receipt",
+            "Thank you for your visit"
+        ],
+        "{texts:?}"
+    );
 }
 
 #[test]
@@ -659,16 +651,16 @@ fn a_debt_on_a_cancelled_sale_reads_as_cancelled_everywhere_and_cannot_be_collec
     assert_eq!(ledger["entries"][1]["status"], "open");
 
     let statement = shop
-        .call("debt_statement", json!({"customer": "Ali"}))
-        .expect("debt_statement");
-    let text = statement["receipt"].as_str().expect("statement text");
-    let total = |label: &str| {
-        text.lines()
-            .find_map(|line| line.strip_prefix(label))
-            .map(str::trim)
-    };
-    assert_eq!(total("Total Debts:"), Some("3.00"));
-    assert_eq!(total("Outstanding:"), Some("3.00"));
+        .document(json!({"kind": "statement", "customer": "Ali"}))
+        .expect("the statement document");
+    assert_eq!(
+        find_row(&statement, "إجمالي الديون"),
+        Some("\u{200F}\u{2066}3.00\u{2069} ل.س")
+    );
+    assert_eq!(
+        find_row(&statement, "المستحق الآن"),
+        Some("\u{200F}\u{2066}3.00\u{2069} ل.س")
+    );
 }
 
 #[test]
@@ -718,7 +710,7 @@ fn same_name_accounts_enforce_the_selected_limit_and_keep_separate_ledgers() {
         json!({"id": second, "name": "Ali Hassan", "phone": "079222", "credit_limit": "5.00"}),
     )
     .unwrap();
-    let document = |shop: &mut Shop, input| shop.call("document_get", input).unwrap().to_string();
+    let document = |shop: &mut Shop, input| shop.document(input).unwrap().to_string();
     let receipt = document(
         &mut shop,
         json!({"kind": "receipt", "id": sold["sale"]["id"]}),
@@ -1231,7 +1223,7 @@ fn two_customers_with_same_name_are_distinguished_by_phone_and_keep_separate_bal
 
     // Statement for Ahmad #2 shows Ahmad #2's phone and balance, not Ahmad #1's.
     let statement2 = shop
-        .call("document_get", json!({"kind": "statement", "customer_id": ahmad2}))
+        .document(json!({"kind": "statement", "customer_id": ahmad2}))
         .expect("statement ahmad 2");
     let stmt2 = doc_text(&statement2);
     assert_eq!(find_row(&statement2, "Phone"), Some("079222222"), "{stmt2}");
@@ -1308,7 +1300,7 @@ fn editing_customer_updates_debts_and_statements_without_rewriting_old_sale_rece
     let debts = shop.rows("debts_list", json!({})).expect("debts");
     assert!(debts.as_array().unwrap().iter().all(|d| d["customer_name"] == "Sami Haddad"));
     let statement = shop
-        .call("document_get", json!({"kind": "statement", "customer_id": sami_id}))
+        .document(json!({"kind": "statement", "customer_id": sami_id}))
         .expect("statement");
     let stmt = doc_text(&statement);
     assert!(stmt.contains("Sami Haddad"), "statement missing updated name:\n{stmt}");
@@ -1319,7 +1311,7 @@ fn editing_customer_updates_debts_and_statements_without_rewriting_old_sale_rece
     // Old sale receipt keeps the customer name and phone frozen at sale time.
     let old_receipt = doc_text(
         &shop
-            .call("document_get", json!({"kind": "receipt", "id": sale["sale"]["id"]}))
+            .document(json!({"kind": "receipt", "id": sale["sale"]["id"]}))
             .expect("old receipt"),
     );
     assert!(old_receipt.contains("Sami"), "old receipt missing original name:\n{old_receipt}");
@@ -2452,8 +2444,7 @@ fn arabic_spelling_variants_match_customers_list_debts_list_and_manual_debt_name
 
 // ---- The customer ledger with returns and cancellations ----------------------------------
 //
-// Every view of an account (the panel, the thermal statement, the plain-text statement) rests
-// on one rule: total debts - total paid - total returned = owed now. Debts on a cancelled sale
+// Every view of an account (the panel, the statement) rests on one rule: total debts - total paid - total returned = owed now. Debts on a cancelled sale
 // are listed but not counted, and neither are the payments and returns on them.
 
 fn cents(wire: &Value) -> i64 {

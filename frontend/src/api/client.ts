@@ -327,8 +327,8 @@ export const api = {
   // Reports
   getSalesReport: (input: CommandInput<'sales_report'> = {}) => authed('sales_report', input),
 
-  // Documents (receipt, close-out, statement, report), built by Rust
-  getDocument: (input: CommandInput<'document_get'>) => authed('document_get', input),
+  // Documents (receipt, close-out, statement, report), built by Rust: the preview returns the
+  // document with the paper drawn from it
   getDocumentImage: (input: CommandInput<'document_image'>) => authed('document_image', input),
 
   // Paper: the printers on this PC (owner only), and one document sent to the shop's printer

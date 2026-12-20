@@ -11,8 +11,8 @@ use crate::{
         self, Doc, PaidDebt, PaymentReceipt, ReceiptBalance, ReceiptSale, ReturnReceipt, ShopText,
     },
     dto::{
-        CustomerPaymentCreated, DocumentGet, DocumentKind, Id, Language, Method, OperationResult,
-        RegisterStatus, ReportInput, Sale,
+        CustomerPaymentCreated, DocumentKind, DocumentRequest, Id, Language, Method,
+        OperationResult, RegisterStatus, ReportInput, Sale,
     },
     error::{ApiError, Result},
     money::Money,
@@ -27,10 +27,10 @@ use crate::{
 };
 
 // Receipts, return receipts, payment receipts and the drawer close-out are open to cashiers,
-// like the sale details (`sales_list`), the debt payment they record (`customer_payment_create`)
-// and the drawer close-out (`register_receipt`) they mirror. The spec gives the owner the sales
-// reports and the customer statements, so those two and the test print (the owner's printer
-// settings) are owner-only. `debt_statement` and `sales_report` follow the same rule.
+// like the sale details (`sales_list`) and the debt payment they record
+// (`customer_payment_create`). The spec gives the owner the sales reports and the customer
+// statements, so those two and the test print (the owner's printer settings) are owner-only.
+// `sales_report` follows the same rule.
 fn gate(kind: DocumentKind) -> Gate {
     match kind {
         DocumentKind::Receipt
@@ -50,7 +50,7 @@ pub struct RenderableDocument {
 pub fn document_for_render_with<T>(
     store: &Store,
     session_id: &str,
-    input: &DocumentGet,
+    input: &DocumentRequest,
     now: UtcMicros,
     also: impl FnOnce(&Transaction<'_>) -> Result<T>,
 ) -> Result<(RenderableDocument, T)> {
@@ -67,21 +67,12 @@ pub fn document_for_render_with<T>(
     Ok((RenderableDocument { doc, paper, rtl }, extra))
 }
 
-pub fn document_get(
-    store: &Store,
-    session_id: &str,
-    input: &DocumentGet,
-    now: UtcMicros,
-) -> Result<Doc> {
-    Ok(document_with(store, session_id, input, now, |_, _| Ok(()))?.0)
-}
-
-/// The document `document_get` builds, plus whatever `also` reads in the same snapshot, given
-/// the shop's language. Printing uses it to read the printer settings with the document.
+/// The document `input` names, plus whatever `also` reads in the same snapshot, given the shop's
+/// language. Printing uses it to read the printer settings with the document.
 pub fn document_with<T>(
     store: &Store,
     session_id: &str,
-    input: &DocumentGet,
+    input: &DocumentRequest,
     now: UtcMicros,
     also: impl FnOnce(&Transaction<'_>, Language) -> Result<T>,
 ) -> Result<(Doc, T)> {
@@ -173,8 +164,9 @@ pub fn document_with<T>(
             documents::payment_receipt_doc(&receipt, &today, language, &currency, zone)?
         }
         DocumentKind::Closeout => {
-            let (session, summary) = session_with_summary(&transaction, required_id(input)?)?
-                .ok_or_else(|| ApiError::new("not_found", "Cash session was not found."))?;
+            let (session, summary) =
+                session_with_summary(&transaction, &store.paths, required_id(input)?)?
+                    .ok_or_else(|| ApiError::new("not_found", "Cash session was not found."))?;
             if matches!(session.status, RegisterStatus::Open) && !actor.is_admin {
                 return Err(ApiError::new("forbidden", "Owner permission is required."));
             }
@@ -222,7 +214,7 @@ pub fn document_with<T>(
 /// that one payment, read from the ledger as it is now. A reversed payment prints nothing.
 fn payment_receipt(
     transaction: &Transaction<'_>,
-    input: &DocumentGet,
+    input: &DocumentRequest,
 ) -> Result<(PaymentReceipt, Option<Id>)> {
     match (input.client_reference.as_deref(), input.id) {
         (Some(reference), None) => {
@@ -426,7 +418,7 @@ fn stored<T>(value: Result<T>) -> Result<T> {
     value.map_err(|_| storage_error())
 }
 
-fn required_id(input: &DocumentGet) -> Result<Id> {
+fn required_id(input: &DocumentRequest) -> Result<Id> {
     input
         .id
         .ok_or_else(|| ApiError::validation("id", "Choose what to show."))

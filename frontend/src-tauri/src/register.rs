@@ -13,18 +13,14 @@ use crate::{
     db::Paths,
     dto::{
         CashKind, CashMovementCreate, CashMovementCreated, Id, MAX_SAFE_ID, MovementFilter,
-        MovementKind, OperationResult, PosUser, Receipt, RegisterClose, RegisterClosed,
-        RegisterCountFix, RegisterCountFixed, RegisterCurrent, RegisterMovement, RegisterOpen,
-        RegisterOpened, RegisterSession, RegisterStatus, RegisterSummary,
+        MovementKind, OperationResult, PosUser, RegisterClose, RegisterClosed, RegisterCountFix,
+        RegisterCountFixed, RegisterCurrent, RegisterMovement, RegisterOpen, RegisterOpened,
+        RegisterSession, RegisterStatus, RegisterSummary,
     },
     error::{ApiError, Result},
     failure_log,
     money::{MAX_CENTS, Money, format_cents},
     operations::{self, CASH_MOVEMENT_CREATE, REGISTER_OPEN},
-    printing::{
-        RECEIPT_WIDTH, receipt_centered, receipt_minute, receipt_row, receipt_title,
-        receipt_typed_lines,
-    },
     settings,
     state::{Gate, Store},
     time::UtcMicros,
@@ -791,67 +787,37 @@ pub fn current(store: &Store, session_id: &str, blind: bool) -> Result<RegisterC
     Ok(result)
 }
 
-/// A closed drawer whose saved expected total no longer matches its movements still prints the
-/// saved total; the difference goes to the failure log.
-pub fn receipt(store: &Store, session_id: &str, id: Id) -> Result<Receipt> {
-    let (transaction, actor) = store.authorized_transaction_with_actor(
-        session_id,
-        TransactionBehavior::Deferred,
-        Gate::Staff,
-    )?;
-    let session = session_by_id(&transaction, id.value())
-        .map_err(|_| storage_error())?
-        .ok_or_else(|| ApiError::new("not_found", "Cash session was not found."))?;
-    if matches!(session.status, RegisterStatus::Open) && !actor.is_admin {
-        return Err(ApiError::new("forbidden", "Owner permission is required."));
-    }
-    let totals = movement_totals(&transaction, session.id).map_err(|_| storage_error())?;
-    let recomputed = format_cents(totals.expected(session.opening_float)?);
-    let expected = match session.status {
-        RegisterStatus::Open => Some(recomputed.as_str()),
-        RegisterStatus::Closed => session.expected_total.as_deref(),
-    };
-    if let (RegisterStatus::Closed, Some(saved)) = (&session.status, expected)
-        && saved != recomputed
-    {
-        failure_log::record(
-            &store.paths,
-            UtcMicros::now(),
-            "register_receipt",
-            "closed_expected_mismatch",
-            &format!(
-                "session={} saved={saved} recomputed={recomputed}",
-                session.id.value()
-            ),
-        );
-    }
-    let settings = receipt_settings(&transaction, &store.paths)?;
-    let zone = settings::shop_clock(&transaction)?.zone;
-    let receipt = Receipt {
-        receipt: compose_receipt(
-            &session,
-            &totals,
-            expected,
-            settings.each_ref().map(String::as_str),
-            zone,
-        )?,
-        width: RECEIPT_WIDTH as u32,
-        printed: false,
-    };
-    transaction.commit().map_err(|_| storage_error())?;
-    Ok(receipt)
-}
-
 /// One drawer session with its cash totals, for the close-out document. `None` when there is
-/// no such session.
+/// no such session. A closed drawer whose saved expected total no longer matches its movements
+/// still reports the saved total; the difference goes to the failure log.
 pub(crate) fn session_with_summary(
     transaction: &Transaction<'_>,
+    paths: &Paths,
     id: Id,
 ) -> Result<Option<(RegisterSession, RegisterSummary)>> {
     let Some(session) = session_by_id(transaction, id.value())? else {
         return Ok(None);
     };
-    let summary = movement_totals(transaction, session.id)?.summary(&session)?;
+    let totals = movement_totals(transaction, session.id)?;
+    let summary = totals.summary(&session)?;
+    if matches!(session.status, RegisterStatus::Closed) {
+        let recomputed = format_cents(totals.expected(session.opening_float)?);
+        if summary.expected != recomputed {
+            // The area and code are the ones failure-log lines already saved carry, and the
+            // screen words them by these names.
+            failure_log::record(
+                paths,
+                UtcMicros::now(),
+                "register_receipt",
+                "closed_expected_mismatch",
+                &format!(
+                    "session={} saved={} recomputed={recomputed}",
+                    session.id.value(),
+                    summary.expected
+                ),
+            );
+        }
+    }
     Ok(Some((session, summary)))
 }
 
@@ -911,80 +877,6 @@ fn receipt_setting(
     }
     fallback_keys.push(key);
     Ok(default.into())
-}
-
-fn compose_receipt(
-    session: &RegisterSession,
-    totals: &MovementTotals,
-    expected: Option<&str>,
-    [shop, header, footer]: [&str; 3],
-    zone: chrono_tz::Tz,
-) -> Result<String> {
-    let mut text = String::new();
-    receipt_title(&mut text, shop, header);
-    receipt_centered(&mut text, "Z-REPORT");
-    let separator = "=".repeat(RECEIPT_WIDTH) + "\n";
-    let subsection = "-".repeat(RECEIPT_WIDTH) + "\n";
-    text.push_str(&separator);
-
-    let status = match session.status {
-        RegisterStatus::Open => "open",
-        RegisterStatus::Closed => "closed",
-    };
-    let actor = |id: Option<Id>| id.map_or_else(|| "-".into(), |id| id.value().to_string());
-    let closed = session
-        .closed_at
-        .map(|at| receipt_minute(at, zone))
-        .transpose()?;
-    receipt_row(
-        &mut text,
-        "Session:",
-        &format!("#{} ({status})", session.id.value()),
-    );
-    receipt_row(&mut text, "Opened:", &receipt_minute(session.opened_at, zone)?);
-    let opener = actor(session.opened_by);
-    receipt_row(
-        &mut text,
-        "Opened by:",
-        session.opened_by_username.as_deref().unwrap_or(&opener),
-    );
-    let closer = actor(session.closed_by);
-    receipt_row(
-        &mut text,
-        "Closed by:",
-        session.closed_by_username.as_deref().unwrap_or(&closer),
-    );
-    receipt_row(&mut text, "Closed:", closed.as_deref().unwrap_or("-"));
-    text.push_str(&subsection);
-
-    receipt_row(&mut text, "Opening:", &session.opening_float.to_string());
-    if let Some(difference) = &session.opening_difference {
-        receipt_row(&mut text, "Opening difference:", difference);
-    }
-    receipt_row(
-        &mut text,
-        &format!("Cash sales ({}):", totals.sales_cash_count),
-        &format_cents(totals.sales_cash_total),
-    );
-    receipt_row(
-        &mut text,
-        &format!("Debt collections ({}):", totals.debt_cash_count),
-        &format_cents(totals.debt_cash_total),
-    );
-    receipt_row(&mut text, "Cash In:", &format_cents(totals.cash_in_total));
-    receipt_row(&mut text, "Cash Out:", &format_cents(totals.cash_out_total));
-    text.push_str(&subsection);
-    receipt_row(&mut text, "Expected:", expected.unwrap_or("-"));
-    let counted = session.closing_count.map(|count| count.to_string());
-    receipt_row(&mut text, "Counted:", counted.as_deref().unwrap_or("-"));
-    receipt_row(
-        &mut text,
-        "Difference:",
-        session.difference.as_deref().unwrap_or("-"),
-    );
-    text.push_str(&separator);
-    receipt_typed_lines(&mut text, footer);
-    Ok(text)
 }
 
 // Newest first by shift number, not by the PC clock: shifts run one at a time, so the highest id is
@@ -1312,75 +1204,4 @@ fn movement_totals(transaction: &Transaction<'_>, id: Id) -> Result<MovementTota
 
 fn storage_error() -> ApiError {
     ApiError::new("storage_error", "Storage is unavailable.")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn sample_session(closed_by: Option<Id>, closed_by_username: Option<&str>) -> RegisterSession {
-        let at = UtcMicros::parse("2026-06-15T09:00:00.000000Z").unwrap();
-        RegisterSession {
-            id: Id::new(1).unwrap(),
-            status: RegisterStatus::Closed,
-            opened_at: at,
-            closed_at: Some(at),
-            opening_float: Money::ZERO,
-            closing_count: Some(Money::ZERO),
-            expected_total: Some("0.00".into()),
-            difference: Some("0.00".into()),
-            opened_by: Some(Id::new(1).unwrap()),
-            opened_by_username: Some("owner".into()),
-            closed_by,
-            closed_by_username: closed_by_username.map(str::to_owned),
-            opening_difference: None,
-            opening_note: String::new(),
-            closing_note: String::new(),
-        }
-    }
-
-    fn row_value(text: &str, label: &str) -> String {
-        text.lines()
-            .find_map(|line| line.strip_prefix(label))
-            .unwrap_or_else(|| panic!("missing {label} in:\n{text}"))
-            .trim()
-            .to_owned()
-    }
-
-    #[test]
-    fn compose_receipt_prints_closer_username_then_id_then_dash() {
-        let totals = MovementTotals::default();
-        let headers = ["Test", "", ""];
-        let zone = chrono_tz::Asia::Damascus;
-
-        let named = compose_receipt(
-            &sample_session(Some(Id::new(7).unwrap()), Some("sara")),
-            &totals,
-            Some("0.00"),
-            headers,
-            zone,
-        )
-        .unwrap();
-        assert_eq!(row_value(&named, "Closed by:"), "sara");
-
-        let by_id = compose_receipt(
-            &sample_session(Some(Id::new(7).unwrap()), None),
-            &totals,
-            Some("0.00"),
-            headers,
-            zone,
-        )
-        .unwrap();
-        assert_eq!(row_value(&by_id, "Closed by:"), "7");
-
-        let missing = compose_receipt(
-            &sample_session(None, None),
-            &totals,
-            Some("0.00"),
-            headers,
-            zone,
-        )
-        .unwrap();
-        assert_eq!(row_value(&missing, "Closed by:"), "-");
-    }
 }

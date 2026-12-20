@@ -338,8 +338,8 @@ struct LedgerTotals {
     remaining: i128,
 }
 
-// The one place an account's totals are worked out. The panel, the thermal statement and the
-// plain-text statement all print what the ledger carries from here, so they cannot disagree.
+// The one place an account's totals are worked out. The panel and the statement both print what
+// the ledger carries from here, so they cannot disagree.
 // A debt that reads as cancelled is listed but not counted, and neither are the payments and
 // returns on it. A reversed payment is listed but not counted. So for every debt this app made,
 // debts - paid - returned = remaining.

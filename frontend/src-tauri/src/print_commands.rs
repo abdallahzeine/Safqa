@@ -19,7 +19,7 @@ use crate::{
     db::Paths,
     document_read,
     documents::Doc,
-    dto::{self, AuthEnvelope, DocumentGet, Empty, Printed, PrinterInfo},
+    dto::{self, AuthEnvelope, DocumentRequest, Empty, Printed, PrinterInfo},
     error::Result,
     failure_log,
     printer::{PrintLimits, PrintRun, PrinterPort, print_failed, printer_timeout},
@@ -80,10 +80,10 @@ pub fn printers_list(store: &Store, body: Value) -> Result<Vec<PrinterInfo>> {
     store.printer.list()
 }
 
-/// Build the document exactly as `document_get` does (same input, same gate), and read the
+/// Build the document exactly as `document_image` does (same input, same gate), and read the
 /// printer, the paper and the shop's reading direction with it.
 pub fn print_prepare(store: &Store, body: Value) -> Result<PrintJob> {
-    let request = dto::decode::<AuthEnvelope<DocumentGet>>(body)?.request;
+    let request = dto::decode::<AuthEnvelope<DocumentRequest>>(body)?.request;
     let (renderable, printer) = document_read::document_for_render_with(
         store,
         &request.session_id,

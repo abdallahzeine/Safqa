@@ -6,21 +6,17 @@ use serde_json::Value;
 
 use crate::{
     document_read,
-    documents::Doc,
-    dto::{self, AuthEnvelope, DocumentGet, DocumentImage},
+    dto::{self, AuthEnvelope, DocumentImage, DocumentRequest},
     error::{ApiError, Result},
     render,
     state::Store,
     time::UtcMicros,
 };
 
-pub fn document_get(store: &Store, body: Value) -> Result<Doc> {
-    let request = dto::decode::<AuthEnvelope<DocumentGet>>(body)?.request;
-    document_read::document_get(store, &request.session_id, &request.input, UtcMicros::now())
-}
-
+/// The preview of one document: the paper drawn from it, and the lines it was drawn from, read
+/// and built once.
 pub fn document_image(store: &Store, body: Value) -> Result<DocumentImage> {
-    let request = dto::decode::<AuthEnvelope<DocumentGet>>(body)?.request;
+    let request = dto::decode::<AuthEnvelope<DocumentRequest>>(body)?.request;
     let (renderable, ()) = document_read::document_for_render_with(
         store,
         &request.session_id,
@@ -33,6 +29,7 @@ pub fn document_image(store: &Store, body: Value) -> Result<DocumentImage> {
         width: image.width,
         height: image.height,
         bits: encode_bits(&image.bits)?,
+        doc: renderable.doc,
     })
 }
 

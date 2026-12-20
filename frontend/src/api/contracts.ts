@@ -385,7 +385,6 @@ const registerMovement = z.strictObject({
   occurred_at: utcMicrosSchema,
 })
 const cashMovementCreated = z.strictObject({ movement: registerMovement, duplicate: flag })
-const receipt = z.strictObject({ receipt: text, width: z.literal(32), printed: z.literal(false) })
 
 const preset = z.enum(['today', 'this_week', 'this_month', 'allTime'])
 const reportDate = utcMicrosSchema.or(z.literal(''))
@@ -477,6 +476,8 @@ const docLine = z.discriminatedUnion('type', [
 ])
 const doc = z.strictObject({ lines: docLine.array() })
 const documentImage = z.strictObject({ width: uint32, height: uint32, bits: text })
+// One call returns the document and the paper drawn from that same document.
+const documentPreview = documentImage.extend({ doc })
 const printerInfo = z.strictObject({ name: text, is_default: flag })
 const printed = z.strictObject({ printed: z.literal(true) })
 
@@ -683,7 +684,7 @@ const reportInput = period.safeExtend({
 // A receipt takes a sale `id`, a close-out a drawer `id`, a statement the `customer`, a payment
 // receipt the `client_reference` of the customer payment, and a report a period or a shift, and
 // optionally a cashier. A test print needs only the kind. Times use the shop's time zone.
-const documentGet = z.strictObject({
+const documentRequest = z.strictObject({
   customer_id: idSchema.optional(),
   kind: z.enum(['receipt', 'return_receipt', 'closeout', 'statement', 'report', 'test', 'payment_receipt']),
   id: idSchema.optional(),
@@ -904,7 +905,6 @@ export const commandSchemas = {
   customer_payment_create: authenticatedCommand(customerPaymentCreate, customerPaymentCreated),
   debts_outstanding: authenticatedCommand(empty, outstanding.array()),
   customer_ledger: authenticatedCommand(customer, customerLedger),
-  debt_statement: authenticatedCommand(customer, receipt),
   customers_list: authenticatedCommand(z.strictObject({ search: text.optional() }), account.array()),
   customer_create: authenticatedCommand(customerDetails, account),
   customer_update: authenticatedCommand(customerUpdate, account),
@@ -918,13 +918,11 @@ export const commandSchemas = {
   register_close: authenticatedCommand(registerClose, registerClosed),
   register_count_fix: authenticatedCommand(registerCountFix, registerCountFixed),
   cash_movement_create: authenticatedCommand(cashMovementCreate, cashMovementCreated),
-  register_receipt: authenticatedCommand(byId, receipt),
   payments_history: authenticatedCommand(paymentFilter, page(unifiedPayment)),
   sales_report: authenticatedCommand(reportInput, salesReport),
-  document_get: authenticatedCommand(documentGet, doc),
-  document_image: authenticatedCommand(documentGet, documentImage),
+  document_image: authenticatedCommand(documentRequest, documentPreview),
   printers_list: authenticatedCommand(empty, printerInfo.array()),
-  print_document: authenticatedCommand(documentGet, printed),
+  print_document: authenticatedCommand(documentRequest, printed),
   operation_lookup: authenticatedCommand(operationReference, operationLookupSchema),
   pending_operations_load: authenticatedCommand(empty, text.nullable()),
   pending_operations_save: authenticatedCommand(z.strictObject({ value: text.nullable() }), unitResult),
@@ -990,7 +988,7 @@ export type SalesReport = z.infer<typeof salesReport>
 export type Doc = z.infer<typeof doc>
 export type DocumentImage = z.infer<typeof documentImage>
 export type DocLine = z.infer<typeof docLine>
-export type DocumentRequest = z.infer<typeof documentGet>
+export type DocumentRequest = z.infer<typeof documentRequest>
 export type PrinterInfo = z.infer<typeof printerInfo>
 export type AuditEntry = z.infer<typeof auditEntry>
 export type Setting = z.infer<typeof setting>

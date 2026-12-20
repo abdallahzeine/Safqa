@@ -1,13 +1,12 @@
 use crate::{
     audit_commands, auth_commands, candidate, catalog_commands, debt_commands, document_commands,
-    documents::Doc,
     dto::{
         self, AppStatus, AuditEntry, AuthSession, BackupResult, Candidate, CashMovementCreated,
         CustomerLedger, CustomerPaymentCreated, DailyCopy, Debt, DebtCreated, DebtPaymentCreated,
         DeleteResult,
         DocumentImage, Empty,
         OperationLookup, Outstanding, Page, PasswordReset, PosUser, Printed, PrinterInfo, Product,
-        PublicEnvelope, Receipt, RegisterClosed, RegisterCurrent, RegisterMovement, RegisterOpened,
+        PublicEnvelope, RegisterClosed, RegisterCurrent, RegisterMovement, RegisterOpened,
         RegisterSession, SaleCancelled, SaleCreated, SalesPage, SalesReport, Setting,
         UnifiedPayment, Variant,
     },
@@ -514,17 +513,6 @@ pub async fn customer_ledger(
 }
 
 #[tauri::command]
-pub async fn debt_statement(
-    state: tauri::State<'_, AppState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<Receipt> {
-    let body = json_body(&request)?;
-    state
-        .blocking(move |store| debt_commands::debt_statement(store, body))
-        .await
-}
-
-#[tauri::command]
 pub async fn customers_list(
     state: tauri::State<'_, AppState>,
     request: tauri::ipc::Request<'_>,
@@ -695,17 +683,6 @@ pub async fn cash_movement_create(
 }
 
 #[tauri::command]
-pub async fn register_receipt(
-    state: tauri::State<'_, AppState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<Receipt> {
-    let body = json_body(&request)?;
-    state
-        .blocking(move |store| register_commands::register_receipt(store, body))
-        .await
-}
-
-#[tauri::command]
 pub async fn payments_history(
     state: tauri::State<'_, AppState>,
     request: tauri::ipc::Request<'_>,
@@ -724,17 +701,6 @@ pub async fn sales_report(
     let body = json_body(&request)?;
     state
         .blocking(move |store| report_commands::sales_report(store, body))
-        .await
-}
-
-#[tauri::command]
-pub async fn document_get(
-    state: tauri::State<'_, AppState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<Doc> {
-    let body = json_body(&request)?;
-    state
-        .blocking(move |store| document_commands::document_get(store, body))
         .await
 }
 

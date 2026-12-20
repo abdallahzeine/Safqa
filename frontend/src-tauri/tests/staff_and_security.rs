@@ -264,7 +264,7 @@ fn a_cashier_cannot_manage_staff_or_read_audit_and_a_disabled_cashier_stays_lock
     let sales = shop.rows("sales_list", json!({})).unwrap();
     assert_eq!(sales[0]["created_by_username"], "rana");
     let receipt = shop
-        .call("document_get", json!({"kind": "receipt", "id": sold["sale"]["id"]}))
+        .document(json!({"kind": "receipt", "id": sold["sale"]["id"]}))
         .unwrap();
     assert!(
         receipt.to_string().contains("rana"),
@@ -1680,7 +1680,7 @@ fn a_cashier_cannot_view_or_print_sales_reports() {
     let mut allowed = Vec::new();
     for (cmd, input) in [
         ("sales_report", json!({"preset": "today"})),
-        ("document_get", json!({"kind": "report", "preset": "today"})),
+        ("document_image", json!({"kind": "report", "preset": "today"})),
         ("print_document", json!({"kind": "report", "preset": "today"})),
     ] {
         match shop.run(cmd, input) {
@@ -1716,9 +1716,8 @@ fn a_cashier_cannot_print_a_customer_statement() {
 
     let mut allowed = Vec::new();
     for (cmd, input) in [
-        ("document_get", json!({"kind": "statement", "customer_id": cust_id})),
+        ("document_image", json!({"kind": "statement", "customer_id": cust_id})),
         ("print_document", json!({"kind": "statement", "customer_id": cust_id})),
-        ("debt_statement", json!({"customer_id": cust_id})),
     ] {
         match shop.run(cmd, input) {
             Ok(_) => allowed.push(cmd),
@@ -1783,7 +1782,7 @@ fn a_cashier_can_sell_manage_drawer_look_up_history_create_customer_and_collect_
     let history = shop.rows("sales_list", json!({})).expect("sales_list");
     assert_eq!(history.as_array().unwrap().len(), 2);
     let receipt = shop
-        .call("document_get", json!({"kind": "receipt", "id": cash_sale["sale"]["id"]}))
+        .document(json!({"kind": "receipt", "id": cash_sale["sale"]["id"]}))
         .expect("receipt");
     // The receipt's bold Total row carries the 7.00 sale, then the cash handed over and the change.
     let row_values = |doc: &Value| -> Vec<String> {
@@ -1838,7 +1837,7 @@ fn a_cashier_can_sell_manage_drawer_look_up_history_create_customer_and_collect_
     assert_eq!(closed["summary"]["difference"], "0.00");
 
     let closeout = shop
-        .call("document_get", json!({"kind": "closeout", "id": drawer_id}))
+        .document(json!({"kind": "closeout", "id": drawer_id}))
         .expect("closeout");
     // The close-out opened and closed by layla: opening 25.00, her 7.00 of cash sales, 4.00 of cash
     // debt payments, nothing put in, 5.00 taken out, 31.00 expected, 31.00 counted, no difference.
@@ -1886,7 +1885,7 @@ fn a_locked_till_refuses_reads_writes_and_printing_until_unlocked() {
         ("register_current", json!({})),
         ("register_sessions", json!({})),
         ("register_movements", json!({})),
-        ("register_receipt", json!({"id": drawer_id})),
+        ("document_image", json!({"kind": "closeout", "id": drawer_id})),
         ("settings_get", json!({})),
         ("settings_save", json!({"values": {"shop_name": "Locked"}})),
         ("sales_report", json!({"preset": "today"})),
@@ -1898,7 +1897,7 @@ fn a_locked_till_refuses_reads_writes_and_printing_until_unlocked() {
         ("daily_copies_list", json!({})),
         ("failure_log_list", json!({})),
         ("operation_lookup", json!({"client_reference": Uuid::new_v4().to_string(), "command": "sale_create", "request": {}})),
-        ("document_get", json!({"kind": "receipt", "id": sale_id})),
+        ("document_image", json!({"kind": "receipt", "id": sale_id})),
         ("print_document", json!({"kind": "receipt", "id": sale_id})),
         ("pending_operations_load", json!({})),
         ("pending_operations_save", json!({"value": "[]"})),

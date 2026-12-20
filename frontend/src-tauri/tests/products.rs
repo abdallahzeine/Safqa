@@ -182,7 +182,7 @@ fn removing_a_sold_product_preserves_its_receipt_and_hides_its_sizes() {
         {"type": "text", "text": "شكراً لكم", "align": "center", "size": "normal", "bold": false},
     ]});
     let reprint = json!({"kind": "receipt", "id": sold["sale"]["id"]});
-    assert_eq!(shop.call("document_get", reprint.clone()).unwrap(), receipt);
+    assert_eq!(shop.document(reprint.clone()).unwrap(), receipt);
     assert_eq!(
         shop.call_err("product_delete", json!({"id": tea, "force": true}))
             .0,
@@ -221,7 +221,7 @@ fn removing_a_sold_product_preserves_its_receipt_and_hides_its_sizes() {
     assert_eq!(history[0]["items"][0]["quantity"], 3);
     assert_eq!(history[0]["items"][0]["unit_price"], "2.00");
     assert_eq!(history[0]["items"][0]["line_total"], "6.00");
-    assert_eq!(shop.call("document_get", reprint).unwrap(), receipt);
+    assert_eq!(shop.document(reprint).unwrap(), receipt);
     let audit = shop
         .rows(
             "audit_list",

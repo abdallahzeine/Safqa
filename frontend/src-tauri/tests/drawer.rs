@@ -178,24 +178,15 @@ fn reopening_the_shop_preserves_the_cash_movement_and_the_exact_closeout() {
         json!([movement["movement"]])
     );
 
-    let receipt = shop
-        .call("register_receipt", json!({"id": drawer}))
+    let closeout_document = shop
+        .document(json!({"kind": "closeout", "id": drawer}))
         .unwrap();
-    assert_eq!(receipt["width"], 32);
-    assert_eq!(receipt["printed"], false);
-    let text = receipt["receipt"].as_str().unwrap();
     for (label, amount) in [
-        ("Expected:", "20.25"),
-        ("Counted:", "20.00"),
-        ("Difference:", "-0.25"),
+        ("المفروض أن يكون في الصندوق", "\u{200F}\u{2066}20.25\u{2069} ل.س"),
+        ("المعدود", "\u{200F}\u{2066}20.00\u{2069} ل.س"),
+        ("الفرق", "\u{200F}\u{2066}-0.25\u{2069} ل.س"),
     ] {
-        assert_eq!(
-            text.lines()
-                .find_map(|line| line.strip_prefix(label))
-                .unwrap()
-                .trim(),
-            amount
-        );
+        assert_eq!(find_row(&closeout_document, label), Some(amount), "{label}");
     }
 }
 
@@ -338,10 +329,7 @@ fn a_full_shift_with_every_way_of_paying_closes_to_the_same_money_the_report_sho
             .collect()
     };
     let printed_report = shop
-        .call(
-            "document_get",
-            json!({"kind": "report", "preset": "today"}),
-        )
+        .document(json!({"kind": "report", "preset": "today"}))
         .unwrap();
     assert_eq!(
         rows(&printed_report),
@@ -375,10 +363,7 @@ fn a_full_shift_with_every_way_of_paying_closes_to_the_same_money_the_report_sho
         ])
     );
     let closeout = shop
-        .call(
-            "document_get",
-            json!({"kind": "closeout", "id": drawer}),
-        )
+        .document(json!({"kind": "closeout", "id": drawer}))
         .unwrap();
     assert_eq!(
         rows(&closeout),
@@ -554,14 +539,14 @@ fn the_next_open_compares_with_the_saved_count_and_the_close_stays_blind() {
     let details: Value = serde_json::from_str(opening["details"].as_str().unwrap()).unwrap();
     assert_eq!(details["opening_difference"], "-1.50");
     assert_eq!(opening["username"], "sara");
-    let receipt = shop.call("register_receipt", json!({"id": id})).unwrap();
-    let receipt = receipt["receipt"].as_str().unwrap();
-    assert!(
-        receipt
-            .lines()
-            .any(|line| line.contains("Opening difference") && line.contains("-1.50"))
+    let closeout = shop
+        .document(json!({"kind": "closeout", "id": id}))
+        .unwrap();
+    assert_eq!(
+        find_row(&closeout, "الفرق الافتتاحي"),
+        Some("\u{200F}\u{2066}-1.50\u{2069} ل.س")
     );
-    assert!(receipt.contains("sara"));
+    assert_eq!(find_row(&closeout, "فُتحت بواسطة"), Some("sara"));
 
     // docs/level-understanding.md — "Count the drawer" & ESSENTIALS-PLAN.md Phase 1 "Blind close":
     // an opening above the last count is recorded as a positive difference, an exact match as
@@ -1143,7 +1128,7 @@ fn two_shifts_in_one_day_track_opening_difference_and_isolate_shift_reports() {
 
     // Close-out receipt for shift 2 shows the -2.00 opening difference and basel's name.
     let closeout = shop
-        .call("document_get", json!({"kind": "closeout", "id": shift2}))
+        .document(json!({"kind": "closeout", "id": shift2}))
         .expect("shift 2 closeout");
     let text = doc_text(&closeout);
     assert_eq!(find_row(&closeout, "Opening difference"), Some("-2.00 SYP"), "{text}");
@@ -1287,42 +1272,9 @@ fn drawer_payout_ignores_card_sales_honors_refunds_and_closed_drawer_replays_ide
     );
 }
 
-// ESSENTIALS-PLAN.md Phase 6 — "register_receipt" (English shop-time plain-text receipt)
+// What the close-out document says about who opened and who closed the drawer.
 #[test]
-fn the_plain_text_drawer_receipt_uses_shop_time_and_shows_the_opening_difference_and_cashier() {
-    let mut shop = Shop::new();
-    shop.freeze_clock("2026-06-15T09:00:00.000000Z"); // 12:00 in Asia/Damascus
-    shop.call("settings_save", json!({"values": {"language": "en"}}))
-        .expect("en");
-
-    // Two shifts so the second has an opening difference, then inspect the plain-text register_receipt.
-    let s1 = shop.open_drawer("30.00");
-    shop.call("register_close", json!({"id": s1, "counted_total": "30.00"}))
-        .expect("close s1");
-    let s2 = shop.open_drawer("28.00"); // opening_difference = -2.00
-    shop.call("register_close", json!({"id": s2, "counted_total": "28.00"}))
-        .expect("close s2");
-
-    let plain = shop
-        .call("register_receipt", json!({"id": s2}))
-        .expect("register_receipt");
-    let text = plain["receipt"].as_str().unwrap();
-    assert!(!text.contains("UTC"), "register_receipt must not show UTC:\n{text}");
-    assert!(text.contains("12:00"), "register_receipt should use shop time (12:00):\n{text}");
-    // Each line reads "<label><spaces><value>": take the value on the line that starts with the label.
-    let value_of = |label: &str| {
-        text.lines()
-            .find_map(|line| line.strip_prefix(label))
-            .unwrap_or_else(|| panic!("register_receipt has no {label} line:\n{text}"))
-            .trim()
-    };
-    assert_eq!(value_of("Opening difference:"), "-2.00", "{text}");
-    assert_eq!(value_of("Opened by:"), OWNER, "{text}");
-    assert_eq!(value_of("Closed by:"), OWNER, "{text}");
-}
-
-#[test]
-fn the_plain_text_drawer_receipt_prints_the_closers_username_and_dash_when_open() {
+fn the_closeout_names_who_opened_and_who_closed_the_drawer_and_has_no_closer_while_it_is_open() {
     let mut shop = Shop::new();
     shop.call("settings_save", json!({"values": {"language": "en"}}))
         .expect("en");
@@ -1333,40 +1285,44 @@ fn the_plain_text_drawer_receipt_prints_the_closers_username_and_dash_when_open(
     shop.call("register_close", json!({"id": s1, "counted_total": "30.00"}))
         .expect("sara closes drawer");
 
-    let closed_text = shop
-        .call("register_receipt", json!({"id": s1}))
-        .expect("register_receipt")["receipt"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let value_of = |text: &str, label: &str| {
-        text.lines()
-            .find_map(|line| line.strip_prefix(label))
-            .unwrap_or_else(|| panic!("register_receipt has no {label} line:\n{text}"))
-            .trim()
-            .to_owned()
-    };
-    assert_eq!(value_of(&closed_text, "Opened by:"), OWNER, "{closed_text}");
-    assert_eq!(value_of(&closed_text, "Closed by:"), "sara", "{closed_text}");
+    let closed = shop
+        .document(json!({"kind": "closeout", "id": s1}))
+        .expect("the closed drawer's close-out");
+    let text = doc_text(&closed);
+    assert_eq!(find_row(&closed, "Opened by"), Some(OWNER), "{text}");
+    assert_eq!(find_row(&closed, "Closed by"), Some("sara"), "{text}");
 
     let s2 = shop.open_drawer("30.00");
     assert_eq!(
-        shop.call_err("register_receipt", json!({"id": s2})).0,
+        shop.call_err("document_image", json!({"kind": "closeout", "id": s2}))
+            .0,
         "forbidden"
     );
     shop.login(OWNER, OWNER_PASSWORD);
-    let open_text = shop
-        .call("register_receipt", json!({"id": s2}))
-        .expect("register_receipt")["receipt"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    assert_eq!(value_of(&open_text, "Opened by:"), "sara", "{open_text}");
-    assert_eq!(value_of(&open_text, "Closed by:"), "-", "{open_text}");
+    let open = shop
+        .document(json!({"kind": "closeout", "id": s2}))
+        .expect("the open drawer's close-out");
+    let text = doc_text(&open);
+    assert_eq!(find_row(&open, "Opened by"), Some("sara"), "{text}");
+    assert_eq!(find_row(&open, "Closed by"), None, "{text}");
+
+    // A closer who is no longer a user reads as a dash.
+    shop.stop();
+    let database = Connection::open(&shop.paths.database).expect("open the test shop");
+    database
+        .execute("UPDATE register_sessions SET closed_by = NULL WHERE id = ?1", [s1])
+        .expect("forget who closed the drawer");
+    database.close().expect("close the test shop");
+    shop.start();
+    shop.login(OWNER, OWNER_PASSWORD);
+    let closed = shop
+        .document(json!({"kind": "closeout", "id": s1}))
+        .expect("the close-out of a drawer closed by nobody we know");
+    assert_eq!(find_row(&closed, "Closed by"), Some("-"));
 }
 
 #[test]
-fn the_plain_text_drawer_receipt_prints_each_typed_header_and_footer_line_on_its_own_line() {
+fn the_closeout_prints_each_typed_header_and_footer_line_on_its_own_line() {
     let mut shop = Shop::new();
     shop.call(
         "settings_save",
@@ -1381,21 +1337,31 @@ fn the_plain_text_drawer_receipt_prints_each_typed_header_and_footer_line_on_its
     shop.call("register_close", json!({"id": drawer, "counted_total": "30.00"}))
         .expect("close");
 
-    let receipt = shop
-        .call("register_receipt", json!({"id": drawer}))
-        .expect("register_receipt");
-    let text = receipt["receipt"].as_str().unwrap();
-    let lines: Vec<&str> = text.lines().map(str::trim).collect();
-    // Each typed line stands alone; a line longer than the paper still wraps on its own.
-    for line in [
-        "12 Market Street",
-        "Tel 0999 111 222",
-        "Returns accepted within seven",
-        "days with the receipt",
-        "Thank you for your visit",
-    ] {
-        assert!(lines.contains(&line), "no `{line}` line in:\n{text}");
-    }
+    let closeout = shop
+        .document(json!({"kind": "closeout", "id": drawer}))
+        .expect("the close-out document");
+    let texts: Vec<&str> = closeout["lines"]
+        .as_array()
+        .expect("lines")
+        .iter()
+        .filter(|line| line["type"] == "text")
+        .map(|line| line["text"].as_str().expect("text"))
+        .collect();
+    // Each typed line stands alone and trimmed, the empty ones are dropped, and the header sits
+    // under the shop name and the footer ends the document.
+    assert_eq!(
+        texts[..3],
+        ["Test", "12 Market Street", "Tel 0999 111 222"],
+        "{texts:?}"
+    );
+    assert_eq!(
+        texts[texts.len() - 2..],
+        [
+            "Returns accepted within seven days with the receipt",
+            "Thank you for your visit"
+        ],
+        "{texts:?}"
+    );
 }
 
 // ---------------------------------------------------------------- blind drawer enforcement (10.4)
@@ -1515,13 +1481,9 @@ fn register_sessions_and_open_drawer_documents_do_not_reveal_running_cash_to_a_c
     assert_eq!(open_row["closing_count"], Value::Null);
     assert_eq!(open_row["difference"], Value::Null);
 
-    // Cashier cannot read or print a closeout document or plain receipt of an OPEN drawer.
+    // Cashier cannot read or print a closeout document of an OPEN drawer.
     assert_eq!(
-        shop.call_err("register_receipt", json!({"id": open_drawer})).0,
-        "forbidden"
-    );
-    assert_eq!(
-        shop.call_err("document_get", json!({"kind": "closeout", "id": open_drawer}))
+        shop.call_err("document_image", json!({"kind": "closeout", "id": open_drawer}))
             .0,
         "forbidden"
     );
@@ -1531,17 +1493,13 @@ fn register_sessions_and_open_drawer_documents_do_not_reveal_running_cash_to_a_c
         "forbidden"
     );
 
-    // Cashier can still read the closed drawer's receipt and closeout document.
-    shop.call("register_receipt", json!({"id": closed_drawer}))
-        .expect("cashier closed register_receipt");
-    shop.call("document_get", json!({"kind": "closeout", "id": closed_drawer}))
+    // Cashier can still read the closed drawer's closeout document.
+    shop.document(json!({"kind": "closeout", "id": closed_drawer}))
         .expect("cashier closed closeout");
 
-    // Owner can still read the open drawer's receipt and closeout document.
+    // Owner can still read the open drawer's closeout document.
     shop.login(OWNER, OWNER_PASSWORD);
-    shop.call("register_receipt", json!({"id": open_drawer}))
-        .expect("owner open register_receipt");
-    shop.call("document_get", json!({"kind": "closeout", "id": open_drawer}))
+    shop.document(json!({"kind": "closeout", "id": open_drawer}))
         .expect("owner open closeout");
 }
 
@@ -1876,7 +1834,7 @@ fn register_close_after_count_fix_refuses_the_old_count_with_register_closed() {
 }
 
 #[test]
-fn register_receipt_and_closeout_document_show_the_fixed_count() {
+fn the_closeout_document_shows_the_fixed_count() {
     let mut shop = Shop::new();
     let d1 = shop.open_drawer("150.00");
     shop.call(
@@ -1890,24 +1848,8 @@ fn register_receipt_and_closeout_document_show_the_fixed_count() {
     )
     .expect("fix d1");
 
-    let receipt = shop
-        .call("register_receipt", json!({"id": d1}))
-        .expect("register_receipt")["receipt"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let value_of = |text: &str, label: &str| {
-        text.lines()
-            .find_map(|line| line.strip_prefix(label))
-            .unwrap_or_else(|| panic!("register_receipt has no {label} line:\n{text}"))
-            .trim()
-            .to_owned()
-    };
-    assert_eq!(value_of(&receipt, "Counted:"), "150.00", "{receipt}");
-    assert_eq!(value_of(&receipt, "Difference:"), "0.00", "{receipt}");
-
     let closeout = shop
-        .call("document_get", json!({"kind": "closeout", "id": d1}))
+        .document(json!({"kind": "closeout", "id": d1}))
         .expect("closeout");
     let text = doc_text(&closeout);
     // A total-type line names the currency: the number isolated, then the symbol.

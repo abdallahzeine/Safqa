@@ -325,7 +325,7 @@ fn imported_sale_collections_stay_off_checkout_reports_and_receipts() {
     );
 
     let receipt = shop
-        .call("document_get", json!({"kind": "receipt", "id": 2}))
+        .document(json!({"kind": "receipt", "id": 2}))
         .unwrap();
     let paid_label = "مدفوع نقداً";
     let paid = receipt["lines"]

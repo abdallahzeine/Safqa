@@ -2,11 +2,11 @@
 #![cfg(windows)]
 
 use crate::{
-    customer_payments, debt_payments, debt_statement, debt_writes, debts,
+    customer_payments, debt_payments, debt_writes, debts,
     dto::{
         self, AuthEnvelope, ById, Customer, CustomerLedger, CustomerPaymentCreate,
         CustomerPaymentCreated, Debt, DebtCreate, DebtCreated, DebtFilter, DebtPaymentCreate,
-        DebtPaymentCreated, DebtUpdate, DeleteResult, Empty, Outstanding, Page, Receipt,
+        DebtPaymentCreated, DebtUpdate, DeleteResult, Empty, Outstanding, Page,
     },
     error::Result,
     register::RegisterBackupWarning,
@@ -87,9 +87,4 @@ pub fn debts_outstanding(store: &Store, body: Value) -> Result<Vec<Outstanding>>
 pub fn customer_ledger(store: &Store, body: Value) -> Result<CustomerLedger> {
     let request = dto::decode::<AuthEnvelope<Customer>>(body)?.request;
     debts::customer_ledger(store, &request.session_id, &request.input)
-}
-
-pub fn debt_statement(store: &Store, body: Value) -> Result<Receipt> {
-    let request = dto::decode::<AuthEnvelope<Customer>>(body)?.request;
-    debt_statement::debt_statement(store, &request.session_id, &request.input)
 }

@@ -1,4 +1,5 @@
 use crate::{
+    documents::Doc,
     error::{ApiError, Result},
     money::Money,
     time::{Preset, UtcMicros},
@@ -778,12 +779,6 @@ pub struct AuditEntry {
     // JSON text preserves number tokens through the webview's transport decoder.
     pub details: String,
 }
-#[derive(Debug, Serialize)]
-pub struct Receipt {
-    pub receipt: String,
-    pub width: u32,
-    pub printed: bool,
-}
 /// One printer the PC knows about, as `printers_list` replies.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PrinterInfo {
@@ -800,6 +795,7 @@ pub struct DocumentImage {
     pub width: u32,
     pub height: u32,
     pub bits: String,
+    pub doc: Doc,
 }
 #[derive(Debug, Serialize)]
 pub struct DeleteResult {
@@ -1325,7 +1321,7 @@ pub struct SalesListSummary {
     pub net_sales: String,
     pub cancelled: CancelledTotals,
 }
-/// Which document `document_get` builds.
+/// Which document a preview or a print builds.
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DocumentKind {
@@ -1346,7 +1342,7 @@ pub enum DocumentKind {
 /// always in the shop's own time zone.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct DocumentGet {
+pub struct DocumentRequest {
     #[serde(default)]
     pub customer_id: Option<Id>,
     pub kind: DocumentKind,

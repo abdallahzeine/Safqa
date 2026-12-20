@@ -367,12 +367,9 @@ fn an_owner_returns_part_of_a_sale_debt_first_and_refunds_only_the_remainder() {
     too_many["lines"][0]["quantity"] = json!(2);
     assert_eq!(shop.call_err("sale_return", too_many).0, "validation");
     let receipt = shop
-        .call(
-            "document_get",
-            json!({
-                "kind": "return_receipt", "id": returned["return_entry"]["id"],
-            }),
-        )
+        .document(json!({
+            "kind": "return_receipt", "id": returned["return_entry"]["id"],
+        }))
         .unwrap();
     assert!(receipt.to_string().contains("Wrong size"));
 

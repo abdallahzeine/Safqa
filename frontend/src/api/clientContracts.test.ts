@@ -166,23 +166,28 @@ test('client contract: settings, receipt preview and printing send the owner ses
   const printer = { name: 'Till 80 mm', is_default: true }
   const settings = [{ key: 'printer_name', value: printer.name, updated_at: time }]
   const savedFooter = [{ key: 'receipt_footer', value: 'شكراً لزيارتكم', updated_at: time }]
-  const receipt = { kind: 'receipt', id: 41 } satisfies Parameters<typeof api.getDocument>[0]
-  const doc = { lines: [
-    { type: 'text', text: 'بقالة الياسمين', align: 'center', size: 'large', bold: true },
-    { type: 'row', label: 'الإجمالي', value: '7.05', bold: true },
-  ] }
+  const receipt = { kind: 'receipt', id: 41 } satisfies Parameters<typeof api.getDocumentImage>[0]
+  const preview = {
+    width: 576,
+    height: 200,
+    bits: 'gIAAAA==',
+    doc: { lines: [
+      { type: 'text', text: 'بقالة الياسمين', align: 'center', size: 'large', bold: true },
+      { type: 'row', label: 'الإجمالي', value: '7.05', bold: true },
+    ] },
+  }
   fake.reply('settings_get', settings)
   fake.reply('settings_save', savedFooter)
   fake.reply('printers_list', [printer])
-  fake.reply('document_get', doc)
+  fake.reply('document_image', preview)
   fake.reply('print_document', { printed: true })
   await expect(api.getSettings()).resolves.toEqual(settings)
   await expect(api.saveSettings({ receipt_footer: 'شكراً لزيارتكم' })).resolves.toEqual(savedFooter)
   expectOwnerRequest('settings_save', { values: { receipt_footer: 'شكراً لزيارتكم' } })
   await expect(api.printersList()).resolves.toEqual([printer])
-  await expect(api.getDocument(receipt)).resolves.toEqual(doc)
+  await expect(api.getDocumentImage(receipt)).resolves.toEqual(preview)
   await expect(api.printDocument(receipt)).resolves.toEqual({ printed: true })
-  expectOwnerRequest('document_get', receipt)
+  expectOwnerRequest('document_image', receipt)
   expectOwnerRequest('print_document', receipt)
 })
 
@@ -454,7 +459,7 @@ test('client contract: the lists that are read a page at a time are named for th
 })
 
 test('document requests carry no caller time offset', () => {
-  const documentInput = commandSchemas.document_get.input
+  const documentInput = commandSchemas.document_image.input
 
   expect(documentInput.safeParse({ kind: 'receipt', id: 1, utc_offset_minutes: 180 }).success).toBe(false)
   expect(documentInput.safeParse({ kind: 'receipt', id: 1 }).success).toBe(true)
@@ -565,7 +570,7 @@ test('client contract: a report can take money back, so collections and the mone
 })
 
 test('client contract: a printed report can name a cashier or a shift', () => {
-  const documentInput = commandSchemas.document_get.input
+  const documentInput = commandSchemas.document_image.input
 
   expect(documentInput.safeParse({ kind: 'report', preset: 'today', cashier_id: 2 }).success).toBe(true)
   expect(documentInput.safeParse({ kind: 'report', shift_id: 3 }).success).toBe(true)
@@ -606,13 +611,20 @@ test('client contract: the three printer errors are known codes with no details'
   })
 })
 
-test('client contract: document_image takes the same request as document_get and returns dimensions and bits', async () => {
+test('client contract: document_image takes the same request as print_document and returns dimensions, bits and the document', async () => {
   setSession(sessionId)
   const receipt = { kind: 'receipt', id: 41 } satisfies Parameters<typeof api.getDocumentImage>[0]
-  const image = { width: 576, height: 200, bits: 'gIAAAA==' }
-  fake.reply('document_image', image)
-  await expect(api.getDocumentImage(receipt)).resolves.toEqual(image)
+  expect(commandSchemas.document_image.input).toBe(commandSchemas.print_document.input)
+  const doc = { lines: [{ type: 'rule' }, { type: 'gap' }] }
+  const preview = { width: 576, height: 200, bits: 'gIAAAA==', doc }
+  fake.reply('document_image', preview)
+  await expect(api.getDocumentImage(receipt)).resolves.toEqual(preview)
   expectOwnerRequest('document_image', receipt)
+
+  const output = commandSchemas.document_image.output
+  expect(output.safeParse({ width: 576, height: 200, bits: 'gIAAAA==' }).success).toBe(false)
+  expect(output.safeParse({ ...preview, extra: 1 }).success).toBe(false)
+  expect(output.safeParse({ ...preview, doc: { lines: [{ type: 'row' }] } }).success).toBe(false)
 })
 
 test('client contract: daily_copies_list accepts more than 14 copies and returns every one intact', async () => {
