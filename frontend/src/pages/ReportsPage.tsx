@@ -20,6 +20,14 @@ import { reportRequests } from '../utils/reportRequest';
 
 const RANK_TONE = ['badge-primary', 'badge-secondary'];
 
+/**
+ * One key per Best Sellers row. Rust groups the rows by these four fields, so two rows never share
+ * them; the ids alone do when a product or size was renamed in the period.
+ */
+function bestSellerKey(item: SalesReport['best_sellers'][number]): string {
+  return JSON.stringify([item.product_id, item.variant_id, item.product_name, item.variant_name]);
+}
+
 /** What the report is limited to, in words: the shift and the cashier, when it has them. */
 function scopeLines(report: SalesReport, t: Strings, timeZone: string): string[] {
   const lines: string[] = [];
@@ -113,7 +121,7 @@ function ReportBody({ report }: { report: SalesReport }) {
               </thead>
               <tbody>
                 {report.best_sellers.map((item, idx) => (
-                  <tr key={item.variant_id ?? item.product_id}>
+                  <tr key={bestSellerKey(item)}>
                     <td>
                       <span className={`badge badge-sm font-bold ${RANK_TONE[idx] ?? 'badge-ghost'}`}>#{idx + 1}</span>
                     </td>

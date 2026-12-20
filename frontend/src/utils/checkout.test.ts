@@ -54,14 +54,14 @@ test('checkoutStatus compares paid with the total', () => {
   expect(checkoutStatus(10000, 12000)).toBe('overpaid')
 })
 
-test('buildSaleInput sorts lines by variant and includes cash or customer details', () => {
+test('buildSaleInput keeps the cart order and includes cash or customer details', () => {
   const cashInput = buildSaleInput(
     [line(7, '5.00', 2), line(3, '1.50', 1)],
     { method: 'cash', amount_paid: '11.50', cash_received: '20.00' },
     REFERENCE,
   )
-  expect(cashInput.lines.map(l => l.variant)).toEqual([3, 7])
-  expect(cashInput.lines[0]).toEqual({ variant: 3, quantity: 1, expected_unit_price: '1.50' })
+  expect(cashInput.lines.map(l => l.variant)).toEqual([7, 3])
+  expect(cashInput.lines[1]).toEqual({ variant: 3, quantity: 1, expected_unit_price: '1.50' })
   expect(cashInput.amount_paid).toBe('11.50')
   expect(cashInput.cash_received).toBe('20.00')
   expect(cashInput.client_reference).toBe(REFERENCE)
@@ -73,6 +73,18 @@ test('buildSaleInput sorts lines by variant and includes cash or customer detail
     REFERENCE,
   )
   expect(debtInput.customer_id).toBe(8)
+})
+
+test('buildSaleInput sends a cart rung up as 3, then 1, then 2 in that order and leaves the cart as it was', () => {
+  const cart = [line(3, '3.00', 1), line(1, '1.00', 2), line(2, '2.00', 1)]
+  const input = buildSaleInput(cart, { method: 'card', amount_paid: '7.00' }, REFERENCE)
+
+  expect(input.lines).toEqual([
+    { variant: 3, quantity: 1, expected_unit_price: '3.00' },
+    { variant: 1, quantity: 2, expected_unit_price: '1.00' },
+    { variant: 2, quantity: 1, expected_unit_price: '2.00' },
+  ])
+  expect(cart.map(l => l.variant)).toEqual([3, 1, 2])
 })
 
 test('checkoutResult prints only new sales when auto-print is on and flags cash outside a shift', () => {

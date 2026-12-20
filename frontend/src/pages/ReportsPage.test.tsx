@@ -10,6 +10,20 @@ import ReportsPage from './ReportsPage'
 // of an earlier day was cancelled and a payment of an earlier day was reversed, and look at what it draws.
 const shown = vi.hoisted(() => ({ report: null as unknown, requests: { params: {}, document: { kind: 'report' } } }))
 
+// React checks for repeated keys only when it updates a list in a browser, which these tests do not
+// run. So the keys the page gives its table rows are read as the rows are built.
+const rowKeys = vi.hoisted(() => ({ seen: [] as unknown[] }))
+vi.mock('react/jsx-dev-runtime', async importOriginal => {
+  const runtime = await importOriginal<typeof import('react/jsx-dev-runtime')>()
+  return {
+    ...runtime,
+    jsxDEV: (type: unknown, props: unknown, key: unknown, ...rest: unknown[]) => {
+      if (type === 'tr' && key !== undefined) rowKeys.seen.push(key)
+      return (runtime.jsxDEV as (...args: unknown[]) => unknown)(type, props, key, ...rest)
+    },
+  }
+})
+
 vi.mock('../components/DocView', () => ({ DocumentPreview: () => null }))
 vi.mock('../components/PrintWarning', () => ({ default: () => null }))
 vi.mock('../components/useDocumentPrint', () => ({
@@ -107,6 +121,31 @@ test('a day with only a payment taken back still shows its report, not the empty
 
   expect(html).not.toContain(en.reports.noData)
   expect(html).toContain('-20.00 USD')
+})
+
+test('best sellers that share a size id because a name was changed each get their own row key', () => {
+  // The size 3 was called "Small" earlier in the period and "Mini" later: two rows, one size id.
+  // The product 5 was renamed too, and a size sold before it was given an id has none.
+  const renamed = {
+    ...tuesday,
+    summary: { ...tuesday.summary, total_items_sold: 9 },
+    by_cashier: [],
+    best_sellers: [
+      { product_id: 5, product_name: 'Tea', variant_id: 3, variant_name: 'Small', quantity_sold: 4, revenue: '8.00' },
+      { product_id: 5, product_name: 'Tea', variant_id: 3, variant_name: 'Mini', quantity_sold: 3, revenue: '6.00' },
+      { product_id: 5, product_name: 'Chai', variant_id: 3, variant_name: 'Mini', quantity_sold: 2, revenue: '4.00' },
+      { product_id: 5, product_name: 'Tea', variant_id: null, variant_name: 'Small', quantity_sold: 1, revenue: '2.00' },
+    ],
+  }
+  rowKeys.seen.length = 0
+
+  const html = page(english, renamed)
+
+  expect(html).toContain('Tea (Small)')
+  expect(html).toContain('Tea (Mini)')
+  expect(html).toContain('Chai (Mini)')
+  expect(rowKeys.seen).toHaveLength(4)
+  expect(new Set(rowKeys.seen).size).toBe(4)
 })
 
 test('a day with nothing in it still says there is nothing', () => {

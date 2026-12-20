@@ -2,7 +2,7 @@
 #![cfg(windows)]
 
 use rusqlite::{Transaction, TransactionBehavior, params};
-use serde::Serialize;
+use serde::{Serialize, Serializer};
 use serde_json::{Value, json};
 
 use crate::{
@@ -26,9 +26,22 @@ struct CheckoutLine {
     expected_unit_price: Money,
 }
 
+/// The request text lists the lines by variant, so the same sale sent again in another order is
+/// the same request, and a request saved before the cart order was kept still matches.
+fn by_variant<S: Serializer>(
+    lines: &[CheckoutLine],
+    serializer: S,
+) -> std::result::Result<S::Ok, S::Error> {
+    let mut sorted: Vec<&CheckoutLine> = lines.iter().collect();
+    sorted.sort_unstable_by_key(|line| line.variant.value());
+    serializer.collect_seq(sorted)
+}
+
 #[derive(Serialize)]
 struct CheckoutRequest<'a> {
     actor_id: Id,
+    // In cart order, the order the cashier rang the items up and the order they are saved in.
+    #[serde(serialize_with = "by_variant")]
     lines: Vec<CheckoutLine>,
     method: Method,
     amount_paid: Money,
@@ -84,11 +97,9 @@ impl<'a> CheckoutRequest<'a> {
                 expected_unit_price: line.expected_unit_price,
             });
         }
-        lines.sort_unstable_by_key(|line| line.variant.value());
-        if lines
-            .windows(2)
-            .any(|pair| pair[0].variant == pair[1].variant)
-        {
+        let mut variants: Vec<i64> = lines.iter().map(|line| line.variant.value()).collect();
+        variants.sort_unstable();
+        if variants.windows(2).any(|pair| pair[0] == pair[1]) {
             return Err(ApiError::validation(
                 "lines",
                 "Sale variants must be distinct.",
@@ -168,11 +179,10 @@ pub fn sale_create(
         Gate::Staff,
     )?;
     let mut request = CheckoutRequest::normalize(input, actor.id)?;
-    let cart_order: Vec<Id> = input.lines.iter().map(|line| line.variant).collect();
     let canonical = request.canonical_json()?;
     let replay = retry(&preflight, &actor, reference, &canonical)?;
     if replay.is_none() {
-        prepare_sale(&preflight, &request, &cart_order)?;
+        prepare_sale(&preflight, &request)?;
     }
     preflight.commit()?;
     if let Some(replay) = replay {
@@ -193,7 +203,7 @@ pub fn sale_create(
         return Ok(replay);
     }
 
-    let mut prepared = prepare_sale(&transaction, &request, &cart_order)?;
+    let mut prepared = prepare_sale(&transaction, &request)?;
     prepared.order_number = crate::local_storage::order_mark(&store.paths, &transaction)?
         .checked_add(1)
         .filter(|number| *number <= crate::dto::MAX_SAFE_ID)
@@ -237,7 +247,6 @@ fn retry(
 fn prepare_sale(
     transaction: &Transaction<'_>,
     request: &CheckoutRequest<'_>,
-    cart_order: &[Id],
 ) -> Result<PreparedSale> {
     check_tender(request.method, request.amount_paid, request.cash_received)?;
     // Only for a new sale: reading an old one with such a tender must not fail.
@@ -283,13 +292,9 @@ fn prepare_sale(
         });
     }
     if !unsellable.is_empty() {
-        let variants: Vec<Id> = cart_order
-            .iter()
-            .copied()
-            .filter(|id| unsellable.contains(id))
-            .collect();
+        // The lines are in cart order, so are these.
         let mut error = ApiError::new("not_sellable", "A sale variant is no longer available.");
-        error.details = Some(json!({ "variants": variants }));
+        error.details = Some(json!({ "variants": unsellable }));
         return Err(error);
     }
 

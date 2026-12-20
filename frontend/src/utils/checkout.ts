@@ -39,7 +39,10 @@ export function checkoutStatus(totalCents: number, paidCents: number): CheckoutS
   return 'partial'
 }
 
-/** The exact `sale_create` input, with the validated payment from `payInput`. */
+/**
+ * The exact `sale_create` input, with the validated payment from `payInput`. The lines keep the
+ * cart's order, the order the cashier rang them up: Rust saves, shows and prints them in it.
+ */
 export function buildSaleInput(
   lines: readonly CartLine[],
   payment: SalePayment,
@@ -47,13 +50,11 @@ export function buildSaleInput(
 ): SaleInput {
   return {
     client_reference: reference,
-    lines: [...lines]
-      .sort((a, b) => a.variant - b.variant)
-      .map(line => ({
-        variant: line.variant,
-        quantity: line.quantity,
-        expected_unit_price: line.expected_unit_price,
-      })),
+    lines: lines.map(line => ({
+      variant: line.variant,
+      quantity: line.quantity,
+      expected_unit_price: line.expected_unit_price,
+    })),
     ...payment,
   }
 }

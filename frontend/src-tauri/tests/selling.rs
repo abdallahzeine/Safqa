@@ -585,6 +585,152 @@ fn multi_line_sale_computes_exact_line_totals_grand_total_and_change_to_the_cent
     );
 }
 
+// The product names of a sale's items, in the order the sale lists them.
+fn item_names(sale: &Value) -> Vec<String> {
+    sale["items"]
+        .as_array()
+        .expect("a sale lists its items")
+        .iter()
+        .map(|item| item["product_name"].as_str().expect("a name").to_owned())
+        .collect()
+}
+
+// The item lines a receipt prints, as the names it prints them under, in print order.
+fn receipt_names(shop: &mut Shop, sale: &Value, names: &[&str]) -> Vec<String> {
+    let receipt = shop
+        .call("document_get", json!({"kind": "receipt", "id": sale["id"]}))
+        .expect("the receipt");
+    receipt["lines"]
+        .as_array()
+        .expect("a receipt has lines")
+        .iter()
+        .filter(|line| line["type"] == "text")
+        .filter_map(|line| line["text"].as_str())
+        .filter_map(|text| names.iter().find(|name| text.starts_with(**name)))
+        .map(|name| (*name).to_owned())
+        .collect()
+}
+
+#[test]
+fn a_sale_keeps_the_order_the_items_were_rung_up_in_everywhere_it_is_read() {
+    let mut shop = Shop::new();
+    let first = shop.product("Gum", &[("Pack", "0.50")])[0];
+    let second = shop.product("Juice", &[("Bottle", "1.50")])[0];
+    let third = shop.product("Cake", &[("Box", "2.50")])[0];
+    shop.open_drawer("10.00");
+
+    // Rung up as the third size, then the first, then the second.
+    let created = shop.sell(
+        &[(third, 1, "2.50"), (first, 2, "0.50"), (second, 1, "1.50")],
+        "5.00",
+        "cash",
+        None,
+    );
+    let sale = created["sale"].clone();
+    let rung_up = ["Cake", "Gum", "Juice"];
+    let variants = |sale: &Value| -> Vec<Value> {
+        sale["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["variant"].clone())
+            .collect()
+    };
+    assert_eq!(item_names(&sale), rung_up);
+    assert_eq!(variants(&sale), [json!(third), json!(first), json!(second)]);
+
+    // The receipt, the sale list (History) and a reread after a restart all keep it.
+    assert_eq!(receipt_names(&mut shop, &sale, &rung_up), rung_up);
+    let history = shop.rows("sales_list", json!({})).unwrap();
+    assert_eq!(item_names(&history[0]), rung_up);
+    shop.restart();
+    shop.login(OWNER, OWNER_PASSWORD);
+    let history = shop.rows("sales_list", json!({})).unwrap();
+    assert_eq!(history[0]["id"], sale["id"]);
+    assert_eq!(item_names(&history[0]), rung_up);
+    assert_eq!(variants(&history[0]), [json!(third), json!(first), json!(second)]);
+    assert_eq!(receipt_names(&mut shop, &history[0], &rung_up), rung_up);
+}
+
+#[test]
+fn a_size_rung_up_twice_is_refused_wherever_it_sits_in_the_cart() {
+    let (mut shop, tea, cake) = shop_with_drawer();
+
+    for lines in [
+        vec![(tea, 1, "100.00"), (tea, 1, "100.00")],
+        vec![(tea, 1, "100.00"), (cake, 1, "2.50"), (tea, 2, "100.00")],
+        vec![(cake, 1, "2.50"), (tea, 1, "100.00"), (cake, 1, "2.50")],
+    ] {
+        let error = shop
+            .run(
+                "sale_create",
+                sale_input(&Uuid::new_v4().to_string(), &lines, "0.00", "card", Some("Ali")),
+            )
+            .expect_err("a repeated size must be refused");
+        assert_eq!(error.code, "validation");
+        assert_eq!(
+            error.fields,
+            Some(std::collections::BTreeMap::from([(
+                "lines".to_owned(),
+                vec!["Sale variants must be distinct.".to_owned()]
+            )]))
+        );
+    }
+    assert_eq!(sales_count(&mut shop), 0);
+}
+
+#[test]
+fn the_same_reference_returns_the_saved_sale_in_its_saved_order_however_the_lines_are_sent() {
+    let mut shop = Shop::new();
+    let first = shop.product("Gum", &[("Pack", "0.50")])[0];
+    let second = shop.product("Juice", &[("Bottle", "1.50")])[0];
+    let third = shop.product("Cake", &[("Box", "2.50")])[0];
+    shop.open_drawer("10.00");
+    let reference = Uuid::new_v4().to_string();
+    let rung_up = ["Cake", "Gum", "Juice"];
+    let request = sale_input(
+        &reference,
+        &[(third, 1, "2.50"), (first, 2, "0.50"), (second, 1, "1.50")],
+        "5.00",
+        "cash",
+        None,
+    );
+
+    let created = shop.call("sale_create", request.clone()).expect("first send");
+    assert_eq!(created["duplicate"], false);
+    assert_eq!(item_names(&created["sale"]), rung_up);
+
+    // The same request again, and the same lines sent in another order: both return the saved
+    // sale as it was saved, and no second sale.
+    let reordered = sale_input(
+        &reference,
+        &[(first, 2, "0.50"), (second, 1, "1.50"), (third, 1, "2.50")],
+        "5.00",
+        "cash",
+        None,
+    );
+    for retry in [&request, &reordered] {
+        let again = shop.call("sale_create", retry.clone()).expect("a retry");
+        assert_eq!(again["duplicate"], true);
+        assert_eq!(again["sale"], created["sale"]);
+        assert_eq!(item_names(&again["sale"]), rung_up);
+        let found = shop.lookup("sale_create", retry).expect("a lookup");
+        assert_eq!(found["state"], "committed");
+        assert_eq!(found["result"]["sale"], created["sale"]);
+    }
+
+    // A changed quantity is still another request.
+    let altered = sale_input(
+        &reference,
+        &[(third, 2, "2.50"), (first, 2, "0.50"), (second, 1, "1.50")],
+        "7.50",
+        "cash",
+        None,
+    );
+    assert_eq!(shop.call_err("sale_create", altered).0, "reference_conflict");
+    assert_eq!(sales_count(&mut shop), 1);
+}
+
 // docs/level-understanding.md — "Add and edit products and prices" ("To stop selling something, switch it off.")
 #[test]
 fn selling_an_inactive_product_or_inactive_size_is_refused_without_saving() {
