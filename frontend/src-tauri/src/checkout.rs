@@ -11,8 +11,8 @@ use crate::{
     money::Money,
     operations::{self, SALE_CREATE},
     register::{
-        RegisterBackupWarning, daily_backup_warning, ensure_drawer_capacity, open_shift_id,
-        require_open_drawer, validate_reference,
+        daily_backup_warning, ensure_drawer_capacity, open_shift_id, require_open_drawer,
+        validate_reference,
     },
     sales::{SALE_HEADERS, SaleProjector},
     state::{Gate, Store},
@@ -164,14 +164,8 @@ pub(crate) fn check_tender(
     Money::from_cents(received.cents() - amount_paid.cents()).map(Some)
 }
 
-/// Run under Store exclusion. The caller can dispatch a redacted backup warning after release.
-pub fn sale_create(
-    store: &Store,
-    session_id: &str,
-    input: &SaleCreate,
-    backup_warning: &mut Option<RegisterBackupWarning>,
-) -> Result<SaleCreated> {
-    *backup_warning = None;
+/// Run under Store exclusion.
+pub fn sale_create(store: &Store, session_id: &str, input: &SaleCreate) -> Result<SaleCreated> {
     let reference = &input.client_reference;
     let (preflight, actor) = store.authorized_transaction_with_actor(
         session_id,
@@ -189,7 +183,7 @@ pub fn sale_create(
         return Ok(replay);
     }
 
-    *backup_warning = daily_backup_warning(store)?;
+    daily_backup_warning(store)?;
 
     let (transaction, actor) = store.authorized_transaction_with_actor(
         session_id,

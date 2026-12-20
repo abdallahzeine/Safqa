@@ -82,14 +82,7 @@ pub(crate) fn canonical_open(input: &RegisterOpen, actor: Id) -> Result<String> 
     open_request_json(actor, input.opening_float, note)
 }
 
-/// The caller can dispatch the redacted warning after releasing Store exclusion.
-pub fn open(
-    store: &Store,
-    session_id: &str,
-    input: &RegisterOpen,
-    backup_warning: &mut Option<RegisterBackupWarning>,
-) -> Result<RegisterOpened> {
-    *backup_warning = None;
+pub fn open(store: &Store, session_id: &str, input: &RegisterOpen) -> Result<RegisterOpened> {
     let reference = input.client_reference.as_str();
     let note = input.note.trim();
     let (preflight, actor) = store.authorized_transaction_with_actor(
@@ -104,7 +97,7 @@ pub fn open(
         return Ok(replay);
     }
 
-    *backup_warning = daily_backup_warning(store)?;
+    daily_backup_warning(store)?;
 
     let (transaction, actor) = store.authorized_transaction_with_actor(
         session_id,
@@ -201,7 +194,7 @@ pub(crate) fn validate_reference(reference: &str) -> Result<()> {
     ))
 }
 
-pub(crate) fn daily_backup_warning(store: &Store) -> Result<Option<RegisterBackupWarning>> {
+pub(crate) fn daily_backup_warning(store: &Store) -> Result<()> {
     backup_warning(store, false)
 }
 
@@ -213,11 +206,11 @@ fn daily_copy_waits(store: &Store, now: UtcMicros) -> bool {
     })
 }
 
-fn backup_warning(store: &Store, after_close: bool) -> Result<Option<RegisterBackupWarning>> {
+fn backup_warning(store: &Store, after_close: bool) -> Result<()> {
     let database = store.database.as_ref().ok_or_else(storage_error)?;
     let now = UtcMicros::now();
     if !after_close && daily_copy_waits(store, now) {
-        return Ok(None);
+        return Ok(());
     }
     let copy = daily_backup::write_copy(
         database,
@@ -234,7 +227,7 @@ fn backup_warning(store: &Store, after_close: bool) -> Result<Option<RegisterBac
         if !after_close {
             store.daily_backup_failed_at.set(None);
         }
-        return Ok(None);
+        return Ok(());
     };
     failure_log::record(
         &store.paths,
@@ -243,15 +236,13 @@ fn backup_warning(store: &Store, after_close: bool) -> Result<Option<RegisterBac
         error.code,
         error.message,
     );
-    let warning = RegisterBackupWarning::Failed { code: error.code };
-    if after_close {
-        return Ok(Some(warning));
+    if !after_close {
+        store.daily_backup_failed_at.set(Some(now));
     }
-    store.daily_backup_failed_at.set(Some(now));
     if let Some(events) = &store.backup_events {
-        events(&warning);
+        events(&RegisterBackupWarning::Failed { code: error.code });
     }
-    Ok(None)
+    Ok(())
 }
 
 fn check_open(
@@ -302,14 +293,7 @@ fn open_exists(transaction: &Transaction<'_>) -> Result<bool> {
     )?)
 }
 
-/// The caller can dispatch the redacted warning after releasing Store exclusion.
-pub fn close(
-    store: &Store,
-    session_id: &str,
-    input: &RegisterClose,
-    backup_warning: &mut Option<RegisterBackupWarning>,
-) -> Result<RegisterClosed> {
-    *backup_warning = None;
+pub fn close(store: &Store, session_id: &str, input: &RegisterClose) -> Result<RegisterClosed> {
     let id = input.id.value();
     let note = input.note.trim();
     let counted = input.counted_total;
@@ -321,7 +305,7 @@ pub fn close(
         return Ok(replay);
     }
 
-    *backup_warning = daily_backup_warning(store)?;
+    daily_backup_warning(store)?;
     let (transaction, actor) =
         store.authorized_transaction(session_id, TransactionBehavior::Immediate, Gate::Staff)?;
     let session = match check_close(&transaction, id, counted, note)? {
@@ -378,7 +362,8 @@ pub fn close(
     let session = session_by_id(&transaction, id)?.ok_or_else(storage_error)?;
     let summary = totals.summary(&session)?;
     transaction.commit()?;
-    *backup_warning = backup_warning_after_close(store).or(backup_warning.take());
+    // The close is saved: a copy that fails now is told to the window, never turned into an error.
+    let _ = backup_warning(store, true);
     Ok(RegisterClosed {
         session,
         summary,
@@ -406,10 +391,6 @@ fn close_time(
         .transpose()
         .map_err(|_| storage_error())?;
     Ok(now.max(session.opened_at).max(latest.unwrap_or(session.opened_at)))
-}
-
-fn backup_warning_after_close(store: &Store) -> Option<RegisterBackupWarning> {
-    backup_warning(store, true).ok().flatten()
 }
 
 enum CloseTarget {
@@ -611,14 +592,11 @@ pub(crate) fn canonical_cash_movement(input: &CashMovementCreate, actor: Id) -> 
     CashMovementRequest::normalize(input, actor)?.canonical_json()
 }
 
-/// The caller can dispatch the redacted warning after releasing Store exclusion.
 pub fn cash_movement_create(
     store: &Store,
     session_id: &str,
     input: &CashMovementCreate,
-    backup_warning: &mut Option<RegisterBackupWarning>,
 ) -> Result<CashMovementCreated> {
-    *backup_warning = None;
     let (preflight, actor) = store.authorized_transaction_with_actor(
         session_id,
         TransactionBehavior::Deferred,
@@ -633,7 +611,7 @@ pub fn cash_movement_create(
         return Ok(replay);
     }
 
-    *backup_warning = daily_backup_warning(store)?;
+    daily_backup_warning(store)?;
     let (transaction, actor) = store.authorized_transaction_with_actor(
         session_id,
         TransactionBehavior::Immediate,

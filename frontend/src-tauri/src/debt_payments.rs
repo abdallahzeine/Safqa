@@ -19,8 +19,8 @@ use crate::{
     money::Money,
     operations::{self, DEBT_PAYMENT_CREATE},
     register::{
-        ReasonKind, RegisterBackupWarning, daily_backup_warning, ensure_drawer_capacity,
-        open_shift_id, require_open_drawer, system_reason, validate_reference,
+        ReasonKind, daily_backup_warning, ensure_drawer_capacity, open_shift_id,
+        require_open_drawer, system_reason, validate_reference,
     },
     sales::{SALE_HEADERS, SaleProjector},
     settings,
@@ -61,9 +61,7 @@ pub fn debt_payment_create(
     store: &Store,
     session_id: &str,
     input: &DebtPaymentCreate,
-    backup_warning: &mut Option<RegisterBackupWarning>,
 ) -> Result<DebtPaymentCreated> {
-    *backup_warning = None;
     let (preflight, actor) = store.authorized_transaction_with_actor(
         session_id,
         TransactionBehavior::Deferred,
@@ -85,7 +83,7 @@ pub fn debt_payment_create(
     prepare_collection(&preflight, &payment)?;
     preflight.commit()?;
 
-    *backup_warning = daily_backup_warning(store)?;
+    daily_backup_warning(store)?;
     let (transaction, actor) = store.authorized_transaction_with_actor(
         session_id,
         TransactionBehavior::Immediate,

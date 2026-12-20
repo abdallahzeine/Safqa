@@ -472,7 +472,7 @@ fn a_damaged_database_comes_back_exactly_from_the_automatic_daily_copy() {
 
     shop.freeze_clock("2026-11-23T05:00:00.000000Z");
     shop.sell(&[(tea, 1, "1.50")], "1.50", "card", None);
-    assert_eq!(shop.backup_warning(), None);
+    assert!(shop.backup_failures().is_empty());
 
     shop.stop();
     truncate_database(&shop);
@@ -517,7 +517,7 @@ fn after_thirty_two_days_both_folders_hold_the_same_thirty_copies_and_the_oldest
     for day in 1..=32 {
         shop.freeze_clock(&morning(day));
         shop.sell(&[(tea, 1, "100.00")], "100.00", "card", None);
-        assert_eq!(shop.backup_warning(), None, "day {day}");
+        assert!(shop.backup_failures().is_empty(), "day {day}");
     }
 
     let epoch = daily_folder(&shop);
@@ -600,7 +600,6 @@ fn a_sale_is_saved_when_the_daily_copy_fails_and_the_window_is_told_once() {
 
     let sale = shop.sell(&[(tea, 1, "1.50")], "1.50", "card", None);
 
-    assert_eq!(shop.backup_warning(), None);
     assert_eq!(sale["sale"]["order_number"], 1);
     assert_eq!(sales_count(&mut shop), 1);
     assert_eq!(shop.backup_failures(), [failed()]);
@@ -670,10 +669,10 @@ fn closing_the_drawer_works_when_the_daily_copy_fails_and_the_copy_after_the_clo
     )
     .expect("the drawer closes");
 
-    assert_eq!(shop.backup_warning(), Some(&failed()));
     let drawers = shop.call("register_sessions", json!({})).unwrap();
     assert_eq!(drawers[0]["status"], "closed");
-    assert_eq!(shop.backup_failures(), [failed()]);
+    // The daily copy before the close, then the shift-close copy after it.
+    assert_eq!(shop.backup_failures(), [failed(), failed()]);
     assert_eq!(daily_failures_logged(&mut shop), 2);
 }
 
@@ -696,7 +695,6 @@ fn the_wait_after_a_failed_copy_does_not_stop_the_copy_after_a_drawer_close() {
     )
     .expect("the drawer closes");
 
-    assert_eq!(shop.backup_warning(), None);
     assert_eq!(shop.backup_failures(), [failed()]);
     assert_eq!(copy_count(&mut shop), 1);
 }

@@ -9,7 +9,6 @@ use crate::{
         DebtPaymentCreated, DebtUpdate, DeleteResult, Empty, Outstanding, Page,
     },
     error::Result,
-    register::RegisterBackupWarning,
     state::Store,
 };
 use serde_json::Value;
@@ -24,59 +23,29 @@ pub fn debt_get(store: &Store, body: Value) -> Result<Debt> {
     debts::debt_get(store, &request.session_id, &request.input)
 }
 
-pub fn debt_create(
-    store: &Store,
-    body: Value,
-    backup_warning: &mut Option<RegisterBackupWarning>,
-) -> Result<DebtCreated> {
-    *backup_warning = None;
+pub fn debt_create(store: &Store, body: Value) -> Result<DebtCreated> {
     let request = dto::decode::<AuthEnvelope<DebtCreate>>(body)?.request;
-    debt_writes::debt_create(store, &request.session_id, &request.input, backup_warning)
+    debt_writes::debt_create(store, &request.session_id, &request.input)
 }
 
-pub fn debt_update(
-    store: &Store,
-    body: Value,
-    backup_warning: &mut Option<RegisterBackupWarning>,
-) -> Result<Debt> {
-    *backup_warning = None;
+pub fn debt_update(store: &Store, body: Value) -> Result<Debt> {
     let request = dto::decode::<AuthEnvelope<DebtUpdate>>(body)?.request;
-    debt_writes::debt_update(store, &request.session_id, &request.input, backup_warning)
+    debt_writes::debt_update(store, &request.session_id, &request.input)
 }
 
-pub fn debt_delete(
-    store: &Store,
-    body: Value,
-    backup_warning: &mut Option<RegisterBackupWarning>,
-) -> Result<DeleteResult> {
-    *backup_warning = None;
+pub fn debt_delete(store: &Store, body: Value) -> Result<DeleteResult> {
     let request = dto::decode::<AuthEnvelope<ById>>(body)?.request;
-    debt_writes::debt_delete(store, &request.session_id, &request.input, backup_warning)
+    debt_writes::debt_delete(store, &request.session_id, &request.input)
 }
 
-pub fn debt_payment_create(
-    store: &Store,
-    body: Value,
-    backup_warning: &mut Option<RegisterBackupWarning>,
-) -> Result<DebtPaymentCreated> {
-    *backup_warning = None;
+pub fn debt_payment_create(store: &Store, body: Value) -> Result<DebtPaymentCreated> {
     let request = dto::decode::<AuthEnvelope<DebtPaymentCreate>>(body)?.request;
-    debt_payments::debt_payment_create(store, &request.session_id, &request.input, backup_warning)
+    debt_payments::debt_payment_create(store, &request.session_id, &request.input)
 }
 
-pub fn customer_payment_create(
-    store: &Store,
-    body: Value,
-    backup_warning: &mut Option<RegisterBackupWarning>,
-) -> Result<CustomerPaymentCreated> {
-    *backup_warning = None;
+pub fn customer_payment_create(store: &Store, body: Value) -> Result<CustomerPaymentCreated> {
     let request = dto::decode::<AuthEnvelope<CustomerPaymentCreate>>(body)?.request;
-    customer_payments::customer_payment_create(
-        store,
-        &request.session_id,
-        &request.input,
-        backup_warning,
-    )
+    customer_payments::customer_payment_create(store, &request.session_id, &request.input)
 }
 
 pub fn debts_outstanding(store: &Store, body: Value) -> Result<Vec<Outstanding>> {

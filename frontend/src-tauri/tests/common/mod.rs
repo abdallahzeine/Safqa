@@ -181,8 +181,7 @@ pub struct Shop {
     // Every shop prints to this fake, never to a real printer. It stays when the shop restarts.
     printer: Arc<FakePrinter>,
     print_limits: PrintLimits,
-    // What the window would be told about the daily backup after the last command.
-    backup_warning: Option<Value>,
+    // What the window was told about the backups (`safqa:daily-backup-warning`), oldest first.
     backup_events: Arc<Mutex<Vec<Value>>>,
     froze_clock: bool,
     // The code `setup_create` showed for this shop, when the helper set it up.
@@ -214,7 +213,6 @@ impl Shop {
             session_id: None,
             printer,
             print_limits: PrintLimits::default(),
-            backup_warning: None,
             backup_events,
             froze_clock: false,
             recovery_code: None,
@@ -243,12 +241,7 @@ impl Shop {
         self.recovery_code.as_deref().expect("set up by Shop::new")
     }
 
-    /// The daily-backup warning of the last command, exactly as the window receives it
-    /// (`safqa:daily-backup-warning`); `None` when there was none.
-    pub fn backup_warning(&self) -> Option<&Value> {
-        self.backup_warning.as_ref()
-    }
-
+    /// Every backup failure the window was told about, in order, exactly as it receives them.
     pub fn backup_failures(&self) -> Vec<Value> {
         self.backup_events
             .lock()
@@ -379,15 +372,12 @@ impl Shop {
     // The shared part of `call` and `call_err`: the full error, not just its code.
     pub fn run(&mut self, name: &str, input: Value) -> Result<Value, ApiError> {
         let body = self.envelope(name, input);
-        self.backup_warning = None;
         let store = self
             .store
             .as_mut()
             .expect("the shop is stopped; call start() first");
-        // The money commands report a daily-backup problem here, beside their reply.
-        let mut warning = None;
         // This is the same mapping as src/commands.rs, minus Tauri.
-        let result = match name {
+        match name {
             "auth_login" => reply(auth_commands::auth_login(store, body)),
             "auth_me" => reply(auth_commands::auth_me(store, body)),
             "auth_logout" => reply(auth_commands::auth_logout(store, body)),
@@ -412,24 +402,16 @@ impl Shop {
             "settings_save" => reply(settings_commands::settings_save(store, body)),
             "audit_list" => reply(audit_commands::audit_list(store, body)),
             "sales_list" => reply(sales_commands::sales_list(store, body)),
-            "sale_create" => reply(sales_commands::sale_create(store, body, &mut warning)),
-            "sale_return" => reply(sales_commands::sale_return(store, body, &mut warning)),
-            "sale_cancel" => reply(sales_commands::sale_cancel(store, body, &mut warning)),
+            "sale_create" => reply(sales_commands::sale_create(store, body)),
+            "sale_return" => reply(sales_commands::sale_return(store, body)),
+            "sale_cancel" => reply(sales_commands::sale_cancel(store, body)),
             "debts_list" => reply(debt_commands::debts_list(store, body)),
             "debt_get" => reply(debt_commands::debt_get(store, body)),
-            "debt_create" => reply(debt_commands::debt_create(store, body, &mut warning)),
-            "debt_update" => reply(debt_commands::debt_update(store, body, &mut warning)),
-            "debt_delete" => reply(debt_commands::debt_delete(store, body, &mut warning)),
-            "debt_payment_create" => reply(debt_commands::debt_payment_create(
-                store,
-                body,
-                &mut warning,
-            )),
-            "customer_payment_create" => reply(debt_commands::customer_payment_create(
-                store,
-                body,
-                &mut warning,
-            )),
+            "debt_create" => reply(debt_commands::debt_create(store, body)),
+            "debt_update" => reply(debt_commands::debt_update(store, body)),
+            "debt_delete" => reply(debt_commands::debt_delete(store, body)),
+            "debt_payment_create" => reply(debt_commands::debt_payment_create(store, body)),
+            "customer_payment_create" => reply(debt_commands::customer_payment_create(store, body)),
             "debts_outstanding" => reply(debt_commands::debts_outstanding(store, body)),
             "customer_ledger" => reply(debt_commands::customer_ledger(store, body)),
             "customers_list" => reply(safqa::customers::customers_list(store, body)),
@@ -441,14 +423,10 @@ impl Shop {
             "register_current" => reply(register_commands::register_current(store, body)),
             "register_sessions" => reply(register_commands::register_sessions(store, body)),
             "register_movements" => reply(register_commands::register_movements(store, body)),
-            "register_open" => reply(register_commands::register_open(store, body, &mut warning)),
-            "register_close" => reply(register_commands::register_close(store, body, &mut warning)),
+            "register_open" => reply(register_commands::register_open(store, body)),
+            "register_close" => reply(register_commands::register_close(store, body)),
             "register_count_fix" => reply(register_commands::register_count_fix(store, body)),
-            "cash_movement_create" => reply(register_commands::cash_movement_create(
-                store,
-                body,
-                &mut warning,
-            )),
+            "cash_movement_create" => reply(register_commands::cash_movement_create(store, body)),
             "payments_history" => reply(report_commands::payments_history(store, body)),
             "sales_report" => reply(report_commands::sales_report(store, body)),
             "document_image" => reply(document_commands::document_image(store, body)),
@@ -497,10 +475,7 @@ impl Shop {
                 panic!("{name} opens a file dialog: use shop.backup_to or shop.import_prepare_from")
             }
             other => panic!("unknown command: {other}"),
-        };
-        self.backup_warning =
-            warning.map(|warning| serde_json::to_value(warning).expect("warning is JSON"));
-        result
+        }
     }
 
     // Wrap the input the way the window does for this kind of command.

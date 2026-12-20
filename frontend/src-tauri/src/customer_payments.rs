@@ -20,9 +20,7 @@ use crate::{
     error::{ApiError, Result},
     money::{Money, format_cents},
     operations::{self, CUSTOMER_PAYMENT_CREATE},
-    register::{
-        RegisterBackupWarning, daily_backup_warning, require_open_drawer, validate_reference,
-    },
+    register::{daily_backup_warning, require_open_drawer, validate_reference},
     state::{Gate, Store},
     time::UtcMicros,
 };
@@ -39,9 +37,7 @@ pub fn customer_payment_create(
     store: &Store,
     session_id: &str,
     input: &CustomerPaymentCreate,
-    backup_warning: &mut Option<RegisterBackupWarning>,
 ) -> Result<CustomerPaymentCreated> {
-    *backup_warning = None;
     let (preflight, actor) = store.authorized_transaction_with_actor(
         session_id,
         TransactionBehavior::Deferred,
@@ -57,7 +53,7 @@ pub fn customer_payment_create(
     plan(&preflight, input)?;
     preflight.commit()?;
 
-    *backup_warning = daily_backup_warning(store)?;
+    daily_backup_warning(store)?;
     let (transaction, actor) = store.authorized_transaction_with_actor(
         session_id,
         TransactionBehavior::Immediate,

@@ -16,7 +16,6 @@ use crate::{
     settings_commands, staff_commands,
     state::AppState,
 };
-use tauri::Emitter;
 use tauri_plugin_dialog::DialogExt;
 
 fn local_dialog_path(file: tauri_plugin_dialog::FilePath) -> Option<std::path::PathBuf> {
@@ -310,62 +309,35 @@ pub async fn sales_list(
 
 #[tauri::command]
 pub async fn sale_create(
-    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     request: tauri::ipc::Request<'_>,
 ) -> Result<SaleCreated> {
     let body = json_body(&request)?;
-    let (result, warning) = state
-        .blocking(move |store| {
-            let mut warning = None;
-            let result = sales_commands::sale_create(store, body, &mut warning);
-            Ok((result, warning))
-        })
-        .await?;
-    if let Some(warning) = warning {
-        let _ = app.emit("safqa:daily-backup-warning", &warning);
-    }
-    result
+    state
+        .blocking(move |store| sales_commands::sale_create(store, body))
+        .await
 }
 
 #[tauri::command]
 pub async fn sale_cancel(
-    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     request: tauri::ipc::Request<'_>,
 ) -> Result<SaleCancelled> {
     let body = json_body(&request)?;
-    let (result, warning) = state
-        .blocking(move |store| {
-            let mut warning = None;
-            let result = sales_commands::sale_cancel(store, body, &mut warning);
-            Ok((result, warning))
-        })
-        .await?;
-    if let Some(warning) = warning {
-        let _ = app.emit("safqa:daily-backup-warning", &warning);
-    }
-    result
+    state
+        .blocking(move |store| sales_commands::sale_cancel(store, body))
+        .await
 }
 
 #[tauri::command]
 pub async fn sale_return(
-    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     request: tauri::ipc::Request<'_>,
 ) -> Result<SaleCancelled> {
     let body = json_body(&request)?;
-    let (result, warning) = state
-        .blocking(move |store| {
-            let mut warning = None;
-            let result = sales_commands::sale_return(store, body, &mut warning);
-            Ok((result, warning))
-        })
-        .await?;
-    if let Some(warning) = warning {
-        let _ = app.emit("safqa:daily-backup-warning", &warning);
-    }
-    result
+    state
+        .blocking(move |store| sales_commands::sale_return(store, body))
+        .await
 }
 
 #[tauri::command]
@@ -392,102 +364,57 @@ pub async fn debt_get(
 
 #[tauri::command]
 pub async fn debt_create(
-    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     request: tauri::ipc::Request<'_>,
 ) -> Result<DebtCreated> {
     let body = json_body(&request)?;
-    let (result, warning) = state
-        .blocking(move |store| {
-            let mut warning = None;
-            let result = debt_commands::debt_create(store, body, &mut warning);
-            Ok((result, warning))
-        })
-        .await?;
-    if let Some(warning) = warning {
-        let _ = app.emit("safqa:daily-backup-warning", &warning);
-    }
-    result
+    state
+        .blocking(move |store| debt_commands::debt_create(store, body))
+        .await
 }
 
 #[tauri::command]
 pub async fn debt_update(
-    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     request: tauri::ipc::Request<'_>,
 ) -> Result<Debt> {
     let body = json_body(&request)?;
-    let (result, warning) = state
-        .blocking(move |store| {
-            let mut warning = None;
-            let result = debt_commands::debt_update(store, body, &mut warning);
-            Ok((result, warning))
-        })
-        .await?;
-    if let Some(warning) = warning {
-        let _ = app.emit("safqa:daily-backup-warning", &warning);
-    }
-    result
+    state
+        .blocking(move |store| debt_commands::debt_update(store, body))
+        .await
 }
 
 #[tauri::command]
 pub async fn debt_delete(
-    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     request: tauri::ipc::Request<'_>,
 ) -> Result<DeleteResult> {
     let body = json_body(&request)?;
-    let (result, warning) = state
-        .blocking(move |store| {
-            let mut warning = None;
-            let result = debt_commands::debt_delete(store, body, &mut warning);
-            Ok((result, warning))
-        })
-        .await?;
-    if let Some(warning) = warning {
-        let _ = app.emit("safqa:daily-backup-warning", &warning);
-    }
-    result
+    state
+        .blocking(move |store| debt_commands::debt_delete(store, body))
+        .await
 }
 
 #[tauri::command]
 pub async fn debt_payment_create(
-    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     request: tauri::ipc::Request<'_>,
 ) -> Result<DebtPaymentCreated> {
     let body = json_body(&request)?;
-    let (result, warning) = state
-        .blocking(move |store| {
-            let mut warning = None;
-            let result = debt_commands::debt_payment_create(store, body, &mut warning);
-            Ok((result, warning))
-        })
-        .await?;
-    if let Some(warning) = warning {
-        let _ = app.emit("safqa:daily-backup-warning", &warning);
-    }
-    result
+    state
+        .blocking(move |store| debt_commands::debt_payment_create(store, body))
+        .await
 }
 
 #[tauri::command]
 pub async fn customer_payment_create(
-    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     request: tauri::ipc::Request<'_>,
 ) -> Result<CustomerPaymentCreated> {
     let body = json_body(&request)?;
-    let (result, warning) = state
-        .blocking(move |store| {
-            let mut warning = None;
-            let result = debt_commands::customer_payment_create(store, body, &mut warning);
-            Ok((result, warning))
-        })
-        .await?;
-    if let Some(warning) = warning {
-        let _ = app.emit("safqa:daily-backup-warning", &warning);
-    }
-    result
+    state
+        .blocking(move |store| debt_commands::customer_payment_create(store, body))
+        .await
 }
 
 #[tauri::command]
@@ -613,42 +540,24 @@ pub async fn register_movements(
 
 #[tauri::command]
 pub async fn register_open(
-    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     request: tauri::ipc::Request<'_>,
 ) -> Result<RegisterOpened> {
     let body = json_body(&request)?;
-    let (result, warning) = state
-        .blocking(move |store| {
-            let mut warning = None;
-            let result = register_commands::register_open(store, body, &mut warning);
-            Ok((result, warning))
-        })
-        .await?;
-    if let Some(warning) = warning {
-        let _ = app.emit("safqa:daily-backup-warning", &warning);
-    }
-    result
+    state
+        .blocking(move |store| register_commands::register_open(store, body))
+        .await
 }
 
 #[tauri::command]
 pub async fn register_close(
-    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     request: tauri::ipc::Request<'_>,
 ) -> Result<RegisterClosed> {
     let body = json_body(&request)?;
-    let (result, warning) = state
-        .blocking(move |store| {
-            let mut warning = None;
-            let result = register_commands::register_close(store, body, &mut warning);
-            Ok((result, warning))
-        })
-        .await?;
-    if let Some(warning) = warning {
-        let _ = app.emit("safqa:daily-backup-warning", &warning);
-    }
-    result
+    state
+        .blocking(move |store| register_commands::register_close(store, body))
+        .await
 }
 
 #[tauri::command]
@@ -664,22 +573,13 @@ pub async fn register_count_fix(
 
 #[tauri::command]
 pub async fn cash_movement_create(
-    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     request: tauri::ipc::Request<'_>,
 ) -> Result<CashMovementCreated> {
     let body = json_body(&request)?;
-    let (result, warning) = state
-        .blocking(move |store| {
-            let mut warning = None;
-            let result = register_commands::cash_movement_create(store, body, &mut warning);
-            Ok((result, warning))
-        })
-        .await?;
-    if let Some(warning) = warning {
-        let _ = app.emit("safqa:daily-backup-warning", &warning);
-    }
-    result
+    state
+        .blocking(move |store| register_commands::cash_movement_create(store, body))
+        .await
 }
 
 #[tauri::command]

@@ -10,7 +10,7 @@ use crate::{
         RegisterCurrentInput, RegisterMovement, RegisterOpen, RegisterOpened, RegisterSession,
     },
     error::Result,
-    register::{self, RegisterBackupWarning},
+    register,
     state::Store,
 };
 
@@ -29,24 +29,14 @@ pub fn register_movements(store: &Store, body: Value) -> Result<Vec<RegisterMove
     register::movements(store, &request.session_id, &request.input)
 }
 
-pub fn register_open(
-    store: &Store,
-    body: Value,
-    backup_warning: &mut Option<RegisterBackupWarning>,
-) -> Result<RegisterOpened> {
-    *backup_warning = None;
+pub fn register_open(store: &Store, body: Value) -> Result<RegisterOpened> {
     let request = dto::decode::<AuthEnvelope<RegisterOpen>>(body)?.request;
-    register::open(store, &request.session_id, &request.input, backup_warning)
+    register::open(store, &request.session_id, &request.input)
 }
 
-pub fn register_close(
-    store: &Store,
-    body: Value,
-    backup_warning: &mut Option<RegisterBackupWarning>,
-) -> Result<RegisterClosed> {
-    *backup_warning = None;
+pub fn register_close(store: &Store, body: Value) -> Result<RegisterClosed> {
     let request = dto::decode::<AuthEnvelope<RegisterClose>>(body)?.request;
-    register::close(store, &request.session_id, &request.input, backup_warning)
+    register::close(store, &request.session_id, &request.input)
 }
 
 pub fn register_count_fix(store: &Store, body: Value) -> Result<RegisterCountFixed> {
@@ -54,12 +44,7 @@ pub fn register_count_fix(store: &Store, body: Value) -> Result<RegisterCountFix
     register::count_fix(store, &request.session_id, &request.input)
 }
 
-pub fn cash_movement_create(
-    store: &Store,
-    body: Value,
-    backup_warning: &mut Option<RegisterBackupWarning>,
-) -> Result<CashMovementCreated> {
-    *backup_warning = None;
+pub fn cash_movement_create(store: &Store, body: Value) -> Result<CashMovementCreated> {
     let request = dto::decode::<AuthEnvelope<CashMovementCreate>>(body)?.request;
-    register::cash_movement_create(store, &request.session_id, &request.input, backup_warning)
+    register::cash_movement_create(store, &request.session_id, &request.input)
 }

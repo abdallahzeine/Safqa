@@ -14,7 +14,7 @@ use crate::{
     error::{ApiError, Result},
     money::Money,
     operations::{self, DEBT_CREATE},
-    register::{RegisterBackupWarning, daily_backup_warning, open_shift_id, validate_reference},
+    register::{daily_backup_warning, open_shift_id, validate_reference},
     state::{Gate, Store},
     time::UtcMicros,
 };
@@ -58,13 +58,7 @@ pub(crate) fn canonical_request(input: &DebtCreate, actor: Id) -> Result<String>
     ManualDebtRequest::normalize(input, actor)?.canonical_json()
 }
 
-pub fn debt_create(
-    store: &Store,
-    session_id: &str,
-    input: &DebtCreate,
-    backup_warning: &mut Option<RegisterBackupWarning>,
-) -> Result<DebtCreated> {
-    *backup_warning = None;
+pub fn debt_create(store: &Store, session_id: &str, input: &DebtCreate) -> Result<DebtCreated> {
     let (preflight, actor) = store.authorized_transaction_with_actor(
         session_id,
         TransactionBehavior::Deferred,
@@ -90,7 +84,7 @@ pub fn debt_create(
     }
     preflight.commit()?;
 
-    *backup_warning = daily_backup_warning(store)?;
+    daily_backup_warning(store)?;
     let (transaction, actor) = store.authorized_transaction_with_actor(
         session_id,
         TransactionBehavior::Immediate,
@@ -155,13 +149,7 @@ pub fn debt_create(
     Ok(result)
 }
 
-pub fn debt_update(
-    store: &Store,
-    session_id: &str,
-    input: &DebtUpdate,
-    backup_warning: &mut Option<RegisterBackupWarning>,
-) -> Result<Debt> {
-    *backup_warning = None;
+pub fn debt_update(store: &Store, session_id: &str, input: &DebtUpdate) -> Result<Debt> {
     let (preflight, _) =
         store.authorized_transaction(session_id, TransactionBehavior::Deferred, Gate::Admin)?;
     let current = read_editable_debt(&preflight, input.id)?;
@@ -172,7 +160,7 @@ pub fn debt_update(
         return Ok(current);
     }
 
-    *backup_warning = daily_backup_warning(store)?;
+    daily_backup_warning(store)?;
     let (transaction, actor_id) =
         store.authorized_transaction(session_id, TransactionBehavior::Immediate, Gate::Admin)?;
     let current = read_editable_debt(&transaction, input.id)?;
@@ -187,19 +175,13 @@ pub fn debt_update(
     Ok(result)
 }
 
-pub fn debt_delete(
-    store: &Store,
-    session_id: &str,
-    input: &ById,
-    backup_warning: &mut Option<RegisterBackupWarning>,
-) -> Result<DeleteResult> {
-    *backup_warning = None;
+pub fn debt_delete(store: &Store, session_id: &str, input: &ById) -> Result<DeleteResult> {
     let (preflight, _) =
         store.authorized_transaction(session_id, TransactionBehavior::Deferred, Gate::Admin)?;
     read_deletable_debt(&preflight, input.id)?;
     preflight.commit()?;
 
-    *backup_warning = daily_backup_warning(store)?;
+    daily_backup_warning(store)?;
     let (transaction, actor_id) =
         store.authorized_transaction(session_id, TransactionBehavior::Immediate, Gate::Admin)?;
     let (customer_name, amount) = read_deletable_debt(&transaction, input.id)?;

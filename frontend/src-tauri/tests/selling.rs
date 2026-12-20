@@ -466,7 +466,7 @@ fn the_first_sale_of_the_day_makes_exactly_one_backup() {
 
     shop.sell(&[(tea, 1, "100.00")], "100.00", "card", None);
     assert_eq!(files_under(&backups).len(), earlier_copies + 1);
-    assert_eq!(shop.backup_warning(), None);
+    assert!(shop.backup_failures().is_empty());
 
     shop.freeze_clock("2026-11-22T15:00:00.000000Z");
     shop.sell(&[(tea, 1, "100.00")], "100.00", "card", None);
@@ -539,7 +539,11 @@ fn a_sale_is_saved_when_the_daily_folder_is_blocked_and_the_copy_returns_after_a
     std::fs::remove_file(&daily).unwrap();
     let sold = shop.sell(&[(tea, 1, "100.00")], "100.00", "card", None);
     assert_eq!(sold["sale"]["order_number"], 2);
-    assert_eq!(shop.backup_warning(), None);
+    assert_eq!(
+        shop.backup_failures().len(),
+        1,
+        "only the blocked first sale was told"
+    );
     assert_eq!(files_under(&daily).len(), 1);
     assert_eq!(sales_count(&mut shop), 2);
 }

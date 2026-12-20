@@ -15,8 +15,8 @@ use crate::{
     money::Money,
     operations::{self, SALE_CANCEL, SALE_RETURN},
     register::{
-        ReasonKind, RegisterBackupWarning, daily_backup_warning, ensure_drawer_cash,
-        open_shift_id, require_open_drawer, system_reason, validate_reference,
+        ReasonKind, daily_backup_warning, ensure_drawer_cash, open_shift_id, require_open_drawer,
+        system_reason, validate_reference,
     },
     sales::read_sale,
     settings,
@@ -119,9 +119,7 @@ pub(crate) fn adjust(
     store: &Store,
     session_id: &str,
     input: &Adjustment<'_>,
-    backup_warning: &mut Option<RegisterBackupWarning>,
 ) -> Result<SaleCancelled> {
-    *backup_warning = None;
     let (preflight, actor) = store.authorized_transaction_with_actor(
         session_id,
         TransactionBehavior::Deferred,
@@ -140,7 +138,7 @@ pub(crate) fn adjust(
     prepare(&preflight, &sale, input)?;
     preflight.commit()?;
 
-    *backup_warning = daily_backup_warning(store)?;
+    daily_backup_warning(store)?;
     let (transaction, actor) = store.authorized_transaction_with_actor(
         session_id,
         TransactionBehavior::Immediate,
