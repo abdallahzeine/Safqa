@@ -297,7 +297,7 @@ test('client contract: drawer close, blind current check, and history reads', as
   }
   const movement = {
     id: 17, session: 6, kind: 'cash_out', amount: '4.75', reason: 'أكياس ورقية', method: 'cash',
-    sale: null, sale_payment: null, debt_payment: null, created_by: 7, occurred_at: opened,
+    sale: null, order_number: null, sale_payment: null, debt_payment: null, created_by: 7, occurred_at: opened,
   }
   const current = { session: null, summary: null, last_counted_total: '20.00' }
   fake.reply('register_close', { session, summary, duplicate: false })

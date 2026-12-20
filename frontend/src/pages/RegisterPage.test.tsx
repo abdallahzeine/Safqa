@@ -12,6 +12,8 @@ import RegisterPage from './RegisterPage'
 const shown = vi.hoisted(() => ({
   isAdmin: false,
   drawer: null as unknown,
+  // The movements the page lists (the other `useLoad`, whose first value is an array).
+  movements: [] as unknown[],
   // The functions the page gave `useLoad` for the drawer (not for the movements).
   loads: [] as Array<() => Promise<unknown>>,
   // Every `Button` the page drew, with what it does when pressed.
@@ -48,7 +50,7 @@ vi.mock('../settings/ShopSettingsProvider', () => ({ useShopSettings: () => ({ s
 vi.mock('../hooks', () => ({
   useLoad: (load: () => Promise<unknown>, initial: unknown) => {
     if (!Array.isArray(initial)) shown.loads.push(load)
-    return { data: Array.isArray(initial) ? initial : shown.drawer, loading: false, error: null, reload: async () => {} }
+    return { data: Array.isArray(initial) ? shown.movements : shown.drawer, loading: false, error: null, reload: async () => {} }
   },
 }))
 vi.mock('../api/client', async (importOriginal) => {
@@ -115,6 +117,7 @@ const summary = {
 
 beforeEach(() => {
   shown.drawer = { session: openDrawer, summary, last_counted_total: null, history: [openDrawer] }
+  shown.movements = []
   shown.loads = []
   shown.presses = []
   shown.printed = []
@@ -244,4 +247,46 @@ test('in Arabic the owner sees the expected cash and the print button in Arabic'
   expect(html).toContain(ar.register.cashOutNote)
   expect(buttons(html)).toContain(ar.register.printOpenReport)
   expect(html).not.toContain(en.register.expectedNow)
+})
+
+// A refund of the sale that is receipt 26 though it is row 11, as it is after a restore.
+const refund = {
+  id: 31,
+  session: 7,
+  kind: 'cash_out',
+  amount: '10.00',
+  reason: 'Refund for sale #26',
+  sale: 11,
+  order_number: 26,
+  sale_payment: null,
+  debt_payment: null,
+  method: 'cash',
+  created_by: 1,
+  occurred_at: '2026-11-22T07:00:00.000000Z',
+}
+const bags = { ...refund, id: 30, reason: 'Bags', sale: null, order_number: null, amount: '3.00' }
+
+// The text of each Related cell (the last one of a movement's row), tags taken off.
+function relatedCells(html: string): string[] {
+  return [...html.matchAll(/<td class="font-mono text-xs">(.*?)<\/td>/g)].map(([, cell]) => cell.replace(/<[^>]*>/g, ''))
+}
+
+test('the movements table names a sale by its receipt number, not its row number', () => {
+  shown.isAdmin = true
+  shown.movements = [refund, bags]
+
+  const html = page()
+
+  expect(relatedCells(html)).toEqual(['#26', '—'])
+  expect(html).not.toContain('#11')
+})
+
+test('in Arabic the receipt number in the movements table is isolated left to right', () => {
+  shown.isAdmin = true
+  shown.movements = [refund]
+
+  const html = page(arabic)
+
+  expect(html).toContain('<bdi dir="ltr">#26</bdi>')
+  expect(html).not.toContain('#11')
 })

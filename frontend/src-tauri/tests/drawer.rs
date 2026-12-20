@@ -2002,3 +2002,144 @@ fn the_next_shift_is_measured_against_the_shift_before_it_even_when_the_clock_pu
     assert_eq!(session_row(&mut shop, third)["opening_difference"], "-6.00");
     assert_eq!(session_row(&mut shop, first)["closing_count"], "110.00");
 }
+
+// ---------------------------------------------------------------- the movements list names a sale by its receipt number
+
+#[test]
+fn the_movements_list_names_a_sale_by_its_receipt_number_not_its_row_number() {
+    let mut shop = Shop::new();
+    let tea = shop.product("Tea", &[("Cup", "10.00")])[0];
+    let drawer = shop.open_drawer("100.00");
+
+    // A restore brings back an older shop, but this PC still remembers the receipts it printed:
+    // the next sale is receipt 26, whatever row it gets.
+    std::fs::write(shop.root().join("order-high-water"), "25").expect("remember 25 receipts");
+    let sold = shop.sell(&[(tea, 1, "10.00")], "10.00", "cash", None);
+    let sale_row = sold["sale"]["id"].as_i64().expect("sale row");
+    assert_eq!(sold["sale"]["order_number"], 26);
+    assert_ne!(sale_row, 26, "the row and the receipt number must differ for this test");
+
+    shop.cancel(&json!(sale_row)).expect("refund the sale");
+    shop.call(
+        "cash_movement_create",
+        json!({
+            "client_reference": Uuid::new_v4().to_string(),
+            "session": drawer,
+            "kind": "cash_in",
+            "amount": "5.00",
+            "reason": "More change",
+        }),
+    )
+    .expect("cash_movement_create");
+
+    let movements = shop
+        .call("register_movements", json!({"session": drawer}))
+        .expect("register_movements");
+    let movements = movements.as_array().expect("movements");
+
+    let sale = movements
+        .iter()
+        .find(|row| row["kind"] == "sale")
+        .expect("the sale's movement");
+    assert_eq!(sale["order_number"], 26);
+    // The row number stays on the wire for anything that opens the sale.
+    assert_eq!(sale["sale"], sale_row);
+
+    let refund = movements
+        .iter()
+        .find(|row| row["kind"] == "cash_out")
+        .expect("the refund's movement");
+    assert_eq!(refund["order_number"], 26);
+    assert_eq!(refund["sale"], sale_row);
+    assert!(refund["reason"].as_str().unwrap().contains("26"), "{refund}");
+
+    let cash_in = movements
+        .iter()
+        .find(|row| row["kind"] == "cash_in")
+        .expect("the cash in");
+    assert_eq!(cash_in["sale"], Value::Null);
+    assert_eq!(cash_in["order_number"], Value::Null);
+}
+
+#[test]
+fn a_cash_movement_just_made_has_no_receipt_number() {
+    let mut shop = Shop::new();
+    let drawer = shop.open_drawer("100.00");
+
+    let created = shop
+        .call(
+            "cash_movement_create",
+            json!({
+                "client_reference": Uuid::new_v4().to_string(),
+                "session": drawer,
+                "kind": "cash_out",
+                "amount": "3.00",
+                "reason": "Bags",
+            }),
+        )
+        .expect("cash_movement_create");
+
+    assert_eq!(created["movement"]["sale"], Value::Null);
+    assert_eq!(created["movement"]["order_number"], Value::Null);
+}
+
+#[test]
+fn the_cashier_list_of_a_closed_shift_names_a_sale_by_its_receipt_number_too() {
+    let mut shop = Shop::new();
+    let tea = shop.product("Tea", &[("Cup", "10.00")])[0];
+    let drawer = shop.open_drawer("100.00");
+    std::fs::write(shop.root().join("order-high-water"), "40").expect("remember 40 receipts");
+    shop.sell(&[(tea, 1, "10.00")], "10.00", "cash", None);
+    shop.call("register_close", json!({"id": drawer, "counted_total": "110.00"}))
+        .expect("close the shift");
+    shop.add_cashier("sara");
+    shop.login("sara", "password2");
+
+    // A cashier sees the movements of closed shifts only, with and without naming the shift.
+    for filter in [json!({"session": drawer}), json!({})] {
+        let movements = shop
+            .call("register_movements", filter)
+            .expect("register_movements");
+        let sale = movements
+            .as_array()
+            .expect("movements")
+            .iter()
+            .find(|row| row["kind"] == "sale")
+            .expect("the sale's movement");
+        assert_eq!(sale["order_number"], 41);
+    }
+}
+
+// ---------------------------------------------------------------- the shift list runs newest first by shift number
+
+#[test]
+fn the_shift_list_puts_the_latest_shift_first_even_when_the_clock_was_a_day_ahead_for_an_earlier_one() {
+    let mut shop = Shop::new();
+    // Shift 1 runs while the PC clock is a day ahead.
+    shop.freeze_clock("2026-06-16T09:00:00.000000Z");
+    let first = shop.open_drawer("100.00");
+    shop.freeze_clock("2026-06-16T17:00:00.000000Z");
+    shop.call("register_close", json!({"id": first, "counted_total": "100.00"}))
+        .expect("close the first shift");
+
+    // The clock is put right before shift 2, so it opens earlier on the clock than shift 1.
+    shop.freeze_clock("2026-06-15T09:00:00.000000Z");
+    let second = shop.open_drawer("100.00");
+    shop.freeze_clock("2026-06-15T17:00:00.000000Z");
+    shop.call("register_close", json!({"id": second, "counted_total": "100.00"}))
+        .expect("close the second shift");
+
+    shop.freeze_clock("2026-06-15T18:00:00.000000Z");
+    let third = shop.open_drawer("100.00");
+
+    let sessions = shop
+        .call("register_sessions", json!({}))
+        .expect("register_sessions");
+    let order: Vec<i64> = sessions
+        .as_array()
+        .expect("sessions")
+        .iter()
+        .map(|row| row["id"].as_i64().expect("shift id"))
+        .collect();
+    assert_eq!(order, vec![third, second, first]);
+}

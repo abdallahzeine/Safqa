@@ -377,6 +377,7 @@ const registerMovement = z.strictObject({
   amount: storedMoney,
   reason: text,
   sale: nullableId,
+  order_number: orderNumber.nullable(),
   sale_payment: nullableId,
   debt_payment: nullableId,
   method: text,

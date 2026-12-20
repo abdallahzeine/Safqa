@@ -594,6 +594,9 @@ pub struct RegisterSummary {
     pub counted: Option<String>,
     pub difference: Option<String>,
 }
+/// `sale` is the sale's row, for anything that opens it. `order_number` is its receipt number, the
+/// one the owner sees on receipts and in History: the two differ after a restore. Both are empty
+/// for a movement with no sale.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct RegisterMovement {
     pub id: Id,
@@ -602,6 +605,7 @@ pub struct RegisterMovement {
     pub amount: Money,
     pub reason: String,
     pub sale: Option<Id>,
+    pub order_number: Option<u64>,
     pub sale_payment: Option<Id>,
     pub debt_payment: Option<Id>,
     pub method: String,

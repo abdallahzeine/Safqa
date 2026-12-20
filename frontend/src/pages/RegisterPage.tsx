@@ -408,7 +408,8 @@ export default function RegisterPage({ openPrinterSettings }: PrinterSettingsLin
                         <td className="font-bold">{money(m.amount)}</td>
                         {/* "#20" is isolated left-to-right, or the Arabic words before it draw it as "20#". */}
                         <td className="text-xs">{m.reason.replace(/#\d+/g, '⁦$&⁩') || '—'}</td>
-                        <td className="font-mono text-xs">{m.sale !== null ? `#${m.sale}` : '—'}</td>
+                        {/* The receipt number, not the sale's row number: the two differ after a restore. */}
+                        <td className="font-mono text-xs">{m.order_number !== null ? <bdi dir="ltr">#{m.order_number}</bdi> : '—'}</td>
                       </tr>
                     ))}
                   </tbody>

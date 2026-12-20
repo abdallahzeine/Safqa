@@ -12,10 +12,10 @@ use crate::{
     daily_backup::{self, CopyKind, Pruning, PruningWarnings},
     db::Paths,
     dto::{
-        CashKind, CashMovementCreate, CashMovementCreated, Id, MovementFilter, MovementKind,
-        OperationResult, PosUser, Receipt, RegisterClose, RegisterClosed, RegisterCountFix,
-        RegisterCountFixed, RegisterCurrent, RegisterMovement, RegisterOpen, RegisterOpened,
-        RegisterSession, RegisterStatus, RegisterSummary,
+        CashKind, CashMovementCreate, CashMovementCreated, Id, MAX_SAFE_ID, MovementFilter,
+        MovementKind, OperationResult, PosUser, Receipt, RegisterClose, RegisterClosed,
+        RegisterCountFix, RegisterCountFixed, RegisterCurrent, RegisterMovement, RegisterOpen,
+        RegisterOpened, RegisterSession, RegisterStatus, RegisterSummary,
     },
     error::{ApiError, Result},
     failure_log,
@@ -36,8 +36,14 @@ const SESSION_SELECT: &str = "SELECT s.id, s.status, s.opened_at, s.closed_at,
     FROM register_sessions s
     LEFT JOIN users opener ON opener.id = s.opened_by
     LEFT JOIN users closer ON closer.id = s.closed_by";
-const MOVEMENT_SELECT: &str = "SELECT id, session_id, kind, amount_cents, reason, sale_id,
-    sale_payment_id, debt_payment_id, method, created_by, occurred_at FROM register_movements";
+// Every condition and ordering added to this select must name its columns with the `m.` prefix:
+// the sales table has `id` and `occurred_at` too. The last column is the receipt number of the
+// movement's sale, which is not its row number after a restore.
+const MOVEMENT_SELECT: &str = "SELECT m.id, m.session_id, m.kind, m.amount_cents, m.reason,
+    m.sale_id, m.sale_payment_id, m.debt_payment_id, m.method, m.created_by, m.occurred_at,
+    sale.order_number
+    FROM register_movements m
+    LEFT JOIN sales sale ON sale.id = m.sale_id";
 
 #[derive(Serialize)]
 #[serde(untagged)]
@@ -668,7 +674,7 @@ pub fn cash_movement_create(
         |row| row.get(0),
     )?;
     let movement =
-        transaction.query_row(&format!("{MOVEMENT_SELECT} WHERE id = ?1"), [id], |row| {
+        transaction.query_row(&format!("{MOVEMENT_SELECT} WHERE m.id = ?1"), [id], |row| {
             Ok(project_movement(row))
         })??;
     let details = json!({
@@ -978,14 +984,14 @@ fn compose_receipt(
     Ok(text)
 }
 
+// Newest first by shift number, not by the PC clock: shifts run one at a time, so the highest id is
+// the latest shift whatever the clock said when it opened (see `last_counted_total`).
 pub fn sessions(store: &Store, session_id: &str) -> Result<Vec<RegisterSession>> {
     let (transaction, _) =
         store.authorized_transaction(session_id, TransactionBehavior::Deferred, Gate::Staff)?;
     let mut sessions = Vec::new();
     {
-        let mut statement = transaction.prepare(&format!(
-            "{SESSION_SELECT} ORDER BY s.opened_at DESC, s.id DESC"
-        ))?;
+        let mut statement = transaction.prepare(&format!("{SESSION_SELECT} ORDER BY s.id DESC"))?;
         let mut rows = statement.query([])?;
         while let Some(row) = rows.next()? {
             sessions.push(project_session(row)?);
@@ -1008,23 +1014,21 @@ pub fn movements(
     let shift_id = filter.session.map(Id::value);
     let query = match (actor.is_admin, shift_id.is_some()) {
         (true, true) => {
-            format!("{MOVEMENT_SELECT} WHERE session_id = ?1 ORDER BY occurred_at DESC, id DESC")
+            format!(
+                "{MOVEMENT_SELECT} WHERE m.session_id = ?1 ORDER BY m.occurred_at DESC, m.id DESC"
+            )
         }
-        (true, false) => format!("{MOVEMENT_SELECT} ORDER BY occurred_at DESC, id DESC"),
-        (false, true) => "SELECT m.id, m.session_id, m.kind, m.amount_cents, m.reason, m.sale_id, \
-             m.sale_payment_id, m.debt_payment_id, m.method, m.created_by, m.occurred_at \
-             FROM register_movements m \
-             JOIN register_sessions s ON s.id = m.session_id \
+        (true, false) => format!("{MOVEMENT_SELECT} ORDER BY m.occurred_at DESC, m.id DESC"),
+        (false, true) => format!(
+            "{MOVEMENT_SELECT} JOIN register_sessions s ON s.id = m.session_id \
              WHERE m.session_id = ?1 AND s.status = 'closed' \
              ORDER BY m.occurred_at DESC, m.id DESC"
-            .to_owned(),
-        (false, false) => "SELECT m.id, m.session_id, m.kind, m.amount_cents, m.reason, m.sale_id, \
-             m.sale_payment_id, m.debt_payment_id, m.method, m.created_by, m.occurred_at \
-             FROM register_movements m \
-             JOIN register_sessions s ON s.id = m.session_id \
+        ),
+        (false, false) => format!(
+            "{MOVEMENT_SELECT} JOIN register_sessions s ON s.id = m.session_id \
              WHERE s.status = 'closed' \
              ORDER BY m.occurred_at DESC, m.id DESC"
-            .to_owned(),
+        ),
     };
     let mut movements = Vec::new();
     {
@@ -1136,6 +1140,13 @@ fn project_movement(row: &Row<'_>) -> Result<RegisterMovement> {
         "cash_out" => MovementKind::CashOut,
         _ => return Err(storage_error()),
     };
+    let sale = optional_id(row, 5)?;
+    // A movement with a sale has that sale's receipt number; one with none has neither.
+    let order_number = match (sale, row.get::<_, Option<i64>>(11)?) {
+        (None, None) => None,
+        (Some(_), Some(number)) if (1..=MAX_SAFE_ID).contains(&number) => Some(number as u64),
+        _ => return Err(storage_error()),
+    };
     Ok(RegisterMovement {
         id: Id::new(row.get(0)?).map_err(|_| storage_error())?,
         session: Id::new(row.get(1)?).map_err(|_| storage_error())?,
@@ -1144,7 +1155,8 @@ fn project_movement(row: &Row<'_>) -> Result<RegisterMovement> {
             .and_then(Money::positive)
             .map_err(|_| storage_error())?,
         reason: row.get(4)?,
-        sale: optional_id(row, 5)?,
+        sale,
+        order_number,
         sale_payment: optional_id(row, 6)?,
         debt_payment: optional_id(row, 7)?,
         method: row.get(8)?,
