@@ -1118,7 +1118,7 @@ fn manual_print_all_documents_to_pdf() {
     use std::{collections::BTreeMap, fs, thread, time::Duration};
 
     use safqa::{
-        auth_commands, document_read,
+        dispatch, document_read,
         documents::Doc,
         dto::{DocumentKind, DocumentRequest, Id, SettingsSave},
         printer::{JOB_WATCH_LIMIT, PrintRun, PrinterPort, WinPrinter},
@@ -1206,12 +1206,15 @@ fn manual_print_all_documents_to_pdf() {
     let paths = shop.paths.clone();
     shop.stop();
     let mut store = Store::startup(paths);
-    let session = auth_commands::auth_login(
+    let session = dispatch::execute(
         &mut store,
+        "auth_login",
         json!({"input": {"username": OWNER, "password": OWNER_PASSWORD}}),
     )
-    .expect("owner login")
-    .session_id;
+    .expect("owner login")["session_id"]
+        .as_str()
+        .expect("session id")
+        .to_owned();
 
     let document =
         |kind: DocumentKind, id: Option<i64>, customer: Option<&str>, preset: Option<Preset>| {

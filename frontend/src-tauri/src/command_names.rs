@@ -1,4 +1,5 @@
-// One inventory drives the manifest, handler registration and availability report.
+// One inventory drives the manifest, handler registration, the command functions in `commands.rs`
+// and the availability report.
 macro_rules! with_commands {
     ($consumer:ident) => {
         $consumer! {

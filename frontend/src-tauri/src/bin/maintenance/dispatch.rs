@@ -4,7 +4,6 @@ use safqa::{
     development,
     dto::{self, Login, Reference, SaleCreate},
     error::{ApiError, Result},
-    operation_commands, sales_commands,
     state::Store,
 };
 use serde_json::{Value, json};
@@ -82,19 +81,16 @@ impl Command {
         let session_id = auth::login(&mut store, &login)?.session_id;
         drop(login);
         let body = json!({"request": {"session_id": session_id, "input": input}});
-        let result = match self {
+        match self {
             Self::SaleCreate => {
                 if checkout_fault::is_armed(&store.paths.root, &guarded.file)? {
                     let database = store.database.as_ref().ok_or_else(ApiError::internal)?;
                     checkout_fault::install(&database.connection)?;
                 }
-                serde_json::to_value(sales_commands::sale_create(&store, body, &mut None)?)
+                safqa::dispatch::execute(&mut store, "sale_create", body)
             }
-            Self::OperationLookup => {
-                serde_json::to_value(operation_commands::operation_lookup(&store, body)?)
-            }
-        };
-        result.map_err(|_| ApiError::internal())
+            Self::OperationLookup => safqa::dispatch::execute(&mut store, "operation_lookup", body),
+        }
     }
 }
 

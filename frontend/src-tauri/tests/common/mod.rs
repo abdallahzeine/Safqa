@@ -1,23 +1,23 @@
 //! The `Shop` test helper.
 //!
 //! A test talks to the app exactly like the desktop window does: it sends the same
-//! JSON to the same `*_commands.rs` functions that `src/commands.rs` calls, and gets
-//! the same JSON back. Every `Shop` lives in its own temporary folder, so a test can
-//! never touch real shop data.
+//! JSON through `dispatch::execute`, the one table `src/commands.rs` also runs, and gets
+//! the same JSON back. The commands in `dispatch::NOT_ROUTED` are the exceptions: the window
+//! opens a dialog or the printer in the middle of them, so `Shop` has a helper for each.
+//! Every `Shop` lives in its own temporary folder, so a test can never touch real shop data.
 #![allow(dead_code)]
 
 use safqa::{
-    audit_commands, auth_commands, candidate, catalog_commands,
+    candidate,
+    command_inventory::COMMANDS,
     daily_backup::{DailyBackup, ensure_daily_backup},
     db::Paths,
-    debt_commands, document_commands,
+    dispatch,
     dto::{self, Empty, PublicEnvelope},
     error::{ApiError, Result as ApiResult},
-    failure_log,
     maintenance_commands::{self, RestorePreparation},
-    operation_commands, print_commands,
+    print_commands,
     printer::{FakePrinter, PrintLimits},
-    register_commands, report_commands, sales_commands, settings_commands, staff_commands,
     state::Store,
     time::{UtcMicros, set_test_now},
 };
@@ -376,81 +376,15 @@ impl Shop {
             .store
             .as_mut()
             .expect("the shop is stopped; call start() first");
-        // This is the same mapping as src/commands.rs, minus Tauri.
         match name {
-            "auth_login" => reply(auth_commands::auth_login(store, body)),
-            "auth_me" => reply(auth_commands::auth_me(store, body)),
-            "auth_logout" => reply(auth_commands::auth_logout(store, body)),
-            "auth_change_password" => reply(auth_commands::auth_change_password(store, body)),
-            "auth_reset_password" => reply(auth_commands::auth_reset_password(store, body)),
-            "auth_activity" => reply(auth_commands::auth_activity(store, body)),
-            "auth_lock" => reply(auth_commands::auth_lock(store, body)),
-            "auth_unlock" => reply(auth_commands::auth_unlock(store, body)),
-            "auth_recover" => reply(auth_commands::auth_recover(store, body)),
-            "recovery_code_get" => reply(auth_commands::recovery_code_get(store, body)),
-            "recovery_code_create" => reply(auth_commands::recovery_code_create(store, body)),
-            "users_list" => reply(staff_commands::users_list(store, body)),
-            "user_create" => reply(staff_commands::user_create(store, body)),
-            "user_update" => reply(staff_commands::user_update(store, body)),
-            "products_list" => reply(catalog_commands::products_list(store, body)),
-            "variants_list" => reply(catalog_commands::variants_list(store, body)),
-            "product_save" => reply(catalog_commands::product_save(store, body)),
-            "product_set_active" => reply(catalog_commands::product_set_active(store, body)),
-            "product_delete" => reply(catalog_commands::product_delete(store, body)),
-            "variant_delete" => reply(catalog_commands::variant_delete(store, body)),
-            "settings_get" => reply(settings_commands::settings_get(store, body)),
-            "settings_save" => reply(settings_commands::settings_save(store, body)),
-            "audit_list" => reply(audit_commands::audit_list(store, body)),
-            "sales_list" => reply(sales_commands::sales_list(store, body)),
-            "sale_create" => reply(sales_commands::sale_create(store, body)),
-            "sale_return" => reply(sales_commands::sale_return(store, body)),
-            "sale_cancel" => reply(sales_commands::sale_cancel(store, body)),
-            "debts_list" => reply(debt_commands::debts_list(store, body)),
-            "debt_get" => reply(debt_commands::debt_get(store, body)),
-            "debt_create" => reply(debt_commands::debt_create(store, body)),
-            "debt_update" => reply(debt_commands::debt_update(store, body)),
-            "debt_delete" => reply(debt_commands::debt_delete(store, body)),
-            "debt_payment_create" => reply(debt_commands::debt_payment_create(store, body)),
-            "customer_payment_create" => reply(debt_commands::customer_payment_create(store, body)),
-            "debts_outstanding" => reply(debt_commands::debts_outstanding(store, body)),
-            "customer_ledger" => reply(debt_commands::customer_ledger(store, body)),
-            "customers_list" => reply(safqa::customers::customers_list(store, body)),
-            "customer_create" => reply(safqa::customers::customer_create(store, body)),
-            "customer_update" => reply(safqa::customers::customer_update(store, body)),
-            "customer_merge" => reply(safqa::customers::customer_merge(store, body)),
-            "debt_payment_move" => reply(safqa::customers::debt_payment_move(store, body)),
-            "debt_payment_reverse" => reply(safqa::customers::debt_payment_reverse(store, body)),
-            "register_current" => reply(register_commands::register_current(store, body)),
-            "register_sessions" => reply(register_commands::register_sessions(store, body)),
-            "register_movements" => reply(register_commands::register_movements(store, body)),
-            "register_open" => reply(register_commands::register_open(store, body)),
-            "register_close" => reply(register_commands::register_close(store, body)),
-            "register_count_fix" => reply(register_commands::register_count_fix(store, body)),
-            "cash_movement_create" => reply(register_commands::cash_movement_create(store, body)),
-            "payments_history" => reply(report_commands::payments_history(store, body)),
-            "sales_report" => reply(report_commands::sales_report(store, body)),
-            "document_image" => reply(document_commands::document_image(store, body)),
-            "printers_list" => reply(print_commands::printers_list(store, body)),
             // Like the window: read under the Store, then print without it.
             "print_document" => {
                 reply(print_commands::print_prepare(store, body).and_then(|job| job.send()))
             }
-            "operation_lookup" => reply(operation_commands::operation_lookup(store, body)),
-            "pending_operations_load" => {
-                reply(operation_commands::pending_operations_load(store, body))
-            }
-            "pending_operations_save" => {
-                reply(operation_commands::pending_operations_save(store, body))
-            }
+            // The window answers this one without the Store lock.
             "app_status" => {
                 reply(dto::decode::<PublicEnvelope<Empty>>(body).and_then(|_| store.status()))
             }
-            "recovery_retry" => reply(
-                dto::decode::<PublicEnvelope<Empty>>(body).and_then(|_| store.recovery_retry()),
-            ),
-            "setup_create" => reply(maintenance_commands::setup_create(store, body)),
-            "import_apply" => reply(maintenance_commands::import_apply(store, body)),
-            "backup_location_get" => reply(maintenance_commands::backup_location_get(store, body)),
             "backup_location_set" => {
                 match maintenance_commands::backup_location_begin(store, body)? {
                     None => reply(Ok(None::<String>)),
@@ -459,22 +393,25 @@ impl Shop {
                     }
                 }
             }
-            "daily_copies_list" => reply(maintenance_commands::daily_copies_list(store, body)),
-            "failure_log_list" => reply(failure_log::failure_log_list(store, body)),
             "restore_prepare" => match maintenance_commands::restore_prepare_begin(store, body)? {
                 RestorePreparation::DailyCopy(candidate) => reply(Ok(candidate)),
                 RestorePreparation::PickFile(_) => {
                     panic!("use shop.restore_prepare_from for the file dialog")
                 }
             },
-            "restore_apply" => reply(maintenance_commands::restore_apply(store, body)),
-            "candidate_discard" => reply(maintenance_commands::candidate_discard(store, body)),
             // These open a file dialog in the real window, so a test uses a helper that
             // picks the file itself: backup_to or import_prepare_from.
             "import_prepare" | "backup_create" => {
                 panic!("{name} opens a file dialog: use shop.backup_to or shop.import_prepare_from")
             }
-            other => panic!("unknown command: {other}"),
+            other => {
+                assert!(COMMANDS.contains(&other), "unknown command: {other}");
+                assert!(
+                    !dispatch::NOT_ROUTED.contains(&other),
+                    "{other} is written by hand in the window: give Shop a helper for it"
+                );
+                dispatch::execute(store, other, body)
+            }
         }
     }
 

@@ -1,7 +1,9 @@
-//! Print commands: list the printers, and send a document to one.
+//! Printing: list the printers, and send a document to one.
 //!
 //! Printing never changes shop data: it reads the document and the printer settings in one
-//! snapshot, then draws and prints with the Store already released.
+//! snapshot, then draws and prints with the Store already released. `print_document` is
+//! therefore two steps (`print_prepare` under the Store, then `PrintJob::send`), which is why
+//! `dispatch::execute` does not route it.
 #![cfg(windows)]
 
 use std::{
@@ -18,7 +20,7 @@ use crate::{
     db::Paths,
     document_read,
     documents::Doc,
-    dto::{self, AuthEnvelope, DocumentRequest, Empty, Printed, PrinterInfo},
+    dto::{self, AuthEnvelope, DocumentRequest, Printed, PrinterInfo},
     error::Result,
     failure_log,
     printer::{PrintLimits, PrintRun, PrinterPort, print_failed, printer_timeout},
@@ -71,9 +73,8 @@ impl PrintJob {
 }
 
 /// The printers on this PC. Only the owner picks the shop's printer.
-pub fn printers_list(store: &Store, body: Value) -> Result<Vec<PrinterInfo>> {
-    let request = dto::decode::<AuthEnvelope<Empty>>(body)?.request;
-    let generation = store.generation(&request.session_id)?;
+pub fn printers_list(store: &Store, session_id: &str) -> Result<Vec<PrinterInfo>> {
+    let generation = store.generation(session_id)?;
     store.authorize(&generation, Gate::Admin)?;
     store.printer.list()
 }

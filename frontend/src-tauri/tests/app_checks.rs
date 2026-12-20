@@ -3,7 +3,7 @@
 mod common;
 
 use common::{OWNER_PASSWORD, Shop, customer_payment_input, sale_input};
-use safqa::command_inventory::COMMANDS;
+use safqa::{command_inventory::COMMANDS, db::Paths, dispatch, state::Store};
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -20,18 +20,68 @@ const DATASET_EPOCH: &str = "0b6f1d2e-3c4a-4b5d-8e9f-a1b2c3d4e5f6";
 const RECOVERY_CODE: &str = "7K3M-0QX9-B2RT-H8VW";
 const SESSION_ID: &str = "7d1c9e52-3b4a-4f60-8a1d-5e2f9c0b7a34";
 
+/// The window registers `commands::<name>` for every name in `command_names.rs`, and
+/// `commands.rs` writes the function of every routed name from that same list. So the only
+/// `#[tauri::command]` functions written by hand are the ones `dispatch` does not route.
 #[test]
-fn every_tauri_command_attribute_is_one_named_command() {
+fn every_tauri_command_comes_from_the_inventory_or_is_hand_written_and_not_routed() {
+    assert!(
+        include_str!("../src/lib.rs").contains("command_names::with_commands!(desktop_handler)")
+    );
     let source = include_str!("../src/commands.rs");
-    let handlers: Vec<&str> = source
+    assert!(source.contains("command_names::with_commands!(routed_commands)"));
+    let mut hand_written: Vec<&str> = source
         .split("#[tauri::command]")
         .skip(1)
         .map(|after| {
             let signature = after.split('(').next().unwrap();
             signature.split_whitespace().last().unwrap()
         })
+        // The macro that writes the routed commands has the one attribute of its own.
+        .filter(|name| *name != "$name")
         .collect();
-    assert_eq!(handlers, COMMANDS);
+    hand_written.sort_unstable();
+    let mut not_routed = dispatch::NOT_ROUTED.to_vec();
+    not_routed.sort_unstable();
+    assert_eq!(hand_written, not_routed);
+}
+
+/// Every name in the inventory is either routed by `dispatch::execute` or listed as hand-written.
+/// A routed command decodes its body before it touches the Store, so a body that is not a JSON
+/// object is refused as `validation` on `input`; a name the table does not know answers `internal`.
+#[test]
+fn dispatch_routes_every_command_it_does_not_list_as_hand_written() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut store = Store::startup(Paths::app_local(folder.path().to_path_buf()));
+    for name in COMMANDS {
+        let hand_written = dispatch::NOT_ROUTED.contains(name);
+        for body in [Value::Null, json!([]), json!("input"), json!(7)] {
+            let refused = dispatch::execute(&mut store, name, body).unwrap_err();
+            if hand_written {
+                assert_eq!(
+                    refused.code, "internal",
+                    "{name} is hand-written, not routed"
+                );
+            } else {
+                assert_eq!(
+                    refused.code, "validation",
+                    "{name} is not routed by dispatch"
+                );
+                assert_eq!(
+                    serde_json::to_value(&refused).unwrap()["fields"]["input"][0],
+                    "Invalid command input.",
+                    "{name}"
+                );
+            }
+        }
+    }
+    assert!(
+        dispatch::NOT_ROUTED
+            .iter()
+            .all(|name| COMMANDS.contains(name))
+    );
+    let unknown = dispatch::execute(&mut store, "no_such_command", json!({})).unwrap_err();
+    assert_eq!(unknown.code, "internal");
 }
 
 fn golden_path() -> PathBuf {

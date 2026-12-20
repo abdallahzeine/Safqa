@@ -1,13 +1,14 @@
-//! Strict JSON boundaries shared by native callers and the Tauri adapters.
-//! Hold Store for decoding/services, releasing it between selection begin/complete.
+//! The commands that open a native file dialog. Each runs in three steps: a `*_begin` under the
+//! Store, the dialog with the Store released, and a `complete_*` under the Store again. That is
+//! why `dispatch::execute` does not route them.
 #![cfg(windows)]
 
 use crate::{
     backup, candidate,
     db::{Identity, Paths},
-    dto::{self, AppStatus, PublicEnvelope},
+    dto::{self, PublicEnvelope},
     error::{ApiError, Result},
-    settings, setup,
+    settings,
     state::{Gate, Generation, Store},
     time::UtcMicros,
 };
@@ -110,9 +111,8 @@ fn revalidate_selection<'a>(
     Ok(database)
 }
 
-pub fn backup_location_get(store: &Store, body: Value) -> Result<Option<String>> {
-    let request = dto::decode::<dto::AuthEnvelope<dto::Empty>>(body)?.request;
-    store.authorize(&store.generation(&request.session_id)?, Gate::Admin)?;
+pub fn backup_location_get(store: &Store, session_id: &str) -> Result<Option<String>> {
+    store.authorize(&store.generation(session_id)?, Gate::Admin)?;
     Ok(crate::daily_backup::second_location(&store.paths)?
         .and_then(|path| path.into_os_string().into_string().ok()))
 }
@@ -153,11 +153,6 @@ pub fn import_prepare_begin(
     candidate::begin_legacy_import_selection(store, input.language)
 }
 
-pub fn daily_copies_list(store: &Store, body: Value) -> Result<Vec<dto::DailyCopy>> {
-    let input = dto::decode::<PublicEnvelope<dto::DailyCopiesList>>(body)?.input;
-    candidate::list_daily_copies(store, input.session_id.as_deref())
-}
-
 pub enum RestorePreparation {
     PickFile(candidate::RestoreSelection),
     DailyCopy(dto::Candidate),
@@ -173,36 +168,4 @@ pub fn restore_prepare_begin(store: &mut Store, body: Value) -> Result<RestorePr
         None => candidate::begin_restore_selection(store, session_id, input.language)
             .map(RestorePreparation::PickFile),
     }
-}
-
-pub fn setup_create(store: &mut Store, body: Value) -> Result<dto::SetupCreated> {
-    let input = dto::decode::<PublicEnvelope<dto::SetupCreate>>(body)?.input;
-    setup::setup_create(store, &input)
-}
-
-pub fn import_apply(store: &mut Store, body: Value) -> Result<AppStatus> {
-    let input = dto::decode::<PublicEnvelope<dto::ImportApply>>(body)?.input;
-    candidate::apply_legacy_import(
-        store,
-        &input.candidate_id,
-        Some(&input.username),
-        Some(&input.password),
-    )
-}
-
-pub fn restore_apply(store: &mut Store, body: Value) -> Result<AppStatus> {
-    let input = dto::decode::<PublicEnvelope<dto::RestoreApply>>(body)?.input;
-    candidate::apply_restore(
-        store,
-        &input.candidate_id,
-        input.session_id.as_deref(),
-        input.username.as_deref(),
-        input.password.as_deref(),
-        input.confirm_staff_changes,
-    )
-}
-
-pub fn candidate_discard(store: &mut Store, body: Value) -> Result<()> {
-    let input = dto::decode::<PublicEnvelope<dto::CandidateDiscard>>(body)?.input;
-    candidate::discard_candidate(store, &input.candidate_id, input.session_id.as_deref())
 }

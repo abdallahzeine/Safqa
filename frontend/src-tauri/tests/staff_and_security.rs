@@ -276,11 +276,11 @@ fn a_cashier_cannot_manage_staff_or_read_audit_and_a_disabled_cashier_stays_lock
 #[test]
 fn queued_owner_work_loses_authority_after_the_session_rotates() {
     use safqa::{
-        auth_commands, data_root,
+        data_root,
         db::Paths,
+        dispatch,
         dto::{AppStatus, Empty},
         migrations::SCHEMA_VERSION,
-        settings_commands,
         state::{AppState, Gate, Store},
     };
 
@@ -318,14 +318,15 @@ fn queued_owner_work_loses_authority_after_the_session_rotates() {
         );
         let owner = state
             .blocking(|store| {
-                auth_commands::auth_login(
+                dispatch::execute(
                     store,
+                    "auth_login",
                     json!({"input": {"username": OWNER, "password": OWNER_PASSWORD}}),
                 )
             })
             .await
             .unwrap();
-        let old = owner.session_id.to_string();
+        let old = owner["session_id"].as_str().unwrap().to_owned();
         let generation = state
             .blocking({
                 let old = old.clone();
@@ -335,8 +336,9 @@ fn queued_owner_work_loses_authority_after_the_session_rotates() {
             .unwrap();
         let changed = state
             .blocking(move |store| {
-                auth_commands::auth_change_password(
+                dispatch::execute(
                     store,
+                    "auth_change_password",
                     json!({"request": {
                         "session_id": old,
                         "input": {"current": OWNER_PASSWORD, "new_password": "morning9"}
@@ -345,13 +347,14 @@ fn queued_owner_work_loses_authority_after_the_session_rotates() {
             })
             .await
             .unwrap();
-        assert_eq!(changed.user.username, OWNER);
+        assert_eq!(changed["user"]["username"], OWNER);
         let stale = state
             .authenticated(generation, Gate::Admin, move |store, _| {
-                settings_commands::settings_save(
+                dispatch::execute(
                     store,
+                    "settings_save",
                     json!({"request": {
-                        "session_id": changed.session_id,
+                        "session_id": changed["session_id"],
                         "input": {"values": {"shop_name": "Should never be saved"}}
                     }}),
                 )
@@ -363,26 +366,29 @@ fn queued_owner_work_loses_authority_after_the_session_rotates() {
     drop(state);
 
     let mut reopened = Store::startup(paths);
-    let session = auth_commands::auth_login(
+    let session = dispatch::execute(
         &mut reopened,
+        "auth_login",
         json!({
             "input": {"username": OWNER, "password": "morning9"}
         }),
     )
     .unwrap();
-    let settings = settings_commands::settings_get(
-        &reopened,
+    let settings = dispatch::execute(
+        &mut reopened,
+        "settings_get",
         json!({
-            "request": {"session_id": session.session_id, "input": {}}
+            "request": {"session_id": session["session_id"], "input": {}}
         }),
     )
     .unwrap();
     assert_eq!(
         settings
-            .iter()
-            .find(|setting| setting.key == "shop_name")
+            .as_array()
             .unwrap()
-            .value,
+            .iter()
+            .find(|setting| setting["key"] == "shop_name")
+            .unwrap()["value"],
         "Test"
     );
 }

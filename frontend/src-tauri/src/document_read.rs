@@ -1,6 +1,7 @@
 //! Read what one document needs in a single snapshot, then build it (see `documents.rs`).
 #![cfg(windows)]
 
+use base64::{Engine, engine::general_purpose::STANDARD};
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior};
 
 use crate::{
@@ -10,14 +11,14 @@ use crate::{
         self, Doc, PaidDebt, PaymentReceipt, ReceiptBalance, ReceiptSale, ReturnReceipt, ShopText,
     },
     dto::{
-        CustomerPaymentCreated, DocumentKind, DocumentRequest, Id, Language, Method,
+        CustomerPaymentCreated, DocumentImage, DocumentKind, DocumentRequest, Id, Language, Method,
         OperationResult, RegisterStatus, ReportInput, Sale,
     },
     error::{ApiError, Result},
     money::Money,
     operations, receipt_texts,
     register::{session_with_summary, validate_reference},
-    render::Paper,
+    render::{self, Paper},
     reports::report_for,
     sales::read_sale,
     settings::{self, ShopSettings},
@@ -74,6 +75,34 @@ pub fn document_for_render_with<T>(
         },
         extra,
     ))
+}
+
+/// The preview of one document: the paper drawn from it, and the lines it was drawn from, read
+/// and built once.
+pub fn document_image(
+    store: &Store,
+    session_id: &str,
+    input: &DocumentRequest,
+    now: UtcMicros,
+) -> Result<DocumentImage> {
+    let (renderable, ()) = document_for_render_with(store, session_id, input, now, |_| Ok(()))?;
+    let image = render::render_doc(&renderable.doc, renderable.paper, renderable.rtl);
+    Ok(DocumentImage {
+        width: image.width,
+        height: image.height,
+        bits: encode_bits(&image.bits)?,
+        doc: renderable.doc,
+    })
+}
+
+fn encode_bits(bits: &[u8]) -> Result<String> {
+    let length = base64::encoded_len(bits.len(), true).ok_or_else(ApiError::internal)?;
+    let mut encoded = vec![0; length];
+    let written = STANDARD
+        .encode_slice(bits, &mut encoded)
+        .map_err(|_| ApiError::internal())?;
+    encoded.truncate(written);
+    String::from_utf8(encoded).map_err(|_| ApiError::internal())
 }
 
 /// The document `input` names, plus whatever `also` reads in the same snapshot, given the shop's
