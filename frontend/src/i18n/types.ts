@@ -262,6 +262,8 @@ export interface Strings {
     deleteBlocked: string;
     invalidPrice: string;
     amountExceeds: string;
+    /** A typed payment above the most one payment can be. `{amount}` is that largest amount. */
+    paymentTooLarge: string;
     fieldRequired: string;
     debtCashMissed: string;
     forbidden: string;
@@ -595,6 +597,8 @@ export interface Strings {
     saleLinkedAmount: string;
     checking: string;
     invalidAmount: string;
+    /** Under the amount box after "Pay all" filled the largest one payment can be. `{amount}` is that largest amount. */
+    payInFullCapped: string;
     /** The notice after a customer payment is saved. `{amount}` is what was paid. */
     paymentSaved: string;
     printReceipt: string;

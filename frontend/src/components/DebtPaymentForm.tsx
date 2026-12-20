@@ -1,6 +1,7 @@
 import { useId, useState, type FormEvent } from 'react';
 import { useLanguage } from '../i18n/useLanguage';
-import { parsePaymentAmount, wireToCents } from '../utils/money';
+import { formatCents } from '../utils/format';
+import { formatWire, MAX_CENTS, parsePaymentAmount, wireToCents } from '../utils/money';
 import { Button, Choice, Field } from './ui';
 
 export type DebtPayMethod = 'cash' | 'card';
@@ -15,26 +16,39 @@ type DebtPaymentFormProps = {
 };
 
 export default function DebtPaymentForm({ balance, busy, checking, canWrite, onSubmit, onClose }: DebtPaymentFormProps) {
-  const { t } = useLanguage();
+  const { t, lang, currency } = useLanguage();
   const errorId = useId();
   const [amount, setAmount] = useState('');
+  // True from "Pay all" filling the most one payment can be, until the amount is changed.
+  const [cappedNote, setCappedNote] = useState(false);
   const [method, setMethod] = useState<DebtPayMethod>('cash');
   const [serverError, setServerError] = useState<string | null>(null);
   const cents = parsePaymentAmount(amount);
   const balanceCents = wireToCents(balance);
+  // A customer's balance can pass MAX_CENTS, but Rust refuses one payment above it, so the form never sends one.
+  const largestPayment = formatCents(MAX_CENTS, lang, currency);
   const amountError = amount.trim() === '' ? null
     : cents === null || cents === 0 ? t.debts.invalidAmount
-      : cents > balanceCents ? t.messages.amountExceeds : null;
+      : cents > balanceCents ? t.messages.amountExceeds
+        : cents > MAX_CENTS ? t.messages.paymentTooLarge.replace('{amount}', largestPayment) : null;
   const fieldError = serverError ?? amountError;
 
   function changeAmount(value: string) {
     setAmount(value);
+    setCappedNote(false);
+    setServerError(null);
+  }
+
+  function payInFull() {
+    const capped = balanceCents > MAX_CENTS;
+    setAmount(capped ? formatWire(MAX_CENTS) : balance);
+    setCappedNote(capped);
     setServerError(null);
   }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!canWrite || busy || amountError || cents === null || cents <= 0 || cents > balanceCents) return;
+    if (!canWrite || busy || amountError || cents === null || cents <= 0 || cents > balanceCents || cents > MAX_CENTS) return;
     setServerError(null);
     const error = await onSubmit(cents, method);
     if (error) setServerError(error);
@@ -51,9 +65,10 @@ export default function DebtPaymentForm({ balance, busy, checking, canWrite, onS
                 className={`input join-item w-full min-w-0 ${fieldError ? 'input-error' : ''}`}
                 value={amount} onChange={(event) => changeAmount(event.target.value)}
               />
-              <Button className="join-item btn-outline" onClick={() => changeAmount(balance)}>{t.actions.payInFull}</Button>
+              <Button className="join-item btn-outline" onClick={payInFull}>{t.actions.payInFull}</Button>
             </div>
             {fieldError && <p id={errorId} className="text-xs text-error">{fieldError}</p>}
+            {cappedNote && <p role="status" className="text-xs">{t.debts.payInFullCapped.replace('{amount}', largestPayment)}</p>}
           </Field>
           <Choice value={method} itemClass="" onChange={(nextMethod) => {
             setMethod(nextMethod);

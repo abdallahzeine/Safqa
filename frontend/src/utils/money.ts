@@ -37,7 +37,10 @@ export function parseMoney(text: string): number | null {
   return cents !== null && cents <= MAX_CENTS ? cents : null
 }
 
-/** Typed payment text to safe-integer cents (a customer's total may exceed MAX_CENTS). */
+/**
+ * Typed payment text to safe-integer cents. A customer's total may exceed MAX_CENTS, so this does not
+ * cap it; one payment may not, and DebtPaymentForm checks that.
+ */
 export function parsePaymentAmount(text: string): number | null {
   return parseTypedCents(text)
 }
