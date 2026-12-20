@@ -1,6 +1,7 @@
 import { beforeEach, expect, test, vi } from 'vitest'
 
 vi.mock('@tauri-apps/api/core', () => import('../test/fakeInvoke'))
+import { savedPayment } from '../test/customerPayments'
 import { fake } from '../test/fakeInvoke'
 import { fileStorage, storageFile } from '../test/fileStorage'
 import { memoryStorage } from '../test/memoryStorage'
@@ -163,7 +164,25 @@ test('a lost reply throws outcome_unknown and the request stays stored', async (
   expect(storedReferences(storage)).toEqual([REFERENCE])
 })
 
-test('checkout recovers an unreadable sale reply when lookup locates the exact reference', async () => {
+test('a saved write is returned as saved, with no lookup', async () => {
+  const recorder = createRecorder(owner, memoryStorage())
+  fake.reply('sale_create', created)
+
+  await expect(runWithRecovery(recorder, 'sale_create', saleInput)).resolves.toEqual({ state: 'saved', result: created })
+  expect(fake.calls('operation_lookup')).toEqual([])
+})
+
+test('a refusal is thrown as it is, with no lookup', async () => {
+  const recorder = createRecorder(owner, memoryStorage())
+  fake.fail('sale_create', priceChanged)
+
+  const error = await runWithRecovery(recorder, 'sale_create', saleInput).then(() => null, (reason: unknown) => reason)
+
+  expect(apiErrorCode(error)).toBe('price_changed')
+  expect(fake.calls('operation_lookup')).toEqual([])
+})
+
+test('checkout recovers an unreadable sale reply with the saved sale from one lookup', async () => {
   const storage = memoryStorage()
   const recorder = createRecorder(owner, storage)
   fake.reply('sale_create', { ...created, sale: { ...created.sale, total: '10.0' } })
@@ -171,9 +190,28 @@ test('checkout recovers an unreadable sale reply when lookup locates the exact r
   const checking = vi.fn()
 
   await expect(runWithRecovery(recorder, 'sale_create', saleInput, checking))
-    .resolves.toEqual({ state: 'recovered' })
+    .resolves.toEqual({ state: 'recovered', result: foundAgain })
   expect(checking).toHaveBeenCalledTimes(1)
   expect(fake.calls('operation_lookup')).toEqual([lookupCall])
+  expect(storedReferences(storage)).toEqual([])
+})
+
+test('a lost reply for a customer payment is recovered with the saved payment from one lookup', async () => {
+  const storage = memoryStorage()
+  const recorder = createRecorder(owner, storage)
+  const input = { client_reference: REFERENCE, customer_id: idSchema.parse(7), amount: '80.00', method: 'cash' as const }
+  const saved = savedPayment({ duplicate: true })
+  fake.lose('customer_payment_create')
+  fake.reply('operation_lookup', { state: 'committed', command: 'customer_payment_create', result: saved })
+
+  await expect(runWithRecovery(recorder, 'customer_payment_create', input))
+    .resolves.toEqual({ state: 'recovered', result: saved })
+  expect(fake.calls('operation_lookup')).toEqual([{
+    request: {
+      session_id: SESSION,
+      input: { client_reference: REFERENCE, command: 'customer_payment_create', request: input },
+    },
+  }])
   expect(storedReferences(storage)).toEqual([])
 })
 
@@ -230,7 +268,7 @@ test('a request the banner already found saved is still recovered', async () => 
   fake.reply('operation_lookup', { state: 'committed', command: 'sale_create', result: foundAgain })
 
   await expect(runWithRecovery(recorder, 'sale_create', saleInput))
-    .resolves.toEqual({ state: 'recovered' })
+    .resolves.toEqual({ state: 'recovered', result: foundAgain })
   expect(storedReferences(storage)).toEqual([])
 })
 

@@ -1,7 +1,6 @@
 import { useCallback, useMemo, useState } from 'react';
 import { X } from 'lucide-react';
-import { api, apiErrorCode, errorMessage, type Product } from '../api/client';
-import { DesktopInvokeError } from '../api/desktopInvoke';
+import { api, apiErrorCode, backendError, errorMessage, type Product } from '../api/client';
 import { useAuth } from '../auth/AuthContext';
 import { Banner } from '../components/Banner';
 import { useBanner } from '../components/useBanner';
@@ -27,9 +26,6 @@ import {
 type OrderingKey = 'name' | 'price' | 'created_at';
 type Ordering = OrderingKey | `-${OrderingKey}`;
 
-// Unicode isolates (FSI, PDI): keep a name in its own direction inside a sentence of the other language.
-const NAME_START = String.fromCharCode(0x2068);
-const NAME_END = String.fromCharCode(0x2069);
 // The longest product name Rust accepts.
 const MAX_NAME_LENGTH = 80;
 
@@ -40,30 +36,20 @@ const emptyForm = (): ProductForm => ({ id: null, name: '', category: '', is_act
 
 /** The sold sizes Rust refused to drop, from a `protected_history` reply. Empty for any other error. */
 function protectedVariantIds(err: unknown): number[] {
-  if (!(err instanceof DesktopInvokeError)) return [];
-  const { failure } = err;
-  if (failure.kind !== 'backend' || failure.error.code !== 'protected_history') return [];
-  return failure.error.details?.variant_ids ?? [];
+  const error = backendError(err);
+  return error?.code === 'protected_history' ? (error.details?.variant_ids ?? []) : [];
 }
 
-/** The message for a name Rust refused (`duplicate_name`, `name_too_long`). Null for any other error. */
-function nameRefusal(err: unknown, texts: { duplicate_name: string; name_too_long: string }): string | null {
-  if (!(err instanceof DesktopInvokeError)) return null;
-  const { failure } = err;
-  if (failure.kind !== 'backend') return null;
-  const { error } = failure;
-  if (error.code === 'duplicate_name') {
-    return texts.duplicate_name.replace('{name}', () => `${NAME_START}${error.details.name}${NAME_END}`);
-  }
-  if (error.code === 'name_too_long') return texts.name_too_long;
-  return null;
+/** True when Rust refused a name (`duplicate_name`, `name_too_long`): the message belongs at the name box. */
+function isNameRefusal(err: unknown): boolean {
+  const code = apiErrorCode(err);
+  return code === 'duplicate_name' || code === 'name_too_long';
 }
 
 /** True when Rust refused to turn a product on because it has no sizes (a `validation` reply about `variants`). */
 function needsSize(err: unknown): boolean {
-  if (!(err instanceof DesktopInvokeError)) return false;
-  const { failure } = err;
-  return failure.kind === 'backend' && failure.error.code === 'validation' && failure.error.fields?.variants !== undefined;
+  const error = backendError(err);
+  return error?.code === 'validation' && error.fields?.variants !== undefined;
 }
 
 function variantPriceText(product: Product, lang: Language, currency: string): string {
@@ -210,9 +196,8 @@ export default function ProductsPage() {
     } catch (err) {
       // A size that was sold before cannot be dropped. Ask; send nothing until the owner agrees.
       const ids = protectedVariantIds(err);
-      const refusedName = nameRefusal(err, t.productForm);
       if (ids.length > 0) setProtectedIds(ids);
-      else if (refusedName !== null) setRustNameError(refusedName);
+      else if (isNameRefusal(err)) setRustNameError(errorMessage(err, t));
       else setFormMessage({ kind: 'error', text: errorMessage(err, t) });
     } finally {
       setBusy(false);
@@ -229,7 +214,10 @@ export default function ProductsPage() {
     try {
       for (const id of ids) await api.variantDelete(id, true);
       const reloaded = (await api.allProducts()).find((p) => p.id === productId);
-      if (reloaded === undefined) throw new DesktopInvokeError({ kind: 'backend', error: { code: 'not_found', message: 'Product was not found.' } });
+      if (reloaded === undefined) {
+        setFormMessage({ kind: 'error', text: t.errors.not_found });
+        return;
+      }
       setForm((current) => mergeProtected(current, reloaded, ids));
       setFormMessage({ kind: 'warning', text: t.productForm.protectedDone });
     } catch (err) {

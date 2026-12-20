@@ -1,7 +1,7 @@
 import { useState } from 'react';
+import { errorMessage } from '../api/client';
 import { useAuth } from '../auth/AuthContext';
 import { useLanguage } from '../i18n/useLanguage';
-import { passwordErrorMessage } from '../utils/loginProblem';
 import { Button, Field } from './ui';
 
 /** Covers the till after the idle time. The same person types their password, or someone else signs in. */
@@ -23,7 +23,7 @@ export default function LockScreen() {
     try {
       await unlock(password);
     } catch (err) {
-      setError(passwordErrorMessage(err, t));
+      setError(errorMessage(err, t));
       setPassword('');
     } finally {
       setBusy(false);

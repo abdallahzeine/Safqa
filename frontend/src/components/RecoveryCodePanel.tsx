@@ -1,10 +1,9 @@
 import { useCallback, useState } from 'react';
-import { api, apiErrorCode } from '../api/client';
+import { api, apiErrorCode, errorMessage } from '../api/client';
 import { useLoad } from '../hooks';
 import { useLanguage } from '../i18n/useLanguage';
 import { useShopSettings } from '../settings/ShopSettingsProvider';
 import { formatDateTime } from '../utils/dates';
-import { passwordErrorMessage } from '../utils/loginProblem';
 import RecoveryCodeNotice from './RecoveryCodeNotice';
 import { Button, ErrorAlert, Field, Modal, Panel } from './ui';
 
@@ -40,7 +39,7 @@ export default function RecoveryCodePanel() {
       setCode(made.recovery_code);
       void status.reload();
     } catch (err) {
-      setError(apiErrorCode(err) === 'invalid_credentials' ? t.auth.loginFailed : passwordErrorMessage(err, t));
+      setError(apiErrorCode(err) === 'invalid_credentials' ? t.auth.loginFailed : errorMessage(err, t));
     } finally {
       setBusy(false);
     }

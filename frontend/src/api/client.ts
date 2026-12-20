@@ -45,6 +45,15 @@ export type ErrorMessages = Record<ErrorCode, string>
 
 // ---------------------------------------------------------------- errors
 
+// Unicode isolates (FSI, PDI): keep a name in its own direction inside a sentence of the other language.
+const NAME_START = String.fromCharCode(0x2068)
+const NAME_END = String.fromCharCode(0x2069)
+
+/** The refusal Rust sent, with its details and fields. Null for anything else (a lost reply, a stale recorder, a plain error). */
+export function backendError(err: unknown): ApiError | null {
+  return err instanceof DesktopInvokeError && err.failure.kind === 'backend' ? err.failure.error : null
+}
+
 /** What went wrong, as one short code. Backend rejections keep the code Rust sent. */
 export function apiErrorCode(err: unknown): ErrorCode {
   if (err instanceof DesktopInvokeError) {
@@ -56,7 +65,7 @@ export function apiErrorCode(err: unknown): ErrorCode {
 
 /**
  * The message to show for an error, in the user's language. Known refusals name the
- * amount or the name Rust sent. `money` writes an amount the screen's way; without it
+ * amount, the name or the wait Rust sent. `money` writes an amount the screen's way; without it
  * the plain amount (for example "5.00") is shown.
  */
 export function errorMessage(
@@ -64,13 +73,13 @@ export function errorMessage(
   t: { errors: ErrorMessages },
   money: (wire: string) => string = (wire) => wire,
 ): string {
-  if (err instanceof DesktopInvokeError && err.failure.kind === 'backend') {
-    const { error } = err.failure
+  const error = backendError(err)
+  if (error !== null) {
     switch (error.code) {
       case 'cash_short':
         return fillText(t.errors.cash_short, { short_by: money(error.details.short_by) })
       case 'duplicate_name':
-        return fillText(t.errors.duplicate_name, { name: error.details.name })
+        return fillText(t.errors.duplicate_name, { name: `${NAME_START}${error.details.name}${NAME_END}` })
       case 'name_too_long':
         return fillText(t.errors.name_too_long, { max: String(error.details.max) })
       case 'credit_limit':
@@ -78,6 +87,8 @@ export function errorMessage(
           limit: money(error.details.limit),
           balance: money(error.details.balance),
         })
+      case 'too_many_attempts':
+        return fillText(t.errors.too_many_attempts, { seconds: String(error.details.retry_after_seconds) })
     }
   }
   return t.errors[apiErrorCode(err)] ?? t.errors.internal
@@ -89,9 +100,8 @@ function fillText(template: string, fields: Record<string, string>): string {
 
 /** How long Rust asked to wait before the next recovery try, or null for any other error. */
 export function retryAfterSeconds(err: unknown): number | null {
-  if (!(err instanceof DesktopInvokeError) || err.failure.kind !== 'backend') return null
-  const { error } = err.failure
-  return error.code === 'too_many_attempts' ? error.details.retry_after_seconds : null
+  const error = backendError(err)
+  return error?.code === 'too_many_attempts' ? error.details.retry_after_seconds : null
 }
 
 /** Audit `details` is JSON text from Rust. Returns the object, or null if it is not one. */

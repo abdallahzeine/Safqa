@@ -9,8 +9,8 @@ import type { PendingOperation } from '../utils/pendingOperations'
 export type RecordedRun<Command extends RecordedCommand> =
   /** Rust saved it and answered. */
   | { state: 'saved'; result: CommandOutput<Command> }
-  /** The answer was lost, but Rust says it was saved. Treat it as done. */
-  | { state: 'recovered' }
+  /** The answer was lost, but Rust says it was saved. `result` is what its one lookup returned. */
+  | { state: 'recovered'; result: CommandOutput<Command> }
   /** The answer was lost and Rust has no record of it: not saved. The request stays stored for the banner. */
   | { state: 'pending'; error: unknown }
   /** The answer was lost and Rust saved something else under this reference: not saved, still stored. */
@@ -36,7 +36,8 @@ export async function runWithRecovery<Command extends RecordedCommand>(
     onChecking?.()
     // Ask about this very request, whatever is still stored. Only a positive match means saved.
     const found = await recorder.lookup({ command, input } as PendingOperation).catch(() => null)
-    if (found?.state === 'committed') return { state: 'recovered' }
+    // lookup() has already checked that the saved request is this command.
+    if (found?.state === 'committed') return { state: 'recovered', result: found.result as CommandOutput<Command> }
     if (found?.state === 'mismatch') return { state: 'conflict', error: referenceConflict() }
     return { state: 'pending', error: err }
   }

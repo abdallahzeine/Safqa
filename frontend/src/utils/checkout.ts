@@ -1,5 +1,5 @@
+import { backendError } from '../api/client.ts'
 import type { CommandInput, SaleCreated, Variant } from '../api/contracts.ts'
-import { DesktopInvokeError } from '../api/desktopInvoke.ts'
 import type { ShopSettings } from '../settings/shopSettings.ts'
 import type { CartDraftInput } from './cartPersistence.ts'
 import { formatWire, lineTotal, parseMoney, sumCents, wireToCents } from './money.ts'
@@ -186,8 +186,8 @@ export function choiceForKey(e: Pick<KeyboardEvent, 'code' | 'key'>): PayChoice 
  * sizes marks them; a short cash payment gives the shortfall.
  */
 export function refusalEffect(err: unknown): RefusalEffect | null {
-  if (!(err instanceof DesktopInvokeError) || err.failure.kind !== 'backend') return null
-  const { error } = err.failure
+  const error = backendError(err)
+  if (error === null) return null
   switch (error.code) {
     case 'price_changed': {
       const { variants } = error.details

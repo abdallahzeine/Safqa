@@ -319,8 +319,6 @@ export interface Strings {
     recoverDone: string;
     /** Placeholder: {seconds}. */
     waitSeconds: string;
-    /** Placeholder: {seconds}. */
-    passwordWaitSeconds: string;
     lockedTitle: string;
     /** Placeholder: {username}. */
     lockedHint: string;
@@ -501,8 +499,6 @@ export interface Strings {
   /** The product form: field errors and the "sold before" questions. */
   productForm: {
     required: string;
-    duplicate_name: string;
-    name_too_long: string;
     price_required: string;
     price_not_number: string;
     price_too_many_decimals: string;

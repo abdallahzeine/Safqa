@@ -13,7 +13,7 @@ import { emit } from '@tauri-apps/api/event'
 import { clearMocks, mockIPC } from '@tauri-apps/api/mocks'
 import { fake } from '../test/fakeInvoke'
 import {
-  activeVariants, api, apiErrorCode, authed, clearSession, currentSession,
+  activeVariants, api, apiErrorCode, authed, backendError, clearSession, currentSession,
   errorMessage, onLocked, onSignedOut, onUnlocked, parseAuditDetails, retryAfterSeconds, setSession, variantLabel,
 } from './client'
 import { ar } from '../i18n/ar'
@@ -226,12 +226,17 @@ test('known refusals name the amount or the name from the details', async () => 
   expect(errorMessage(short, en)).toBe('Not enough cash. 5.00 more is needed.')
   expect(errorMessage(short, en, money)).toBe('Not enough cash. $5.00 more is needed.')
 
+  // The name sits between the Unicode isolates FSI (U+2068) and PDI (U+2069), so it keeps its own direction.
   const duplicate = await refusal({ code: 'duplicate_name', details: { name: 'شاي' } })
-  expect(errorMessage(duplicate, en)).toBe('The name "شاي" is already used.')
-  expect(errorMessage(duplicate, ar)).toBe('الاسم «شاي» مستخدم من قبل.')
+  expect(errorMessage(duplicate, en))
+    .toBe('A product named \u2068شاي\u2069 already exists. If it is turned off, turn it back on instead.')
+  expect(errorMessage(duplicate, ar)).toBe('يوجد بالفعل منتج بهذا الاسم: \u2068شاي\u2069. إذا كان موقوفاً، فأعد تفعيله.')
+  const tricky = await refusal({ code: 'duplicate_name', details: { name: "A $& {max} B" } })
+  expect(errorMessage(tricky, en)).toContain('\u2068A $& {max} B\u2069')
 
   const tooLong = await refusal({ code: 'name_too_long', details: { max: 80 } })
-  expect(errorMessage(tooLong, en)).toBe('The name is too long. Use at most 80 characters.')
+  expect(errorMessage(tooLong, en)).toBe('Name is too long (max 80 characters).')
+  expect(errorMessage(tooLong, ar)).toBe('الاسم طويل جداً (الحد الأقصى ٨٠ حرفاً).')
 
   const limit = await refusal({ code: 'credit_limit', details: { limit: '100.00', balance: '90.00' } })
   // One message for a sale and for a debt, so it names neither.
@@ -244,7 +249,7 @@ test('known refusals name the amount or the name from the details', async () => 
   expect(errorMessage(plain, en)).toBe(en.errors.validation)
 })
 
-test('auth_login and auth_unlock accept too_many_attempts with retry_after_seconds and generic text does not say codes', async () => {
+test('auth_login and auth_unlock accept too_many_attempts with retry_after_seconds, and the message says how long to wait', async () => {
   const waitPayload = {
     code: 'too_many_attempts',
     message: 'Too many wrong passwords. Wait before trying again.',
@@ -254,12 +259,36 @@ test('auth_login and auth_unlock accept too_many_attempts with retry_after_secon
   const loginErr = await api.login('owner', 'password1').catch((reason: unknown) => reason)
   expect(apiErrorCode(loginErr)).toBe('too_many_attempts')
   expect(retryAfterSeconds(loginErr)).toBe(30)
-  expect(errorMessage(loginErr, en)).toBe('Too many wrong tries. Wait a moment and try again.')
-  expect(errorMessage(loginErr, ar)).toBe('محاولات خاطئة كثيرة. انتظر قليلاً ثم حاول مرة أخرى.')
+  expect(errorMessage(loginErr, en)).toBe('Too many wrong passwords. Try again in 30 seconds.')
+  expect(errorMessage(loginErr, ar)).toBe('كلمات مرور خاطئة كثيرة. حاول مرة أخرى بعد 30 ثانية.')
 
   setSession(OWNER_SESSION)
   fake.fail('auth_unlock', waitPayload)
   const unlockErr = await api.unlock('password1').catch((reason: unknown) => reason)
   expect(apiErrorCode(unlockErr)).toBe('too_many_attempts')
   expect(retryAfterSeconds(unlockErr)).toBe(30)
+  expect(errorMessage(unlockErr, en)).toBe('Too many wrong passwords. Try again in 30 seconds.')
+
+  fake.fail('auth_login', { code: 'invalid_credentials', message: 'Invalid username or password.' })
+  const wrong = await api.login('owner', 'nope').catch((reason: unknown) => reason)
+  expect(errorMessage(wrong, en)).toBe(en.errors.invalid_credentials)
+  expect(errorMessage(wrong, ar)).toBe(ar.errors.invalid_credentials)
+})
+
+test('backendError gives the refusal Rust sent and null for every other failure', async () => {
+  setSession(OWNER_SESSION)
+  fake.fail('products_list', { code: 'validation', message: 'Check the values.', fields: { role: ['Not allowed.'] } })
+  const refused = await api.allProducts().catch((reason: unknown) => reason)
+  expect(backendError(refused)).toMatchObject({ code: 'validation', fields: { role: ['Not allowed.'] } })
+
+  fake.fail('products_list', { code: 'cash_short', message: 'Short.', details: { short_by: '5.00' } })
+  const short = await api.allProducts().catch((reason: unknown) => reason)
+  expect(backendError(short)).toMatchObject({ code: 'cash_short', details: { short_by: '5.00' } })
+
+  fake.lose('products_list')
+  const lost = await api.allProducts().catch((reason: unknown) => reason)
+  expect(apiErrorCode(lost)).toBe('outcome_unknown')
+  expect(backendError(lost)).toBeNull()
+  expect(backendError(new Error('plain'))).toBeNull()
+  expect(backendError(undefined)).toBeNull()
 })

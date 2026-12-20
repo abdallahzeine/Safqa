@@ -18,7 +18,7 @@ import { Async, Button, Field, PageHeader, Panel, Stat, Stats } from '../compone
 import { useLoad } from '../hooks';
 import { useLanguage } from '../i18n/useLanguage';
 import { useShopSettings } from '../settings/ShopSettingsProvider';
-import { customerPaymentInput, takeCustomerPayment, type CustomerPaymentInput } from '../utils/customerPayment';
+import { customerPaymentInput, type CustomerPaymentInput } from '../utils/customerPayment';
 import { formatCents, formatMoney } from '../utils/format';
 import { sumCents, wireToCents } from '../utils/money';
 
@@ -160,15 +160,15 @@ export default function DebtsPage({ openPrinterSettings }: PrinterSettingsLink) 
     setSavedPayment(null);
     await run(async () => {
       const input = customerPaymentInput(customer, amount, method);
-      const outcome = await takeCustomerPayment(recorder, input, () => setChecking(true));
-      if (outcome.state === 'unconfirmed') {
+      const outcome = await runWithRecovery(recorder, 'customer_payment_create', input, () => setChecking(true));
+      if (outcome.state === 'pending' || outcome.state === 'conflict') {
         await waitForPending({ command: 'customer_payment_create', input });
         return;
       }
       setChecking(false);
-      const saved = savedPaymentOf(input.client_reference, outcome.result?.amount ?? input.amount);
+      const saved = savedPaymentOf(input.client_reference, outcome.result.amount);
       setSavedPayment(saved);
-      if (outcome.result?.cash_attached === false) setCashMissed(true);
+      if (outcome.result.cash_attached === false) setCashMissed(true);
       // Like a sale: print by itself only for a payment saved just now, not one found saved afterwards.
       if (outcome.state === 'saved' && !outcome.result.duplicate && settings.autoPrint) void printing.print(saved.receipt);
       setPaying(false);

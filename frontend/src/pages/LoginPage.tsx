@@ -7,7 +7,7 @@ import { useBanner } from '../components/useBanner';
 import RecoveryCodeNotice from '../components/RecoveryCodeNotice';
 import { Button, Field } from '../components/ui';
 import { useLanguage } from '../i18n/useLanguage';
-import { loginProblem, passwordErrorMessage } from '../utils/loginProblem';
+import { loginProblem } from '../utils/loginProblem';
 import { newPasswordProblem, recoveryFormProblem } from '../utils/passwordRules';
 import { restoredTime, takeRestored } from '../utils/restoredNotice';
 
@@ -201,7 +201,7 @@ export default function LoginPage({ forceChange = false }: { forceChange?: boole
       // (with its notice); the password just typed is the current one.
       if (user.must_change_password) setCurrent(password);
     } catch (err) {
-      setLoginError(passwordErrorMessage(err, t));
+      setLoginError(errorMessage(err, t));
     } finally {
       setBusy(false);
     }

@@ -1,7 +1,6 @@
 import { useCallback, useState } from 'react';
-import { api, apiErrorCode, errorMessage, type AuditEntry, type PosUser } from '../api/client';
+import { api, apiErrorCode, backendError, errorMessage, type AuditEntry, type PosUser } from '../api/client';
 import type { Page } from '../api/contracts';
-import { DesktopInvokeError } from '../api/desktopInvoke';
 import { useAuth } from '../auth/AuthContext';
 import { useBanner } from '../components/useBanner';
 import { useEmptyText } from '../components/useEmptyText';
@@ -72,8 +71,7 @@ export default function UsersPage() {
    * password box.
    */
   function refusedField(err: unknown): 'username' | 'password' {
-    const fields = err instanceof DesktopInvokeError && err.failure.kind === 'backend' ? err.failure.error.fields : undefined;
-    return fields?.username !== undefined ? 'username' : 'password';
+    return backendError(err)?.fields?.username !== undefined ? 'username' : 'password';
   }
 
   /**
@@ -82,14 +80,8 @@ export default function UsersPage() {
    * not valid"; every other refusal has its usual message.
    */
   function refusalMessage(err: unknown): string {
-    if (
-      err instanceof DesktopInvokeError &&
-      err.failure.kind === 'backend' &&
-      err.failure.error.code === 'validation' &&
-      err.failure.error.fields?.role !== undefined
-    ) {
-      return t.usersPage.superuserKeepsOwner;
-    }
+    const error = backendError(err);
+    if (error?.code === 'validation' && error.fields?.role !== undefined) return t.usersPage.superuserKeepsOwner;
     return errorMessage(err, t);
   }
 

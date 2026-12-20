@@ -28,4 +28,19 @@ export default tseslint.config(
       'react-compiler/react-compiler': 'error',
     },
   },
+  {
+    // Screens read a refusal through `backendError`, `apiErrorCode` and `errorMessage` in api/client.ts.
+    // Only the api folder looks inside `DesktopInvokeError`; tests build one to play a refusal from Rust.
+    files: ['src/**/*.{ts,tsx}'],
+    ignores: ['src/api/**', 'src/test/**', 'src/**/*.test.{ts,tsx}'],
+    rules: {
+      'no-restricted-imports': ['error', {
+        patterns: [{
+          group: ['**/api/desktopInvoke', '**/api/desktopInvoke.ts'],
+          importNames: ['DesktopInvokeError'],
+          message: 'Use backendError, apiErrorCode or errorMessage from api/client.',
+        }],
+      }],
+    },
+  },
 )
