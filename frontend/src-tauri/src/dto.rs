@@ -284,6 +284,8 @@ pub struct SetupCreated {
 pub struct RecoveryCodeStatus {
     pub created_at: Option<UtcMicros>,
     pub username: Option<String>,
+    /// False when there is no code, or its maker is no longer an active owner (the code would be refused).
+    pub works: bool,
 }
 #[derive(Debug, Serialize)]
 pub struct RecoveryCodeCreated {

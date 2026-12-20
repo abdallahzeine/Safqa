@@ -356,6 +356,7 @@ export const en: Strings = {
     continue: 'Continue',
     settingsTitle: 'Owner recovery code',
     madeOn: 'A recovery code was made for {username} on {date}.',
+    notWorking: 'This recovery code will not work: {username}, who made it, is no longer an active owner. Make a new code now so the owner password can still be reset if it is forgotten.',
     none: 'This shop has no recovery code yet. Make one so the owner password can be reset if it is forgotten.',
     make: 'Make a new code',
     makeHint: 'Type your password. The new code replaces the old one, which stops working.',

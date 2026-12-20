@@ -1,9 +1,10 @@
 import { useCallback, useState } from 'react';
-import { api, apiErrorCode, errorMessage } from '../api/client';
+import { api, apiErrorCode } from '../api/client';
 import { useLoad } from '../hooks';
 import { useLanguage } from '../i18n/useLanguage';
 import { useShopSettings } from '../settings/ShopSettingsProvider';
 import { formatDateTime } from '../utils/dates';
+import { passwordErrorMessage } from '../utils/loginProblem';
 import RecoveryCodeNotice from './RecoveryCodeNotice';
 import { Button, ErrorAlert, Field, Modal, Panel } from './ui';
 
@@ -11,7 +12,7 @@ import { Button, ErrorAlert, Field, Modal, Panel } from './ui';
 export default function RecoveryCodePanel() {
   const { t } = useLanguage();
   const { settings } = useShopSettings();
-  const status = useLoad(useCallback(() => api.recoveryCodeGet(), []), { created_at: null, username: null });
+  const status = useLoad(useCallback(() => api.recoveryCodeGet(), []), { created_at: null, username: null, works: false });
   const [open, setOpen] = useState(false);
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -39,17 +40,24 @@ export default function RecoveryCodePanel() {
       setCode(made.recovery_code);
       void status.reload();
     } catch (err) {
-      setError(apiErrorCode(err) === 'invalid_credentials' ? t.auth.loginFailed : errorMessage(err, t));
+      setError(apiErrorCode(err) === 'invalid_credentials' ? t.auth.loginFailed : passwordErrorMessage(err, t));
     } finally {
       setBusy(false);
     }
   }
 
-  const { created_at: createdAt, username } = status.data;
+  const { created_at: createdAt, username, works } = status.data;
+  const shown = !status.loading && !status.error;
   return (
     <Panel title={t.recoveryCode.settingsTitle}>
       {status.error && <ErrorAlert message={status.error} onRetry={() => void status.reload()} />}
-      {!status.loading && !status.error && (
+      {shown && createdAt !== null && username !== null && !works && (
+        // A code is on file but the app would refuse it: the owner who made it is no longer an active owner.
+        <div role="alert" className="alert alert-warning alert-soft py-2 text-sm">
+          <span>{t.recoveryCode.notWorking.replace('{username}', () => username)}</span>
+        </div>
+      )}
+      {shown && (createdAt === null || username === null || works) && (
         <p className="text-sm">
           {createdAt !== null && username !== null
             ? t.recoveryCode.madeOn

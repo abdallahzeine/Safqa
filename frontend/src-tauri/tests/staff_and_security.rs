@@ -843,6 +843,7 @@ fn setup_shows_a_recovery_code_that_is_stored_only_as_a_hash() {
     let status = shop.call("recovery_code_get", json!({})).unwrap();
     assert_eq!(status["username"], OWNER);
     assert!(status["created_at"].is_string());
+    assert_eq!(status["works"], true);
     // The code itself is shown once, at setup; it can never be read back.
     assert!(status.get("recovery_code").is_none(), "{status}");
 }
@@ -1055,7 +1056,7 @@ fn a_shop_without_a_code_keeps_working_and_a_code_of_a_former_owner_is_refused()
     sql(&shop, "DELETE FROM recovery_codes");
     assert_eq!(
         shop.call("recovery_code_get", json!({})).unwrap(),
-        json!({"created_at": null, "username": null})
+        json!({"created_at": null, "username": null, "works": false})
     );
     shop.logout();
     assert_eq!(
@@ -1081,6 +1082,258 @@ fn a_shop_without_a_code_keeps_working_and_a_code_of_a_former_owner_is_refused()
         ),
         Err("recovery_unavailable".into())
     );
+}
+
+/// A second owner, "owner2", who signed in once and chose their own password. Leaves the
+/// first owner signed in.
+fn add_second_owner(shop: &mut Shop) -> i64 {
+    shop.call(
+        "user_create",
+        json!({"username": "owner2", "password": "init_pass1", "role": "admin"}),
+    )
+    .expect("create owner2");
+    shop.login("owner2", "init_pass1");
+    let changed = shop
+        .call(
+            "auth_change_password",
+            json!({"current": "init_pass1", "new_password": "owner2_pass1"}),
+        )
+        .expect("owner2 chooses a password");
+    shop.set_session(Some(changed["session_id"].as_str().unwrap().to_owned()));
+    shop.login(OWNER, OWNER_PASSWORD);
+    user_id_by_name(shop, "owner2")
+}
+
+fn recover_with(shop: &mut Shop, code: &str) -> Result<Value, String> {
+    shop.call(
+        "auth_recover",
+        json!({"recovery_code": code, "new_password": "brandnew1"}),
+    )
+}
+
+#[test]
+fn a_code_made_by_an_active_owner_is_shown_as_working() {
+    let mut shop = Shop::new();
+    let status = shop.call("recovery_code_get", json!({})).unwrap();
+    assert_eq!(status["works"], true);
+    assert_eq!(status["username"], OWNER);
+
+    // Another owner looking at Settings sees the same thing while the maker is still an owner.
+    add_second_owner(&mut shop);
+    shop.login("owner2", "owner2_pass1");
+    let status = shop.call("recovery_code_get", json!({})).unwrap();
+    assert_eq!(status["works"], true);
+    assert_eq!(status["username"], OWNER);
+}
+
+#[test]
+fn a_code_made_by_an_owner_who_was_turned_off_is_shown_as_not_working() {
+    let mut shop = Shop::new();
+    let code = shop.recovery_code().to_string();
+    let first_owner = owner_id(&mut shop);
+    add_second_owner(&mut shop);
+    shop.login("owner2", "owner2_pass1");
+    shop.call("user_update", json!({"id": first_owner, "is_active": false}))
+        .expect("owner2 turns the first owner off");
+
+    let status = shop.call("recovery_code_get", json!({})).unwrap();
+    assert_eq!(status["works"], false);
+    // The status still says whose code it is and when it was made.
+    assert_eq!(status["username"], OWNER);
+    assert!(status["created_at"].is_string());
+    shop.logout();
+    assert_eq!(
+        recover_with(&mut shop, &code),
+        Err("recovery_unavailable".into())
+    );
+
+    // Making a new code puts it right.
+    shop.login("owner2", "owner2_pass1");
+    shop.call("recovery_code_create", json!({"password": "owner2_pass1"}))
+        .expect("owner2 makes a new code");
+    let status = shop.call("recovery_code_get", json!({})).unwrap();
+    assert_eq!(status["works"], true);
+    assert_eq!(status["username"], "owner2");
+}
+
+#[test]
+fn a_code_made_by_an_owner_who_became_a_cashier_is_shown_as_not_working() {
+    let mut shop = Shop::new();
+    let code = shop.recovery_code().to_string();
+    let first_owner = owner_id(&mut shop);
+    add_second_owner(&mut shop);
+    shop.login("owner2", "owner2_pass1");
+    shop.call("user_update", json!({"id": first_owner, "role": "user"}))
+        .expect("owner2 makes the first owner a cashier");
+
+    let status = shop.call("recovery_code_get", json!({})).unwrap();
+    assert_eq!(status["works"], false);
+    assert_eq!(status["username"], OWNER);
+    shop.logout();
+    assert_eq!(
+        recover_with(&mut shop, &code),
+        Err("recovery_unavailable".into())
+    );
+}
+
+fn wait_seconds(error: &safqa::error::ApiError) -> i64 {
+    error
+        .details
+        .as_ref()
+        .and_then(|details| details["retry_after_seconds"].as_i64())
+        .expect("retry_after_seconds")
+}
+
+#[test]
+fn wrong_current_passwords_in_change_password_are_slowed_and_logged_like_sign_in() {
+    let mut shop = Shop::new();
+    let change = |shop: &mut Shop, current: &str| {
+        shop.run(
+            "auth_change_password",
+            json!({"current": current, "new_password": "newpass99"}),
+        )
+    };
+    for expected in 1..=4 {
+        assert_eq!(
+            change(&mut shop, "wrong").unwrap_err().code,
+            "invalid_credentials"
+        );
+        assert_eq!(attempt_row(&shop, OWNER), Some((expected, None)));
+    }
+    assert_eq!(
+        change(&mut shop, "wrong").unwrap_err().code,
+        "invalid_credentials"
+    );
+    let (failed, retry_at) = attempt_row(&shop, OWNER).expect("the fifth wrong try is counted");
+    assert_eq!(failed, 5);
+    assert!(retry_at.is_some(), "the wait starts at the fifth wrong try");
+
+    // During the wait even the right password is refused, and nothing changes.
+    let waiting = change(&mut shop, OWNER_PASSWORD).unwrap_err();
+    assert_eq!(waiting.code, "too_many_attempts");
+    assert!((1..=30).contains(&wait_seconds(&waiting)));
+    assert_eq!(attempt_row(&shop, OWNER).map(|(n, _)| n), Some(5));
+
+    // Each wrong try wrote one entry, in the place where it happened; the refused one wrote none.
+    let rows = audit(&mut shop, "wrong_password", "user");
+    assert_eq!(rows.len(), 5, "{rows:?}");
+    assert_eq!(rows[0]["entity_id"], owner_id(&mut shop));
+    assert!(rows[0]["user"].is_null());
+    assert_eq!(
+        details(&rows[0]),
+        json!({"screen": "change_password", "failed_attempts": 5, "wait_seconds": 30})
+    );
+    assert_eq!(
+        details(&rows[4]),
+        json!({"screen": "change_password", "failed_attempts": 1})
+    );
+
+    // After the wait the right password works, clears the count, and the new password is in.
+    sql(&shop, "UPDATE password_attempts SET retry_at = retry_at - 60000000");
+    let changed = change(&mut shop, OWNER_PASSWORD).expect("right password after the wait");
+    assert_eq!(attempt_row(&shop, OWNER), None);
+    shop.set_session(Some(changed["session_id"].as_str().unwrap().to_owned()));
+    shop.login(OWNER, "newpass99");
+}
+
+#[test]
+fn wrong_passwords_for_a_new_recovery_code_are_slowed_and_logged_like_sign_in() {
+    let mut shop = Shop::new();
+    let old_hash = recovery_hash(&shop).expect("the setup code");
+    let make = |shop: &mut Shop, password: &str| {
+        shop.run("recovery_code_create", json!({"password": password}))
+    };
+    for expected in 1..=4 {
+        assert_eq!(
+            make(&mut shop, "wrong").unwrap_err().code,
+            "invalid_credentials"
+        );
+        assert_eq!(attempt_row(&shop, OWNER), Some((expected, None)));
+    }
+    assert_eq!(
+        make(&mut shop, "wrong").unwrap_err().code,
+        "invalid_credentials"
+    );
+    assert!(attempt_row(&shop, OWNER).is_some_and(|(n, at)| n == 5 && at.is_some()));
+
+    let waiting = make(&mut shop, OWNER_PASSWORD).unwrap_err();
+    assert_eq!(waiting.code, "too_many_attempts");
+    assert!((1..=30).contains(&wait_seconds(&waiting)));
+    assert_eq!(
+        recovery_hash(&shop).as_deref(),
+        Some(old_hash.as_str()),
+        "a refused try leaves the code alone"
+    );
+
+    let rows = audit(&mut shop, "wrong_password", "user");
+    assert_eq!(rows.len(), 5, "{rows:?}");
+    assert_eq!(
+        details(&rows[0]),
+        json!({"screen": "recovery_code", "failed_attempts": 5, "wait_seconds": 30})
+    );
+    assert_eq!(
+        details(&rows[4]),
+        json!({"screen": "recovery_code", "failed_attempts": 1})
+    );
+
+    sql(&shop, "UPDATE password_attempts SET retry_at = retry_at - 60000000");
+    make(&mut shop, OWNER_PASSWORD).expect("right password after the wait");
+    assert_eq!(attempt_row(&shop, OWNER), None);
+    assert_ne!(recovery_hash(&shop).as_deref(), Some(old_hash.as_str()));
+}
+
+#[test]
+fn wrong_tries_in_change_password_and_at_sign_in_add_up_for_the_same_user() {
+    let mut shop = Shop::new();
+    for _ in 0..3 {
+        assert_eq!(
+            shop.run(
+                "auth_change_password",
+                json!({"current": "wrong", "new_password": "newpass99"})
+            )
+            .unwrap_err()
+            .code,
+            "invalid_credentials"
+        );
+    }
+    shop.logout();
+    for _ in 0..2 {
+        assert_eq!(
+            shop.run("auth_login", json!({"username": OWNER, "password": "wrong"}))
+                .unwrap_err()
+                .code,
+            "invalid_credentials"
+        );
+    }
+    assert_eq!(attempt_row(&shop, OWNER).map(|(n, _)| n), Some(5));
+    assert_eq!(
+        shop.run(
+            "auth_login",
+            json!({"username": OWNER, "password": OWNER_PASSWORD})
+        )
+        .unwrap_err()
+        .code,
+        "too_many_attempts"
+    );
+}
+
+#[test]
+fn a_right_password_at_sign_in_clears_wrong_tries_made_in_change_password() {
+    let mut shop = Shop::new();
+    for _ in 0..2 {
+        assert_eq!(
+            shop.run(
+                "auth_change_password",
+                json!({"current": "wrong", "new_password": "newpass99"})
+            )
+            .unwrap_err()
+            .code,
+            "invalid_credentials"
+        );
+    }
+    assert_eq!(attempt_row(&shop, OWNER).map(|(n, _)| n), Some(2));
+    shop.login(OWNER, OWNER_PASSWORD);
+    assert_eq!(attempt_row(&shop, OWNER), None);
 }
 
 #[test]

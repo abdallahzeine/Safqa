@@ -337,6 +337,8 @@ export interface Strings {
     settingsTitle: string;
     /** Placeholders: {username}, {date}. */
     madeOn: string;
+    /** The code on file will be refused: its maker is no longer an active owner. Placeholder: {username}. */
+    notWorking: string;
     none: string;
     make: string;
     makeHint: string;

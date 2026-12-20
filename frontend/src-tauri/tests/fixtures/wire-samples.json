@@ -383,7 +383,8 @@
     },
     "recovery_code_get": {
       "created_at": "2026-11-29T09:30:00.123456Z",
-      "username": "owner"
+      "username": "owner",
+      "works": true
     },
     "register_current": {
       "last_counted_total": null,

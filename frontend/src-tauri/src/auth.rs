@@ -1,7 +1,7 @@
 //! Blocking internal authentication services. Callers hold the Store exclusion;
 //! desktop adapters must later schedule these through AppState::blocking.
 
-use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use uuid::Uuid;
 
 use crate::{
@@ -33,7 +33,28 @@ fn password_wait(retry_at: i64, now: i64) -> ApiError {
     error
 }
 
-/// Count one wrong password and log it, in one short write. `screen` is "login" or "unlock".
+/// This user's wrong-password record: `None` without one, else its `retry_at`.
+fn password_attempt(connection: &Connection, user_id: i64) -> Result<Option<Option<i64>>> {
+    Ok(connection
+        .query_row(
+            "SELECT retry_at FROM password_attempts WHERE user_id=?1",
+            [user_id],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
+/// The wait error while the record's wait is still on, else `None`.
+fn active_wait(attempt: Option<Option<i64>>) -> Option<ApiError> {
+    let now = UtcMicros::now().value();
+    match attempt {
+        Some(Some(retry_at)) if retry_at > now => Some(password_wait(retry_at, now)),
+        _ => None,
+    }
+}
+
+/// Count one wrong password and log it, in one short write. `screen` says where it happened:
+/// "login", "unlock", "change_password" or "recovery_code".
 fn record_wrong_password(store: &Store, user_id: i64, screen: &str) -> Result<()> {
     let database = store.database.as_ref().ok_or_else(ApiError::internal)?;
     if !database.connection.is_autocommit() {
@@ -41,6 +62,38 @@ fn record_wrong_password(store: &Store, user_id: i64, screen: &str) -> Result<()
     }
     let transaction =
         Transaction::new_unchecked(&database.connection, TransactionBehavior::Immediate)?;
+    count_wrong_password(&transaction, user_id, screen)?;
+    transaction.commit()?;
+    Ok(())
+}
+
+/// The signed-in user's current password, asked again inside a write that holds `transaction`
+/// (change password, a new recovery code). It slows and logs wrong tries exactly as sign-in does:
+/// while a wait is on the password is not even looked at, a wrong one is counted and logged and
+/// then committed on its own, and a right one clears the count. Returns the transaction on
+/// success. A refusal has already committed what it wrote, and nothing else is saved.
+pub(crate) fn check_own_password<'a>(
+    transaction: Transaction<'a>,
+    user_id: i64,
+    hash: &str,
+    typed: &str,
+    screen: &str,
+) -> Result<Transaction<'a>> {
+    if let Some(error) = active_wait(password_attempt(&transaction, user_id)?) {
+        return Err(error);
+    }
+    if !password::verify_password(typed, hash).verified {
+        count_wrong_password(&transaction, user_id, screen)?;
+        transaction.commit()?;
+        return Err(invalid_credentials());
+    }
+    clear_password_attempts(&transaction, user_id)?;
+    Ok(transaction)
+}
+
+/// Add one wrong try to the user's count, start or double the wait, and write the activity-log
+/// entry. The caller commits `transaction`.
+fn count_wrong_password(transaction: &Transaction<'_>, user_id: i64, screen: &str) -> Result<()> {
     let failed: i64 = transaction
         .query_row(
             "SELECT failed_attempts FROM password_attempts WHERE user_id=?1",
@@ -73,7 +126,6 @@ fn record_wrong_password(store: &Store, user_id: i64, screen: &str) -> Result<()
          VALUES(NULL,'wrong_password','user',?1,?2,?3)",
         params![user_id, now, details.to_string()],
     )?;
-    transaction.commit()?;
     Ok(())
 }
 
@@ -173,19 +225,10 @@ pub fn login(store: &mut Store, input: &Login) -> Result<AuthSession> {
         "user" => Role::User,
         _ => return Err(invalid_credentials()),
     };
-    let attempt: Option<Option<i64>> = transaction
-        .query_row(
-            "SELECT retry_at FROM password_attempts WHERE user_id=?1",
-            [row.0],
-            |r| r.get(0),
-        )
-        .optional()?;
+    let attempt = password_attempt(&transaction, row.0)?;
     transaction.commit()?;
-    let now = UtcMicros::now().value();
-    if let Some(Some(retry_at)) = attempt
-        && retry_at > now
-    {
-        return Err(password_wait(retry_at, now));
+    if let Some(error) = active_wait(attempt) {
+        return Err(error);
     }
     let verification = password::verify_password(&input.password, &row.2);
     if !verification.verified {
@@ -286,21 +329,12 @@ pub fn unlock(store: &mut Store, session_id: &str, input: &OwnPassword) -> Resul
             [user.id.value()],
             |row| row.get(0),
         )?;
-        let attempt: Option<Option<i64>> = transaction
-            .query_row(
-                "SELECT retry_at FROM password_attempts WHERE user_id=?1",
-                [user.id.value()],
-                |row| row.get(0),
-            )
-            .optional()?;
+        let attempt = password_attempt(&transaction, user.id.value())?;
         transaction.commit()?;
         (hash, attempt)
     };
-    let now = UtcMicros::now().value();
-    if let Some(Some(retry_at)) = attempt
-        && retry_at > now
-    {
-        return Err(password_wait(retry_at, now));
+    if let Some(error) = active_wait(attempt) {
+        return Err(error);
     }
     if !password::verify_password(&input.password, &hash).verified {
         record_wrong_password(store, user.id.value(), "unlock")?;
@@ -349,9 +383,14 @@ pub fn change_password(
         [user.id.value()],
         |row| row.get(0),
     )?;
-    if !password::verify_password(&input.current, &current_hash).verified {
-        return Err(invalid_credentials());
-    }
+    // A wrong current password is slowed and logged like a wrong password at sign-in.
+    let transaction = check_own_password(
+        transaction,
+        user.id.value(),
+        &current_hash,
+        &input.current,
+        "change_password",
+    )?;
     if password::verify_password(&input.new_password, &current_hash).verified {
         return Err(ApiError::new(
             "same_password",

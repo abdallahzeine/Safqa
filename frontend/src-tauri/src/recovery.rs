@@ -91,6 +91,43 @@ fn wait(retry_at: i64, now: i64) -> ApiError {
     error
 }
 
+/// The shop's one recovery code, with who made it and whether it still works.
+struct CurrentCode {
+    owner: i64,
+    username: String,
+    code_hash: String,
+    created_at: i64,
+    failed_attempts: i64,
+    retry_at: Option<i64>,
+    /// The one rule for "this code works": the person who made it is still an active owner.
+    /// `recover` refuses a code that fails it and `status` reports it, so they cannot disagree.
+    works: bool,
+}
+
+fn current_code(connection: &Connection) -> Result<Option<CurrentCode>> {
+    Ok(connection
+        .query_row(
+            "SELECT r.user_id,u.username,r.code_hash,r.created_at,r.failed_attempts,r.retry_at,\
+             COALESCE(p.user_id IS NOT NULL AND u.is_active=1 \
+             AND (p.role='admin' OR u.is_superuser=1),0) \
+             FROM recovery_codes r JOIN users u ON u.id=r.user_id \
+             LEFT JOIN user_profiles p ON p.user_id=u.id WHERE r.id=1",
+            [],
+            |row| {
+                Ok(CurrentCode {
+                    owner: row.get(0)?,
+                    username: row.get(1)?,
+                    code_hash: row.get(2)?,
+                    created_at: row.get(3)?,
+                    failed_attempts: row.get(4)?,
+                    retry_at: row.get(5)?,
+                    works: row.get(6)?,
+                })
+            },
+        )
+        .optional()?)
+}
+
 fn owned_transaction(store: &Store) -> Result<Transaction<'_>> {
     let database = store.database.as_ref().ok_or_else(ApiError::internal)?;
     if !database.connection.is_autocommit() {
@@ -111,23 +148,18 @@ pub fn recover(store: &mut Store, input: &Recover) -> Result<Recovered> {
     store.before_write()?;
     let transaction = owned_transaction(store)?;
     ready(store)?;
-    let (owner, code_hash, failed, retry_at): (i64, String, i64, Option<i64>) = transaction
-        .query_row(
-            "SELECT user_id,code_hash,failed_attempts,retry_at FROM recovery_codes WHERE id=1",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-        )
-        .optional()?
-        .ok_or_else(unavailable)?;
-    let username: String = transaction
-        .query_row(
-            "SELECT u.username FROM users u JOIN user_profiles p ON p.user_id=u.id \
-             WHERE u.id=?1 AND u.is_active=1 AND (p.role='admin' OR u.is_superuser=1)",
-            [owner],
-            |row| row.get(0),
-        )
-        .optional()?
-        .ok_or_else(unavailable)?;
+    let CurrentCode {
+        owner,
+        username,
+        code_hash,
+        failed_attempts: failed,
+        retry_at,
+        works,
+        ..
+    } = current_code(&transaction)?.ok_or_else(unavailable)?;
+    if !works {
+        return Err(unavailable());
+    }
     let now = UtcMicros::now().value();
     if let Some(retry_at) = retry_at.filter(|at| *at > now) {
         return Err(wait(retry_at, now));
@@ -189,31 +221,25 @@ pub fn recover(store: &mut Store, input: &Recover) -> Result<Recovered> {
     })
 }
 
-/// When the current code was made and for which owner; both null without a code.
+/// When the current code was made, for which owner, and whether `recover` would accept it
+/// (`works`: its maker is still an active owner). Without a code: both null and `works` false.
 pub fn status(store: &Store, session_id: &str) -> Result<RecoveryCodeStatus> {
     ready(store)?;
     store.authorize(&store.generation(session_id)?, Gate::Admin)?;
     let database = store.database.as_ref().ok_or_else(ApiError::internal)?;
-    let row: Option<(i64, String)> = database
-        .connection
-        .query_row(
-            "SELECT r.created_at,u.username FROM recovery_codes r JOIN users u ON u.id=r.user_id \
-             WHERE r.id=1",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .optional()?;
-    Ok(match row {
-        Some((created_at, username)) => RecoveryCodeStatus {
+    Ok(match current_code(&database.connection)? {
+        Some(code) => RecoveryCodeStatus {
             created_at: Some(
-                UtcMicros::new(created_at)
+                UtcMicros::new(code.created_at)
                     .map_err(|_| ApiError::new("storage_error", "Storage is unavailable."))?,
             ),
-            username: Some(username),
+            username: Some(code.username),
+            works: code.works,
         },
         None => RecoveryCodeStatus {
             created_at: None,
             username: None,
+            works: false,
         },
     })
 }
@@ -236,12 +262,14 @@ pub fn create(
         [actor.id.value()],
         |row| row.get(0),
     )?;
-    if !password::verify_password(&input.password, &hash).verified {
-        return Err(ApiError::new(
-            "invalid_credentials",
-            "Invalid username or password.",
-        ));
-    }
+    // A wrong password is slowed and logged like a wrong password at sign-in.
+    let transaction = crate::auth::check_own_password(
+        transaction,
+        actor.id.value(),
+        &hash,
+        &input.password,
+        "recovery_code",
+    )?;
     let code = new_code();
     let code_hash = hash_code(&code)?;
     let now = UtcMicros::now();

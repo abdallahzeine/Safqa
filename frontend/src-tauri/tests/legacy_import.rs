@@ -233,7 +233,7 @@ fn the_old_shop_is_brought_in_and_reopens_with_its_staff_prices_sales_and_debts(
     // code, so the imported shop has none until the owner makes one.
     assert_eq!(
         shop.call("recovery_code_get", json!({})).unwrap(),
-        json!({"created_at": null, "username": null})
+        json!({"created_at": null, "username": null, "works": false})
     );
 
     shop.login(CASHIER, CASHIER_PASSWORD);

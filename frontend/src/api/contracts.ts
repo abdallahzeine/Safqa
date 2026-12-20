@@ -95,7 +95,7 @@ const authSession = z.strictObject({ session_id: sessionId, user: posUser, locke
 // Four groups of four Crockford base-32 characters, e.g. "7K3M-0QX9-B2RT-H8VW".
 export const recoveryCodeSchema = text.regex(/^[0-9A-HJKMNP-TV-Z]{4}(?:-[0-9A-HJKMNP-TV-Z]{4}){3}$/)
 const recovered = z.strictObject({ username: text, recovery_code: recoveryCodeSchema })
-const recoveryCodeStatus = z.strictObject({ created_at: utcMicrosSchema.nullable(), username: nullableText })
+const recoveryCodeStatus = z.strictObject({ created_at: utcMicrosSchema.nullable(), username: nullableText, works: flag })
 const recoveryCodeCreated = z.strictObject({
   recovery_code: recoveryCodeSchema,
   created_at: utcMicrosSchema,
