@@ -6,6 +6,93 @@
 @plugin "daisyui/theme" {
   name: "light";
   default: true;
-  --color-primary: #0e7c6b;
-  --color-primary-content: #ffffff;
+  color-scheme: light;
+  --color-base-100: #EBEBEB;
+  --color-base-200: #E0E0E0;
+  --color-base-300: #D1D1D1;
+  --color-base-content: #141414;
+  --color-primary: #FFC83D;
+  --color-primary-content: #141414;
+  --color-secondary: #3D3D3D;
+  --color-secondary-content: #EBEBEB;
+  --color-accent: #523E00;
+  --color-accent-content: #EBEBEB;
+  --color-neutral: #141414;
+  --color-neutral-content: #EBEBEB;
+  --color-info: #0B5588;
+  --color-info-content: #EBEBEB;
+  --color-success: #146134;
+  --color-success-content: #EBEBEB;
+  --color-warning: #9A4100;
+  --color-warning-content: #EBEBEB;
+  --color-error: #AD1B2C;
+  --color-error-content: #EBEBEB;
+  --safqa-primary-ink: #7A5900;
+  --radius-selector: 0.5rem;
+  --radius-field: 0.25rem;
+  --radius-box: 0.5rem;
+  --size-selector: 0.25rem;
+  --size-field: 0.25rem;
+  --border: 1px;
+  --depth: 1;
+  --noise: 0;
+}
+
+@plugin "daisyui/theme" {
+  name: "dark";
+  prefersdark: true;
+  color-scheme: dark;
+  --color-base-100: #141414;
+  --color-base-200: #0A0A0A;
+  --color-base-300: #000000;
+  --color-base-content: #EBEBEB;
+  --color-primary: #FFC83D;
+  --color-primary-content: #141414;
+  --color-secondary: #B8B8B8;
+  --color-secondary-content: #141414;
+  --color-accent: #FFE08A;
+  --color-accent-content: #141414;
+  --color-neutral: #2E2E2E;
+  --color-neutral-content: #EBEBEB;
+  --color-info: #6CB8F2;
+  --color-info-content: #141414;
+  --color-success: #5AD185;
+  --color-success-content: #141414;
+  --color-warning: #F07C24;
+  --color-warning-content: #141414;
+  --color-error: #F26670;
+  --color-error-content: #141414;
+  --safqa-primary-ink: #FFC83D;
+  --radius-selector: 0.5rem;
+  --radius-field: 0.25rem;
+  --radius-box: 0.5rem;
+  --size-selector: 0.25rem;
+  --size-field: 0.25rem;
+  --border: 1px;
+  --depth: 1;
+  --noise: 0;
+}
+
+/* Keep solid primary fills at logo yellow #FFC83D while keeping text, soft surfaces, and thin borders readable on the light base. */
+@layer utilities {
+  .text-primary {
+    color: var(--safqa-primary-ink);
+  }
+  .border-primary {
+    border-color: var(--safqa-primary-ink);
+  }
+  .badge-soft.badge-primary {
+    color: var(--safqa-primary-ink);
+    border-color: color-mix(in oklab, var(--safqa-primary-ink) 25%, var(--color-base-100));
+  }
+  .btn-soft.btn-primary {
+    --btn-rest-fg: var(--safqa-primary-ink);
+    --btn-border: color-mix(in oklab, var(--safqa-primary-ink) 35%, var(--color-base-100));
+  }
+  .btn-primary:focus-visible {
+    outline-color: var(--safqa-primary-ink);
+  }
+  .alert:not(.alert-soft) .btn-ghost {
+    --btn-rest-fg: currentColor;
+  }
 }
