@@ -20,7 +20,7 @@ use crate::{
     error::{ApiError, Result},
     failure_log,
     money::{MAX_CENTS, Money, format_cents},
-    operations::{self, CASH_MOVEMENT_CREATE, REGISTER_OPEN},
+    operations::{CASH_MOVEMENT_CREATE, Check, REGISTER_OPEN, Recorded, run_recorded},
     state::{Gate, Store},
     time::UtcMicros,
 };
@@ -67,91 +67,114 @@ fn open_request_json(actor_id: Id, opening_float: Money, note: &str) -> Result<S
     .map_err(|_| ApiError::internal())
 }
 
-fn check_open_text(reference: &str, note: &str) -> Result<()> {
-    validate_reference(reference)?;
-    if note.chars().take(4001).count() > 4000 {
-        return Err(ApiError::validation("note", "Use at most 4000 characters."));
-    }
-    Ok(())
-}
-
 /// The request text `operations` compares when a reference is seen again.
 pub(crate) fn canonical_open(input: &RegisterOpen, actor: Id) -> Result<String> {
     let note = input.note.trim();
-    check_open_text(&input.client_reference, note)?;
+    if note.chars().take(4001).count() > 4000 {
+        return Err(ApiError::validation("note", "Use at most 4000 characters."));
+    }
     open_request_json(actor, input.opening_float, note)
 }
 
 pub fn open(store: &Store, session_id: &str, input: &RegisterOpen) -> Result<RegisterOpened> {
-    let reference = input.client_reference.as_str();
-    let note = input.note.trim();
-    let (preflight, actor) = store.authorized_transaction_with_actor(
-        session_id,
-        TransactionBehavior::Deferred,
-        Gate::Staff,
-    )?;
-    check_open_text(reference, note)?;
-    let (_, replay) = check_open(&preflight, &actor, reference, input.opening_float, note)?;
-    preflight.commit()?;
-    if let Some(replay) = replay {
-        return Ok(replay);
+    run_recorded(store, session_id, &OpenDrawer(input))
+}
+
+struct OpenDrawer<'a>(&'a RegisterOpen);
+
+impl Recorded for OpenDrawer<'_> {
+    type Output = RegisterOpened;
+    type Prepared = ();
+
+    const GATE: Gate = Gate::Staff;
+
+    fn command(&self) -> &'static str {
+        REGISTER_OPEN
     }
 
-    daily_backup_warning(store)?;
-
-    let (transaction, actor) = store.authorized_transaction_with_actor(
-        session_id,
-        TransactionBehavior::Immediate,
-        Gate::Staff,
-    )?;
-    let (request_json, replay) =
-        check_open(&transaction, &actor, reference, input.opening_float, note)?;
-    if let Some(replay) = replay {
-        transaction.commit()?;
-        return Ok(replay);
+    fn reference(&self) -> &str {
+        &self.0.client_reference
     }
 
-    let now = UtcMicros::now();
-    let previous_count = last_counted_total(&transaction)?;
-    let opening_difference =
-        previous_count.map(|count| input.opening_float.cents() - count.cents());
-    let id: i64 = transaction.query_row(
-        "INSERT INTO register_sessions(status, opened_at, opening_float_cents, opened_by, opening_note,
-             opening_difference_cents)
-         VALUES('open', ?1, ?2, ?3, ?4, ?5) RETURNING id",
-        params![now.value(), input.opening_float.cents(), actor.id.value(), note, opening_difference],
-        |row| row.get(0),
-    )?;
-    let session = session_by_id(&transaction, id)?.ok_or_else(storage_error)?;
-    let details = json!({
-        "opening_float": input.opening_float,
-        "last_counted_total": previous_count,
-        "opening_difference": session.opening_difference,
-    })
-    .to_string();
-    if transaction.execute(
-        "INSERT INTO audit_log(user_id, action, entity_type, entity_id, occurred_at, details_json)
-         VALUES(?1, 'create', 'register_session', ?2, ?3, ?4)",
-        params![actor.id.value(), id, now.value(), details],
-    )? != 1
-    {
-        return Err(storage_error());
+    fn request_json(&self, actor: &PosUser) -> Result<String> {
+        canonical_open(self.0, actor.id)
     }
-    let result = RegisterOpened {
-        session,
-        duplicate: false,
-    };
-    operations::save(
-        &transaction,
-        REGISTER_OPEN,
-        reference,
-        actor.id,
-        &request_json,
-        &result,
-        now,
-    )?;
-    transaction.commit()?;
-    Ok(result)
+
+    fn replayed(&self, saved: OperationResult, actor: &PosUser) -> Result<RegisterOpened> {
+        let OperationResult::Register(replay) = saved else {
+            return Err(storage_error());
+        };
+        let session = &replay.session;
+        if replay.duplicate
+            || !matches!(session.status, RegisterStatus::Open)
+            || session.opened_by != Some(actor.id)
+            || session.opening_float != self.0.opening_float
+            || session.opening_note != self.0.note.trim()
+            || session.closed_at.is_some()
+            || session.closed_by.is_some()
+            || session.closing_count.is_some()
+            || session.expected_total.is_some()
+            || session.difference.is_some()
+            || !session.closing_note.is_empty()
+        {
+            return Err(storage_error());
+        }
+        Ok(replay)
+    }
+
+    fn check(
+        &self,
+        transaction: &Transaction<'_>,
+        _actor: &PosUser,
+    ) -> Result<Check<RegisterOpened, ()>> {
+        if open_exists(transaction)? {
+            return Err(ApiError::new(
+                "register_already_open",
+                "A cash session is already open.",
+            ));
+        }
+        Ok(Check::Ready(()))
+    }
+
+    fn write(
+        &self,
+        transaction: &Transaction<'_>,
+        actor: &PosUser,
+        (): (),
+        now: UtcMicros,
+    ) -> Result<RegisterOpened> {
+        let input = self.0;
+        let note = input.note.trim();
+        let previous_count = last_counted_total(transaction)?;
+        let opening_difference =
+            previous_count.map(|count| input.opening_float.cents() - count.cents());
+        let id: i64 = transaction.query_row(
+            "INSERT INTO register_sessions(status, opened_at, opening_float_cents, opened_by, opening_note,
+                 opening_difference_cents)
+             VALUES('open', ?1, ?2, ?3, ?4, ?5) RETURNING id",
+            params![now.value(), input.opening_float.cents(), actor.id.value(), note, opening_difference],
+            |row| row.get(0),
+        )?;
+        let session = session_by_id(transaction, id)?.ok_or_else(storage_error)?;
+        let details = json!({
+            "opening_float": input.opening_float,
+            "last_counted_total": previous_count,
+            "opening_difference": session.opening_difference,
+        })
+        .to_string();
+        if transaction.execute(
+            "INSERT INTO audit_log(user_id, action, entity_type, entity_id, occurred_at, details_json)
+             VALUES(?1, 'create', 'register_session', ?2, ?3, ?4)",
+            params![actor.id.value(), id, now.value(), details],
+        )? != 1
+        {
+            return Err(storage_error());
+        }
+        Ok(RegisterOpened {
+            session,
+            duplicate: false,
+        })
+    }
 }
 
 /// The drawer reasons the app writes by itself (not typed by a person).
@@ -243,46 +266,6 @@ fn backup_warning(store: &Store, after_close: bool) -> Result<()> {
         events(&RegisterBackupWarning::Failed { code: error.code });
     }
     Ok(())
-}
-
-fn check_open(
-    transaction: &Transaction<'_>,
-    actor: &PosUser,
-    reference: &str,
-    opening_float: Money,
-    note: &str,
-) -> Result<(String, Option<RegisterOpened>)> {
-    let request_json = open_request_json(actor.id, opening_float, note)?;
-    let replay = operations::retry(transaction, actor, REGISTER_OPEN, reference, &request_json)?;
-    if let Some(saved) = replay {
-        let OperationResult::Register(mut replay) = saved else {
-            return Err(storage_error());
-        };
-        let session = &replay.session;
-        if replay.duplicate
-            || !matches!(session.status, RegisterStatus::Open)
-            || session.opened_by != Some(actor.id)
-            || session.opening_float != opening_float
-            || session.opening_note != note
-            || session.closed_at.is_some()
-            || session.closed_by.is_some()
-            || session.closing_count.is_some()
-            || session.expected_total.is_some()
-            || session.difference.is_some()
-            || !session.closing_note.is_empty()
-        {
-            return Err(storage_error());
-        }
-        replay.duplicate = true;
-        return Ok((request_json, Some(replay)));
-    }
-    if open_exists(transaction)? {
-        return Err(ApiError::new(
-            "register_already_open",
-            "A cash session is already open.",
-        ));
-    }
-    Ok((request_json, None))
 }
 
 fn open_exists(transaction: &Transaction<'_>) -> Result<bool> {
@@ -567,7 +550,6 @@ struct CashMovementRequest<'a> {
 
 impl<'a> CashMovementRequest<'a> {
     fn normalize(input: &'a CashMovementCreate, actor_id: Id) -> Result<Self> {
-        validate_reference(&input.client_reference)?;
         let amount = input.amount.positive()?;
         let reason = validate_reason(&input.reason)?;
         Ok(Self {
@@ -597,109 +579,39 @@ pub fn cash_movement_create(
     session_id: &str,
     input: &CashMovementCreate,
 ) -> Result<CashMovementCreated> {
-    let (preflight, actor) = store.authorized_transaction_with_actor(
-        session_id,
-        TransactionBehavior::Deferred,
-        Gate::Staff,
-    )?;
-    let reference = input.client_reference.as_str();
-    let mut request = CashMovementRequest::normalize(input, actor.id)?;
-    let amount = request.amount;
-    let (_, replay) = check_cash_movement(&preflight, &actor, reference, &request)?;
-    preflight.commit()?;
-    if let Some(replay) = replay {
-        return Ok(replay);
-    }
-
-    daily_backup_warning(store)?;
-    let (transaction, actor) = store.authorized_transaction_with_actor(
-        session_id,
-        TransactionBehavior::Immediate,
-        Gate::Staff,
-    )?;
-    request.actor_id = actor.id;
-    let (request_json, replay) = check_cash_movement(&transaction, &actor, reference, &request)?;
-    if let Some(replay) = replay {
-        transaction.commit()?;
-        return Ok(replay);
-    }
-
-    if request.kind == "cash_in" {
-        ensure_drawer_capacity(&transaction, request.session, amount.cents(), "amount")?;
-    }
-    let now = UtcMicros::now();
-    let id: i64 = transaction.query_row(
-        "INSERT INTO register_movements(
-            session_id, kind, amount_cents, reason, method, created_by, occurred_at,
-            sale_id, sale_payment_id, debt_payment_id)
-         VALUES(?1, ?2, ?3, ?4, 'cash', ?5, ?6, NULL, NULL, NULL) RETURNING id",
-        params![
-            request.session.value(),
-            request.kind,
-            request.amount.cents(),
-            request.reason,
-            actor.id.value(),
-            now.value()
-        ],
-        |row| row.get(0),
-    )?;
-    let movement =
-        transaction.query_row(&format!("{MOVEMENT_SELECT} WHERE m.id = ?1"), [id], |row| {
-            Ok(project_movement(row))
-        })??;
-    let details = json!({
-        "kind": request.kind,
-        "amount": request.amount,
-        "session_id": request.session,
-        "reason": request.reason,
-    })
-    .to_string();
-    if transaction.execute(
-        "INSERT INTO audit_log(user_id, action, entity_type, entity_id, occurred_at, details_json)
-         VALUES(?1, 'create', 'register_movement', ?2, ?3, ?4)",
-        params![actor.id.value(), id, now.value(), details],
-    )? != 1
-    {
-        return Err(storage_error());
-    }
-    let result = CashMovementCreated {
-        movement,
-        duplicate: false,
-    };
-    operations::save(
-        &transaction,
-        CASH_MOVEMENT_CREATE,
-        reference,
-        actor.id,
-        &request_json,
-        &result,
-        now,
-    )?;
-    transaction.commit()?;
-    Ok(result)
+    run_recorded(store, session_id, &CreateCashMovement(input))
 }
 
-fn check_cash_movement(
-    transaction: &Transaction<'_>,
-    actor: &PosUser,
-    reference: &str,
-    request: &CashMovementRequest<'_>,
-) -> Result<(String, Option<CashMovementCreated>)> {
-    // Only the owner takes cash out of the drawer. This comes before the replay and before the
-    // "enough cash" check: a retry gets the same refusal, and a refusal never says what the drawer
-    // holds, which a cashier counting blind must not learn.
-    if request.kind == "cash_out" && !actor.is_admin {
-        return Err(ApiError::new("forbidden", "Owner permission is required."));
+struct CreateCashMovement<'a>(&'a CashMovementCreate);
+
+impl<'a> Recorded for CreateCashMovement<'a> {
+    type Output = CashMovementCreated;
+    type Prepared = CashMovementRequest<'a>;
+
+    const GATE: Gate = Gate::Staff;
+
+    fn command(&self) -> &'static str {
+        CASH_MOVEMENT_CREATE
     }
-    let request_json = request.canonical_json()?;
-    if let Some(saved) = operations::retry(
-        transaction,
-        actor,
-        CASH_MOVEMENT_CREATE,
-        reference,
-        &request_json,
-    )? {
-        let OperationResult::Cash(mut replay) = saved else {
+
+    fn reference(&self) -> &str {
+        &self.0.client_reference
+    }
+
+    fn request_json(&self, actor: &PosUser) -> Result<String> {
+        let request = CashMovementRequest::normalize(self.0, actor.id)?;
+        // Only the owner takes cash out of the drawer. This comes before the replay and before the
+        // "enough cash" check: a retry gets the same refusal, and a refusal never says what the
+        // drawer holds, which a cashier counting blind must not learn.
+        if request.kind == "cash_out" && !actor.is_admin {
+            return Err(ApiError::new("forbidden", "Owner permission is required."));
+        }
+        request.canonical_json()
+    }
+
+    fn replayed(&self, saved: OperationResult, actor: &PosUser) -> Result<CashMovementCreated> {
+        let request = CashMovementRequest::normalize(self.0, actor.id)?;
+        let OperationResult::Cash(replay) = saved else {
             return Err(storage_error());
         };
         let movement = &replay.movement;
@@ -719,31 +631,93 @@ fn check_cash_movement(
         {
             return Err(storage_error());
         }
-        replay.duplicate = true;
-        return Ok((request_json, Some(replay)));
+        Ok(replay)
     }
 
-    let status: Option<String> = transaction
-        .query_row(
-            "SELECT status FROM register_sessions WHERE id = ?1",
-            [request.session.value()],
-            |row| row.get(0),
-        )
-        .optional()?;
-    match status.as_deref() {
-        Some("open") => {
-            if request.kind == "cash_out" {
-                ensure_drawer_cash(transaction, request.session, request.amount)?;
+    fn check(
+        &self,
+        transaction: &Transaction<'_>,
+        actor: &PosUser,
+    ) -> Result<Check<CashMovementCreated, Self::Prepared>> {
+        let request = CashMovementRequest::normalize(self.0, actor.id)?;
+        let status: Option<String> = transaction
+            .query_row(
+                "SELECT status FROM register_sessions WHERE id = ?1",
+                [request.session.value()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        match status.as_deref() {
+            Some("open") => {
+                if request.kind == "cash_out" {
+                    ensure_drawer_cash(transaction, request.session, request.amount)?;
+                }
+                Ok(Check::Ready(request))
             }
-            Ok((request_json, None))
+            Some("closed") if open_exists(transaction)? => Err(ApiError::new(
+                "register_closed",
+                "The cash session is closed.",
+            )),
+            Some("closed") => Err(drawer_required()),
+            None => Err(ApiError::new("not_found", "Cash session was not found.")),
+            _ => Err(storage_error()),
         }
-        Some("closed") if open_exists(transaction)? => Err(ApiError::new(
-            "register_closed",
-            "The cash session is closed.",
-        )),
-        Some("closed") => Err(drawer_required()),
-        None => Err(ApiError::new("not_found", "Cash session was not found.")),
-        _ => Err(storage_error()),
+    }
+
+    fn write(
+        &self,
+        transaction: &Transaction<'_>,
+        actor: &PosUser,
+        request: Self::Prepared,
+        now: UtcMicros,
+    ) -> Result<CashMovementCreated> {
+        if request.kind == "cash_in" {
+            ensure_drawer_capacity(
+                transaction,
+                request.session,
+                request.amount.cents(),
+                "amount",
+            )?;
+        }
+        let id: i64 = transaction.query_row(
+            "INSERT INTO register_movements(
+                session_id, kind, amount_cents, reason, method, created_by, occurred_at,
+                sale_id, sale_payment_id, debt_payment_id)
+             VALUES(?1, ?2, ?3, ?4, 'cash', ?5, ?6, NULL, NULL, NULL) RETURNING id",
+            params![
+                request.session.value(),
+                request.kind,
+                request.amount.cents(),
+                request.reason,
+                actor.id.value(),
+                now.value()
+            ],
+            |row| row.get(0),
+        )?;
+        let movement = transaction.query_row(
+            &format!("{MOVEMENT_SELECT} WHERE m.id = ?1"),
+            [id],
+            |row| Ok(project_movement(row)),
+        )??;
+        let details = json!({
+            "kind": request.kind,
+            "amount": request.amount,
+            "session_id": request.session,
+            "reason": request.reason,
+        })
+        .to_string();
+        if transaction.execute(
+            "INSERT INTO audit_log(user_id, action, entity_type, entity_id, occurred_at, details_json)
+             VALUES(?1, 'create', 'register_movement', ?2, ?3, ?4)",
+            params![actor.id.value(), id, now.value(), details],
+        )? != 1
+        {
+            return Err(storage_error());
+        }
+        Ok(CashMovementCreated {
+            movement,
+            duplicate: false,
+        })
     }
 }
 

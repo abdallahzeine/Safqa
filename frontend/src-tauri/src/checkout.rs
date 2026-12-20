@@ -1,7 +1,7 @@
 //! Atomic sale creation and immutable checkout retry.
 #![cfg(windows)]
 
-use rusqlite::{Transaction, TransactionBehavior, params};
+use rusqlite::{Transaction, params};
 use serde::{Serialize, Serializer};
 use serde_json::{Value, json};
 
@@ -9,11 +9,8 @@ use crate::{
     dto::{Id, MAX_SAFE_ID, Method, OperationResult, PosUser, SaleCreate, SaleCreated, Variant},
     error::{ApiError, Result},
     money::Money,
-    operations::{self, SALE_CREATE},
-    register::{
-        daily_backup_warning, ensure_drawer_capacity, open_shift_id, require_open_drawer,
-        validate_reference,
-    },
+    operations::{Check, Recorded, SALE_CREATE, run_recorded},
+    register::{ensure_drawer_capacity, open_shift_id, require_open_drawer},
     sales::{SALE_HEADERS, SaleProjector},
     state::{Gate, Store},
     time::UtcMicros,
@@ -56,7 +53,6 @@ struct CheckoutRequest<'a> {
 
 impl<'a> CheckoutRequest<'a> {
     fn normalize(input: &'a SaleCreate, actor_id: Id) -> Result<Self> {
-        validate_reference(&input.client_reference)?;
         let customer_name = input.customer_name.trim();
         let notes = input.notes.trim();
         if customer_name.chars().take(256).count() > 255 {
@@ -166,75 +162,74 @@ pub(crate) fn check_tender(
 
 /// Run under Store exclusion.
 pub fn sale_create(store: &Store, session_id: &str, input: &SaleCreate) -> Result<SaleCreated> {
-    let reference = &input.client_reference;
-    let (preflight, actor) = store.authorized_transaction_with_actor(
-        session_id,
-        TransactionBehavior::Deferred,
-        Gate::Staff,
-    )?;
-    let mut request = CheckoutRequest::normalize(input, actor.id)?;
-    let canonical = request.canonical_json()?;
-    let replay = retry(&preflight, &actor, reference, &canonical)?;
-    if replay.is_none() {
-        prepare_sale(&preflight, &request)?;
-    }
-    preflight.commit()?;
-    if let Some(replay) = replay {
-        return Ok(replay);
-    }
-
-    daily_backup_warning(store)?;
-
-    let (transaction, actor) = store.authorized_transaction_with_actor(
-        session_id,
-        TransactionBehavior::Immediate,
-        Gate::Staff,
-    )?;
-    request.actor_id = actor.id;
-    let canonical = request.canonical_json()?;
-    if let Some(replay) = retry(&transaction, &actor, reference, &canonical)? {
-        transaction.commit()?;
-        return Ok(replay);
-    }
-
-    let mut prepared = prepare_sale(&transaction, &request)?;
-    prepared.order_number = crate::local_storage::order_mark(&store.paths, &transaction)?
-        .checked_add(1)
-        .filter(|number| *number <= crate::dto::MAX_SAFE_ID)
-        .ok_or_else(storage_error)?;
-    let now = UtcMicros::now();
-    let result = write_sale(&transaction, reference, &request, &prepared, now)?;
-    operations::save(
-        &transaction,
-        SALE_CREATE,
-        reference,
-        actor.id,
-        &canonical,
-        &result,
-        now,
-    )?;
-    crate::local_storage::reserve_order_mark(&store.paths, prepared.order_number)?;
-    transaction.commit()?;
-    Ok(result)
+    run_recorded(store, session_id, &CreateSale { store, input })
 }
 
-fn retry(
-    transaction: &Transaction<'_>,
-    actor: &PosUser,
-    reference: &str,
-    canonical: &str,
-) -> Result<Option<SaleCreated>> {
-    match operations::retry(transaction, actor, SALE_CREATE, reference, canonical)? {
-        None => Ok(None),
-        Some(OperationResult::Sale(mut saved))
-            if !saved.duplicate
-                && saved.sale.created_by == Some(actor.id)
-                && saved.sale.client_reference.as_deref() == Some(reference) =>
-        {
-            saved.duplicate = true;
-            Ok(Some(saved))
+struct CreateSale<'a> {
+    store: &'a Store,
+    input: &'a SaleCreate,
+}
+
+impl<'a> Recorded for CreateSale<'a> {
+    type Output = SaleCreated;
+    type Prepared = (CheckoutRequest<'a>, PreparedSale);
+
+    const GATE: Gate = Gate::Staff;
+
+    fn command(&self) -> &'static str {
+        SALE_CREATE
+    }
+
+    fn reference(&self) -> &str {
+        &self.input.client_reference
+    }
+
+    fn request_json(&self, actor: &PosUser) -> Result<String> {
+        canonical_request(self.input, actor.id)
+    }
+
+    fn replayed(&self, saved: OperationResult, actor: &PosUser) -> Result<SaleCreated> {
+        match saved {
+            OperationResult::Sale(saved)
+                if !saved.duplicate
+                    && saved.sale.created_by == Some(actor.id)
+                    && saved.sale.client_reference.as_deref() == Some(self.reference()) =>
+            {
+                Ok(saved)
+            }
+            _ => Err(storage_error()),
         }
-        Some(_) => Err(storage_error()),
+    }
+
+    fn check(
+        &self,
+        transaction: &Transaction<'_>,
+        actor: &PosUser,
+    ) -> Result<Check<SaleCreated, Self::Prepared>> {
+        let request = CheckoutRequest::normalize(self.input, actor.id)?;
+        let prepared = prepare_sale(transaction, &request)?;
+        Ok(Check::Ready((request, prepared)))
+    }
+
+    fn write(
+        &self,
+        transaction: &Transaction<'_>,
+        _actor: &PosUser,
+        (request, mut prepared): Self::Prepared,
+        now: UtcMicros,
+    ) -> Result<SaleCreated> {
+        prepared.order_number = crate::local_storage::order_mark(&self.store.paths, transaction)?
+            .checked_add(1)
+            .filter(|number| *number <= crate::dto::MAX_SAFE_ID)
+            .ok_or_else(storage_error)?;
+        write_sale(transaction, self.reference(), &request, &prepared, now)
+    }
+
+    // The mark outside the database is raised after the receipt is saved and before the commit:
+    // if it cannot be written the sale is not saved, and a sale that is saved is never behind it.
+    fn before_commit(&self, result: &SaleCreated) -> Result<()> {
+        let number = i64::try_from(result.sale.order_number).map_err(|_| storage_error())?;
+        crate::local_storage::reserve_order_mark(&self.store.paths, number)
     }
 }
 

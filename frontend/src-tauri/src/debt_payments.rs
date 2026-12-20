@@ -1,11 +1,11 @@
 //! Collect a debt and save its original result in the same transaction.
 //!
-//! `pay_debt` is the one place a payment on a debt is written. `debt_payment_create` calls it for
-//! one debt, and `customer_payments` calls it once for each debt a customer's payment covers, so
-//! the two can never write a payment differently.
+//! `collect` is the one place a payment on a debt is written. `debt_payment_create` runs it for one
+//! debt, and `customer_payments` calls `pay_debt` (`prepare_collection`, then `collect`) once for
+//! each debt a customer's payment covers, so the two can never write a payment differently.
 #![cfg(windows)]
 
-use rusqlite::{Transaction, TransactionBehavior, params};
+use rusqlite::{Transaction, params};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -17,10 +17,9 @@ use crate::{
     },
     error::{ApiError, Result},
     money::Money,
-    operations::{self, DEBT_PAYMENT_CREATE},
+    operations::{Check, DEBT_PAYMENT_CREATE, Recorded, run_recorded},
     register::{
-        ReasonKind, daily_backup_warning, ensure_drawer_capacity, open_shift_id,
-        require_open_drawer, system_reason, validate_reference,
+        ReasonKind, ensure_drawer_capacity, open_shift_id, require_open_drawer, system_reason,
     },
     sales::{SALE_HEADERS, SaleProjector},
     settings,
@@ -62,51 +61,75 @@ pub fn debt_payment_create(
     session_id: &str,
     input: &DebtPaymentCreate,
 ) -> Result<DebtPaymentCreated> {
-    let (preflight, actor) = store.authorized_transaction_with_actor(
-        session_id,
-        TransactionBehavior::Deferred,
-        Gate::Staff,
-    )?;
-    let reference = input.client_reference.as_str();
-    validate_reference(reference)?;
-    let payment = Payment {
-        debt: input.debt,
-        amount: input.amount,
-        method: input.method,
-        reference,
-    };
-    let (_, replay) = check_retry(&preflight, &actor, input)?;
-    if let Some(saved) = replay {
-        preflight.commit()?;
-        return Ok(saved);
-    }
-    prepare_collection(&preflight, &payment)?;
-    preflight.commit()?;
+    run_recorded(store, session_id, &CreatePayment(input))
+}
 
-    daily_backup_warning(store)?;
-    let (transaction, actor) = store.authorized_transaction_with_actor(
-        session_id,
-        TransactionBehavior::Immediate,
-        Gate::Staff,
-    )?;
-    let (canonical, replay) = check_retry(&transaction, &actor, input)?;
-    if let Some(saved) = replay {
-        transaction.commit()?;
-        return Ok(saved);
+struct CreatePayment<'a>(&'a DebtPaymentCreate);
+
+impl CreatePayment<'_> {
+    fn payment(&self) -> Payment<'_> {
+        Payment {
+            debt: self.0.debt,
+            amount: self.0.amount,
+            method: self.0.method,
+            reference: &self.0.client_reference,
+        }
     }
-    let now = UtcMicros::now();
-    let result = pay_debt(&transaction, &payment, actor.id, now)?;
-    operations::save(
-        &transaction,
-        DEBT_PAYMENT_CREATE,
-        reference,
-        actor.id,
-        &canonical,
-        &result,
-        now,
-    )?;
-    transaction.commit()?;
-    Ok(result)
+}
+
+impl Recorded for CreatePayment<'_> {
+    type Output = DebtPaymentCreated;
+    type Prepared = Collection;
+
+    const GATE: Gate = Gate::Staff;
+
+    fn command(&self) -> &'static str {
+        DEBT_PAYMENT_CREATE
+    }
+
+    fn reference(&self) -> &str {
+        &self.0.client_reference
+    }
+
+    fn request_json(&self, actor: &PosUser) -> Result<String> {
+        canonical_request(self.0, actor.id)
+    }
+
+    fn replayed(&self, saved: OperationResult, actor: &PosUser) -> Result<DebtPaymentCreated> {
+        let input = self.0;
+        match saved {
+            OperationResult::Payment(saved)
+                if !saved.duplicate
+                    && saved.payment.debt == input.debt
+                    && saved.payment.amount == input.amount
+                    && saved.payment.method == input.method
+                    && saved.payment.recorded_by == Some(actor.id)
+                    && saved.debt.id == input.debt
+                    && saved.debt.sale == saved.sale.as_ref().map(|sale| sale.id) =>
+            {
+                Ok(saved)
+            }
+            _ => Err(storage_error()),
+        }
+    }
+
+    fn check(
+        &self,
+        transaction: &Transaction<'_>,
+        _actor: &PosUser,
+    ) -> Result<Check<DebtPaymentCreated, Collection>> {
+        prepare_collection(transaction, &self.payment()).map(Check::Ready)
+    }
+
+    fn write(
+        &self,
+        transaction: &Transaction<'_>,
+        actor: &PosUser,
+        collection: Collection,
+        now: UtcMicros,
+    ) -> Result<DebtPaymentCreated> {
+        collect(transaction, &self.payment(), collection, actor.id, now)
+    }
 }
 
 /// The request text `operations` compares when a reference is seen again.
@@ -118,38 +141,6 @@ pub(crate) fn canonical_request(input: &DebtPaymentCreate, actor: Id) -> Result<
         method: input.method,
     })
     .map_err(|_| ApiError::internal())
-}
-
-fn check_retry(
-    transaction: &Transaction<'_>,
-    actor: &PosUser,
-    input: &DebtPaymentCreate,
-) -> Result<(String, Option<DebtPaymentCreated>)> {
-    let canonical = canonical_request(input, actor.id)?;
-    let replay = operations::retry(
-        transaction,
-        actor,
-        DEBT_PAYMENT_CREATE,
-        &input.client_reference,
-        &canonical,
-    )?;
-    let saved = match replay {
-        None => None,
-        Some(OperationResult::Payment(mut saved))
-            if !saved.duplicate
-                && saved.payment.debt == input.debt
-                && saved.payment.amount == input.amount
-                && saved.payment.method == input.method
-                && saved.payment.recorded_by == Some(actor.id)
-                && saved.debt.id == input.debt
-                && saved.debt.sale == saved.sale.as_ref().map(|sale| sale.id) =>
-        {
-            saved.duplicate = true;
-            Some(saved)
-        }
-        Some(_) => return Err(storage_error()),
-    };
-    Ok((canonical, saved))
 }
 
 struct Collection {

@@ -7,7 +7,7 @@
 //! same transaction, so a replay of the same reference returns the saved result and writes nothing.
 #![cfg(windows)]
 
-use rusqlite::{OptionalExtension, Transaction, TransactionBehavior};
+use rusqlite::{OptionalExtension, Transaction};
 use serde::Serialize;
 
 use crate::{
@@ -19,8 +19,8 @@ use crate::{
     },
     error::{ApiError, Result},
     money::{Money, format_cents},
-    operations::{self, CUSTOMER_PAYMENT_CREATE},
-    register::{daily_backup_warning, require_open_drawer, validate_reference},
+    operations::{self, CUSTOMER_PAYMENT_CREATE, Check, Recorded, run_recorded},
+    register::require_open_drawer,
     state::{Gate, Store},
     time::UtcMicros,
 };
@@ -38,47 +38,63 @@ pub fn customer_payment_create(
     session_id: &str,
     input: &CustomerPaymentCreate,
 ) -> Result<CustomerPaymentCreated> {
-    let (preflight, actor) = store.authorized_transaction_with_actor(
-        session_id,
-        TransactionBehavior::Deferred,
-        Gate::Staff,
-    )?;
-    let reference = input.client_reference.as_str();
-    validate_reference(reference)?;
-    let (_, replay) = check_retry(&preflight, &actor, input)?;
-    if let Some(saved) = replay {
-        preflight.commit()?;
-        return Ok(saved);
-    }
-    plan(&preflight, input)?;
-    preflight.commit()?;
+    run_recorded(store, session_id, &CreateCustomerPayment(input))
+}
 
-    daily_backup_warning(store)?;
-    let (transaction, actor) = store.authorized_transaction_with_actor(
-        session_id,
-        TransactionBehavior::Immediate,
-        Gate::Staff,
-    )?;
-    let (canonical, replay) = check_retry(&transaction, &actor, input)?;
-    if let Some(saved) = replay {
-        transaction.commit()?;
-        return Ok(saved);
+struct CreateCustomerPayment<'a>(&'a CustomerPaymentCreate);
+
+impl Recorded for CreateCustomerPayment<'_> {
+    type Output = CustomerPaymentCreated;
+    type Prepared = Plan;
+
+    const GATE: Gate = Gate::Staff;
+
+    fn command(&self) -> &'static str {
+        CUSTOMER_PAYMENT_CREATE
     }
-    let plan = plan(&transaction, input)?;
-    let now = UtcMicros::now();
+
+    fn reference(&self) -> &str {
+        &self.0.client_reference
+    }
+
+    fn request_json(&self, actor: &PosUser) -> Result<String> {
+        canonical_request(self.0, actor.id)
+    }
+
+    fn replayed(&self, saved: OperationResult, actor: &PosUser) -> Result<CustomerPaymentCreated> {
+        let input = self.0;
+        match saved {
+            OperationResult::CustomerPayment(saved)
+                if !saved.duplicate
+                    && saved.customer_id == input.customer_id
+                    && saved.amount == input.amount
+                    && saved.method == input.method
+                    && saved.recorded_by == actor.id =>
+            {
+                Ok(saved)
+            }
+            _ => Err(storage_error()),
+        }
+    }
+
+    fn check(
+        &self,
+        transaction: &Transaction<'_>,
+        _actor: &PosUser,
+    ) -> Result<Check<CustomerPaymentCreated, Plan>> {
+        plan(transaction, self.0).map(Check::Ready)
+    }
+
     // Any error from here on drops the transaction, which takes back every part already written.
-    let result = collect(&transaction, input, &plan, actor.id, now)?;
-    operations::save(
-        &transaction,
-        CUSTOMER_PAYMENT_CREATE,
-        reference,
-        actor.id,
-        &canonical,
-        &result,
-        now,
-    )?;
-    transaction.commit()?;
-    Ok(result)
+    fn write(
+        &self,
+        transaction: &Transaction<'_>,
+        actor: &PosUser,
+        plan: Plan,
+        now: UtcMicros,
+    ) -> Result<CustomerPaymentCreated> {
+        collect(transaction, self.0, &plan, actor.id, now)
+    }
 }
 
 /// The request text `operations` compares when a reference is seen again.
@@ -90,36 +106,6 @@ pub(crate) fn canonical_request(input: &CustomerPaymentCreate, actor: Id) -> Res
         method: input.method,
     })
     .map_err(|_| ApiError::internal())
-}
-
-fn check_retry(
-    transaction: &Transaction<'_>,
-    actor: &PosUser,
-    input: &CustomerPaymentCreate,
-) -> Result<(String, Option<CustomerPaymentCreated>)> {
-    let canonical = canonical_request(input, actor.id)?;
-    let replay = operations::retry(
-        transaction,
-        actor,
-        CUSTOMER_PAYMENT_CREATE,
-        &input.client_reference,
-        &canonical,
-    )?;
-    let saved = match replay {
-        None => None,
-        Some(OperationResult::CustomerPayment(mut saved))
-            if !saved.duplicate
-                && saved.customer_id == input.customer_id
-                && saved.amount == input.amount
-                && saved.method == input.method
-                && saved.recorded_by == actor.id =>
-        {
-            saved.duplicate = true;
-            Some(saved)
-        }
-        Some(_) => return Err(storage_error()),
-    };
-    Ok((canonical, saved))
 }
 
 /// The saved payment behind a payment receipt: what `customer_payment_create` replied when it was

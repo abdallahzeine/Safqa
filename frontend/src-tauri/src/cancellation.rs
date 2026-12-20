@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use rusqlite::{Transaction, TransactionBehavior, params};
+use rusqlite::{Transaction, params};
 use serde_json::json;
 
 use crate::{
@@ -13,11 +13,8 @@ use crate::{
     },
     error::{ApiError, Result},
     money::Money,
-    operations::{self, SALE_CANCEL, SALE_RETURN},
-    register::{
-        ReasonKind, daily_backup_warning, ensure_drawer_cash, open_shift_id, require_open_drawer,
-        system_reason, validate_reference,
-    },
+    operations::{Check, Recorded, SALE_CANCEL, SALE_RETURN, run_recorded},
+    register::{ReasonKind, ensure_drawer_cash, open_shift_id, require_open_drawer, system_reason},
     sales::read_sale,
     settings,
     state::{Gate, Store},
@@ -69,16 +66,7 @@ impl<'a> Adjustment<'a> {
         }
     }
 
-    fn command(&self) -> &'static str {
-        if self.quantities.is_none() {
-            SALE_CANCEL
-        } else {
-            SALE_RETURN
-        }
-    }
-
     pub(crate) fn canonical(&self, actor: Id) -> Result<String> {
-        validate_reference(self.reference)?;
         if !(1..=120).contains(&self.reason.chars().count()) || self.reason.contains('\0') {
             return Err(ApiError::validation(
                 "reason",
@@ -91,28 +79,6 @@ impl<'a> Adjustment<'a> {
         })
         .to_string())
     }
-
-    fn replay(
-        &self,
-        transaction: &Transaction<'_>,
-        actor: &PosUser,
-        canonical: &str,
-    ) -> Result<Option<SaleCancelled>> {
-        match operations::retry(
-            transaction,
-            actor,
-            self.command(),
-            self.reference,
-            canonical,
-        )? {
-            None => Ok(None),
-            Some(OperationResult::Return(mut result)) => {
-                result.duplicate = true;
-                Ok(Some(*result))
-            }
-            Some(_) => Err(ApiError::internal()),
-        }
-    }
 }
 
 pub(crate) fn adjust(
@@ -120,55 +86,62 @@ pub(crate) fn adjust(
     session_id: &str,
     input: &Adjustment<'_>,
 ) -> Result<SaleCancelled> {
-    let (preflight, actor) = store.authorized_transaction_with_actor(
-        session_id,
-        TransactionBehavior::Deferred,
-        Gate::Admin,
-    )?;
-    let canonical = input.canonical(actor.id)?;
-    if let Some(saved) = input.replay(&preflight, &actor, &canonical)? {
-        preflight.commit()?;
-        return Ok(saved);
-    }
-    let sale = read_sale(&preflight, input.id)?;
-    if sale.is_cancelled && input.quantities.is_none() {
-        preflight.commit()?;
-        return Ok(already_cancelled(sale));
-    }
-    prepare(&preflight, &sale, input)?;
-    preflight.commit()?;
+    run_recorded(store, session_id, input)
+}
 
-    daily_backup_warning(store)?;
-    let (transaction, actor) = store.authorized_transaction_with_actor(
-        session_id,
-        TransactionBehavior::Immediate,
-        Gate::Admin,
-    )?;
-    let canonical = input.canonical(actor.id)?;
-    let result = if let Some(saved) = input.replay(&transaction, &actor, &canonical)? {
-        saved
-    } else {
-        let sale = read_sale(&transaction, input.id)?;
-        if sale.is_cancelled && input.quantities.is_none() {
-            already_cancelled(sale)
+impl Recorded for Adjustment<'_> {
+    type Output = SaleCancelled;
+    type Prepared = (Sale, Settlement);
+
+    const GATE: Gate = Gate::Admin;
+
+    fn command(&self) -> &'static str {
+        if self.quantities.is_none() {
+            SALE_CANCEL
         } else {
-            let prepared = prepare(&transaction, &sale, input)?;
-            let now = UtcMicros::now();
-            let result = write(&transaction, &sale, input, prepared, actor.id, now)?;
-            operations::save(
-                &transaction,
-                input.command(),
-                input.reference,
-                actor.id,
-                &canonical,
-                &result,
-                now,
-            )?;
-            result
+            SALE_RETURN
         }
-    };
-    transaction.commit()?;
-    Ok(result)
+    }
+
+    fn reference(&self) -> &str {
+        self.reference
+    }
+
+    fn request_json(&self, actor: &PosUser) -> Result<String> {
+        self.canonical(actor.id)
+    }
+
+    fn replayed(&self, saved: OperationResult, _actor: &PosUser) -> Result<SaleCancelled> {
+        match saved {
+            OperationResult::Return(result) => Ok(*result),
+            _ => Err(ApiError::internal()),
+        }
+    }
+
+    // A cancel of a sale that is already cancelled, under a reference not seen before, is answered
+    // with the sale as it is: nothing is written, no receipt is saved and no daily copy is made.
+    fn check(
+        &self,
+        transaction: &Transaction<'_>,
+        _actor: &PosUser,
+    ) -> Result<Check<SaleCancelled, Self::Prepared>> {
+        let sale = read_sale(transaction, self.id)?;
+        if sale.is_cancelled && self.quantities.is_none() {
+            return Ok(Check::Settled(already_cancelled(sale)));
+        }
+        let settlement = prepare(transaction, &sale, self)?;
+        Ok(Check::Ready((sale, settlement)))
+    }
+
+    fn write(
+        &self,
+        transaction: &Transaction<'_>,
+        actor: &PosUser,
+        (sale, settlement): Self::Prepared,
+        now: UtcMicros,
+    ) -> Result<SaleCancelled> {
+        write(transaction, &sale, self, settlement, actor.id, now)
+    }
 }
 
 fn already_cancelled(sale: Sale) -> SaleCancelled {
@@ -180,7 +153,7 @@ fn already_cancelled(sale: Sale) -> SaleCancelled {
     }
 }
 
-struct Settlement {
+pub(crate) struct Settlement {
     lines: Vec<ReturnedLine>,
     total: Money,
     debt: i64,

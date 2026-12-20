@@ -3,10 +3,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{
-    dto::{self, AuthEnvelope, Id, OperationResult},
+    dto::{self, AuthEnvelope, Id, OperationResult, PosUser},
     error::{ApiError, Result},
     money::{Money, format_cents},
-    operations,
+    operations::{Check, Recorded, run_recorded},
     state::{Gate, Store},
     time::UtcMicros,
 };
@@ -104,7 +104,6 @@ impl Request {
     }
 
     fn canonical(&self, actor: Id) -> Result<String> {
-        crate::register::validate_reference(&self.reference)?;
         let reason = self.reason.trim();
         if reason.is_empty() || reason.chars().count() > 120 || reason.contains('\0') {
             return Err(ApiError::validation(
@@ -163,101 +162,107 @@ pub(crate) fn canonical(command: &str, input: &Value, actor: Id) -> Option<Strin
 
 pub fn customer_merge(store: &Store, body: Value) -> Result<CorrectionResult> {
     let request = dto::decode::<AuthEnvelope<Merge>>(body)?.request;
-    correct(
-        store,
-        &request.session_id,
-        MERGE,
-        merge_request(request.input),
-    )
+    run_recorded(store, &request.session_id, &merge_request(request.input))
 }
 
 pub fn debt_payment_move(store: &Store, body: Value) -> Result<CorrectionResult> {
     let request = dto::decode::<AuthEnvelope<Move>>(body)?.request;
-    correct(
-        store,
-        &request.session_id,
-        MOVE,
-        move_request(request.input),
-    )
+    run_recorded(store, &request.session_id, &move_request(request.input))
 }
 
 pub fn debt_payment_reverse(store: &Store, body: Value) -> Result<CorrectionResult> {
     let request = dto::decode::<AuthEnvelope<Reverse>>(body)?.request;
-    correct(
-        store,
-        &request.session_id,
-        REVERSE,
-        reverse_request(request.input),
-    )
+    run_recorded(store, &request.session_id, &reverse_request(request.input))
 }
 
-fn correct(
-    store: &Store,
-    session: &str,
-    command: &str,
-    request: Request,
-) -> Result<CorrectionResult> {
-    let (tx, actor) = store.authorized_write_with_actor(session, Gate::Admin)?;
-    let canonical = request.canonical(actor.id)?;
-    if let Some(OperationResult::CustomerCorrection(mut saved)) =
-        operations::retry(&tx, &actor, command, &request.reference, &canonical)?
-    {
-        saved.duplicate = true;
-        return Ok(saved);
+impl Recorded for Request {
+    type Output = CorrectionResult;
+    type Prepared = ();
+
+    const GATE: Gate = Gate::Admin;
+
+    fn command(&self) -> &'static str {
+        match self.change {
+            Correction::Merge { .. } => MERGE,
+            Correction::Move { .. } => MOVE,
+            Correction::Reverse { .. } => REVERSE,
+        }
     }
-    let reason = request.reason.trim();
-    let now = UtcMicros::now();
-    let (id, entity, details) = match request.change {
-        Correction::Merge { source, target } => {
+
+    fn reference(&self) -> &str {
+        &self.reference
+    }
+
+    fn request_json(&self, actor: &PosUser) -> Result<String> {
+        self.canonical(actor.id)
+    }
+
+    fn replayed(&self, saved: OperationResult, _actor: &PosUser) -> Result<CorrectionResult> {
+        match saved {
+            OperationResult::CustomerCorrection(saved) => Ok(saved),
+            _ => Err(ApiError::new("storage_error", "Storage is unavailable.")),
+        }
+    }
+
+    // Only a merge can be refused before anything is written: a payment correction is checked as it
+    // is made, by `payment_corrections::apply`.
+    fn check(&self, tx: &Transaction<'_>, _actor: &PosUser) -> Result<Check<CorrectionResult, ()>> {
+        if let Correction::Merge { source, target } = self.change {
             if source == target {
                 return Err(ApiError::validation(
                     "target",
                     "Choose a different customer.",
                 ));
             }
-            let source_row = account(&tx, source)?;
-            account(&tx, target)?;
-            tx.execute(
-                "UPDATE debts SET customer_id=?1 WHERE customer_id=?2",
-                params![target.value(), source.value()],
-            )?;
-            tx.execute("DELETE FROM customers WHERE id=?1", [source.value()])?;
-            (
-                target,
-                "customer",
-                json!({"source": source, "source_name": source_row.name, "reason": reason}),
-            )
+            account(tx, source)?;
+            account(tx, target)?;
         }
-        Correction::Move { id, debt } => {
-            let source =
-                crate::payment_corrections::apply(&tx, id, Some(debt), actor.id, reason, now)?;
-            (
-                id,
-                "debt_payment",
-                json!({"source":source,"destination":debt,"reason":reason}),
-            )
-        }
-        Correction::Reverse { id } => {
-            let source = crate::payment_corrections::apply(&tx, id, None, actor.id, reason, now)?;
-            (id, "debt_payment", json!({"debt":source,"reason":reason}))
-        }
-    };
-    audit(&tx, actor.id, command, entity, id, now, details)?;
-    let result = CorrectionResult {
-        id,
-        duplicate: false,
-    };
-    operations::save(
-        &tx,
-        command,
-        &request.reference,
-        actor.id,
-        &canonical,
-        &result,
-        now,
-    )?;
-    tx.commit()?;
-    Ok(result)
+        Ok(Check::Ready(()))
+    }
+
+    fn write(
+        &self,
+        tx: &Transaction<'_>,
+        actor: &PosUser,
+        (): (),
+        now: UtcMicros,
+    ) -> Result<CorrectionResult> {
+        let reason = self.reason.trim();
+        let (id, entity, details) = match self.change {
+            Correction::Merge { source, target } => {
+                let source_row = account(tx, source)?;
+                tx.execute(
+                    "UPDATE debts SET customer_id=?1 WHERE customer_id=?2",
+                    params![target.value(), source.value()],
+                )?;
+                tx.execute("DELETE FROM customers WHERE id=?1", [source.value()])?;
+                (
+                    target,
+                    "customer",
+                    json!({"source": source, "source_name": source_row.name, "reason": reason}),
+                )
+            }
+            Correction::Move { id, debt } => {
+                let source =
+                    crate::payment_corrections::apply(tx, id, Some(debt), actor.id, reason, now)?;
+                (
+                    id,
+                    "debt_payment",
+                    json!({"source":source,"destination":debt,"reason":reason}),
+                )
+            }
+            Correction::Reverse { id } => {
+                let source =
+                    crate::payment_corrections::apply(tx, id, None, actor.id, reason, now)?;
+                (id, "debt_payment", json!({"debt":source,"reason":reason}))
+            }
+        };
+        audit(tx, actor.id, self.command(), entity, id, now, details)?;
+        Ok(CorrectionResult {
+            id,
+            duplicate: false,
+        })
+    }
 }
 
 pub fn customers_list(store: &Store, body: Value) -> Result<Vec<Account>> {

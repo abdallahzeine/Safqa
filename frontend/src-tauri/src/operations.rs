@@ -1,14 +1,18 @@
 #![cfg(windows)]
 
 use rusqlite::{Transaction, TransactionBehavior, params};
-use serde::de::DeserializeOwned;
+use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use uuid::Uuid;
 
 use crate::{
     checkout, customer_payments, debt_payments, debt_writes,
-    dto::{Id, OperationLookup, OperationResult, PendingOperationsSave, PosUser, Reference},
+    dto::{
+        CashMovementCreated, CustomerPaymentCreated, DebtCreated, DebtPaymentCreated, Id,
+        OperationLookup, OperationResult, PendingOperationsSave, PosUser, Reference,
+        RegisterOpened, SaleCancelled, SaleCreated,
+    },
     error::{ApiError, Result},
     register,
     state::{Gate, Store},
@@ -74,7 +78,172 @@ pub fn pending_save(store: &Store, session_id: &str, input: &PendingOperationsSa
     crate::local_storage::write(&path, value)
 }
 
-pub(crate) fn retry(
+/// A reply that says whether it answers a repeat of a request.
+pub(crate) trait Reply: Serialize {
+    fn mark_duplicate(&mut self);
+}
+
+macro_rules! replies {
+    ($($reply:ty),*) => {$(
+        impl Reply for $reply {
+            fn mark_duplicate(&mut self) {
+                self.duplicate = true;
+            }
+        }
+    )*};
+}
+
+replies!(
+    SaleCreated,
+    SaleCancelled,
+    DebtCreated,
+    DebtPaymentCreated,
+    CustomerPaymentCreated,
+    RegisterOpened,
+    CashMovementCreated,
+    crate::customers::CorrectionResult
+);
+
+/// A write the window may send again with the same `client_reference` after losing the reply.
+/// `run_recorded` is the only code that orders its steps.
+pub(crate) trait Recorded {
+    /// The reply: `duplicate` is false as written, true when a repeat gets it back.
+    type Output: Reply;
+    /// What `check` works out for `write`.
+    type Prepared;
+
+    const GATE: Gate;
+
+    fn command(&self) -> &'static str;
+    fn reference(&self) -> &str;
+
+    /// The request as saved and compared when the reference is seen again, for this person. A
+    /// refusal that must come before any saved result is looked at (input that is not valid, who
+    /// may ask) belongs here. The reference itself is already known to be a UUID v4.
+    fn request_json(&self, actor: &PosUser) -> Result<String>;
+
+    /// The saved result of an earlier send, if it is the one this request made. The result is
+    /// `storage_error` when anything else was saved under the reference.
+    fn replayed(&self, saved: OperationResult, actor: &PosUser) -> Result<Self::Output>;
+
+    /// A read-only look at whether the request can be done now. It runs before the daily copy, so
+    /// a request refused here never makes one, and again inside the write transaction.
+    fn check(
+        &self,
+        transaction: &Transaction<'_>,
+        actor: &PosUser,
+    ) -> Result<Check<Self::Output, Self::Prepared>>;
+
+    /// The domain write, in the transaction that saves the receipt. Nothing is committed here.
+    fn write(
+        &self,
+        transaction: &Transaction<'_>,
+        actor: &PosUser,
+        prepared: Self::Prepared,
+        now: UtcMicros,
+    ) -> Result<Self::Output>;
+
+    /// Runs once the receipt is saved and before the commit, for an effect outside the database
+    /// that must not outlive a write that was not saved. If it fails nothing is committed.
+    fn before_commit(&self, _result: &Self::Output) -> Result<()> {
+        Ok(())
+    }
+}
+
+/// What `Recorded::check` found.
+pub(crate) enum Check<T, P> {
+    /// The answer is already known and nothing needs writing: no daily copy, no receipt.
+    Settled(T),
+    Ready(P),
+}
+
+/// Run a recorded write: the one place that owns the order of its steps.
+///
+/// 1. In a read-only transaction: the reference must be a UUID v4, and a repeat of an earlier send
+///    gets the saved result (`duplicate` true) back. Otherwise the request is checked.
+/// 2. Only then is the daily copy made, outside any write transaction, so a request that is
+///    refused, or one that is a repeat, never makes one.
+/// 3. In a write transaction: the repeat and the check again, the write, and its receipt, which
+///    commit together.
+pub(crate) fn run_recorded<R: Recorded>(
+    store: &Store,
+    session_id: &str,
+    write: &R,
+) -> Result<R::Output> {
+    let (preflight, actor) = store.authorized_transaction_with_actor(
+        session_id,
+        TransactionBehavior::Deferred,
+        R::GATE,
+    )?;
+    register::validate_reference(write.reference())?;
+    let request_json = write.request_json(&actor)?;
+    if let Some(saved) = replay(write, &preflight, &actor, &request_json)? {
+        preflight.commit()?;
+        return Ok(saved);
+    }
+    if let Check::Settled(answer) = write.check(&preflight, &actor)? {
+        preflight.commit()?;
+        return Ok(answer);
+    }
+    preflight.commit()?;
+
+    register::daily_backup_warning(store)?;
+
+    let (transaction, actor) = store.authorized_transaction_with_actor(
+        session_id,
+        TransactionBehavior::Immediate,
+        R::GATE,
+    )?;
+    let request_json = write.request_json(&actor)?;
+    if let Some(saved) = replay(write, &transaction, &actor, &request_json)? {
+        transaction.commit()?;
+        return Ok(saved);
+    }
+    let prepared = match write.check(&transaction, &actor)? {
+        Check::Settled(answer) => {
+            transaction.commit()?;
+            return Ok(answer);
+        }
+        Check::Ready(prepared) => prepared,
+    };
+    let now = UtcMicros::now();
+    let result = write.write(&transaction, &actor, prepared, now)?;
+    save(
+        &transaction,
+        write.command(),
+        write.reference(),
+        actor.id,
+        &request_json,
+        &result,
+        now,
+    )?;
+    write.before_commit(&result)?;
+    transaction.commit()?;
+    Ok(result)
+}
+
+fn replay<R: Recorded>(
+    write: &R,
+    transaction: &Transaction<'_>,
+    actor: &PosUser,
+    request_json: &str,
+) -> Result<Option<R::Output>> {
+    let Some(saved) = retry(
+        transaction,
+        actor,
+        write.command(),
+        write.reference(),
+        request_json,
+    )?
+    else {
+        return Ok(None);
+    };
+    let mut result = write.replayed(saved, actor)?;
+    result.mark_duplicate();
+    Ok(Some(result))
+}
+
+fn retry(
     transaction: &Transaction<'_>,
     actor: &PosUser,
     command: &str,
@@ -113,13 +282,13 @@ pub(crate) fn retry(
     Ok(Some(result))
 }
 
-pub(crate) fn save(
+fn save(
     transaction: &Transaction<'_>,
     command: &str,
     reference: &str,
     actor: Id,
     request_json: &str,
-    result: &impl serde::Serialize,
+    result: &impl Serialize,
     now: UtcMicros,
 ) -> Result<()> {
     let response = serde_json::to_string(result).map_err(|_| ApiError::internal())?;
@@ -173,6 +342,7 @@ fn canonical_request(input: &Reference, actor: Id) -> Option<String> {
     if request.get("client_reference")?.as_str()? != input.client_reference {
         return None;
     }
+    register::validate_reference(&input.client_reference).ok()?;
     match input.command.as_str() {
         SALE_RETURN => crate::cancellation::Adjustment::returned(&decode(request)?)
             .ok()?

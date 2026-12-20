@@ -13,8 +13,8 @@ use crate::{
     },
     error::{ApiError, Result},
     money::Money,
-    operations::{self, DEBT_CREATE},
-    register::{daily_backup_warning, open_shift_id, validate_reference},
+    operations::{Check, DEBT_CREATE, Recorded, run_recorded},
+    register::{daily_backup_warning, open_shift_id},
     state::{Gate, Store},
     time::UtcMicros,
 };
@@ -31,7 +31,6 @@ struct ManualDebtRequest<'a> {
 
 impl<'a> ManualDebtRequest<'a> {
     fn normalize(input: &'a DebtCreate, actor_id: Id) -> Result<Self> {
-        validate_reference(&input.client_reference)?;
         let customer_name = if input.customer_id.is_some() {
             ""
         } else {
@@ -59,94 +58,124 @@ pub(crate) fn canonical_request(input: &DebtCreate, actor: Id) -> Result<String>
 }
 
 pub fn debt_create(store: &Store, session_id: &str, input: &DebtCreate) -> Result<DebtCreated> {
-    let (preflight, actor) = store.authorized_transaction_with_actor(
-        session_id,
-        TransactionBehavior::Deferred,
-        Gate::Admin,
-    )?;
-    let reference = input.client_reference.as_str();
-    let mut request = ManualDebtRequest::normalize(input, actor.id)?;
-    let ManualDebtRequest {
-        customer_name,
-        customer_id,
-        original_amount,
-        notes,
-        ..
-    } = request;
-    let (_, replay) = check_retry(&preflight, &actor, reference, &request)?;
-    if let Some(replay) = replay {
-        preflight.commit()?;
-        return Ok(replay);
-    }
-    if let Some(id) = customer_id {
-        crate::customers::identity(&preflight, id)?;
-        crate::customers::check_debt_credit(&preflight, id, original_amount)?;
-    }
-    preflight.commit()?;
+    run_recorded(store, session_id, &CreateDebt(input))
+}
 
-    daily_backup_warning(store)?;
-    let (transaction, actor) = store.authorized_transaction_with_actor(
-        session_id,
-        TransactionBehavior::Immediate,
-        Gate::Admin,
-    )?;
-    request.actor_id = actor.id;
-    let (canonical, replay) = check_retry(&transaction, &actor, reference, &request)?;
-    if let Some(replay) = replay {
-        transaction.commit()?;
-        return Ok(replay);
+struct CreateDebt<'a>(&'a DebtCreate);
+
+impl<'a> Recorded for CreateDebt<'a> {
+    type Output = DebtCreated;
+    type Prepared = ManualDebtRequest<'a>;
+
+    const GATE: Gate = Gate::Admin;
+
+    fn command(&self) -> &'static str {
+        DEBT_CREATE
     }
 
-    let customer_id =
-        crate::customers::resolve(&transaction, actor.id, customer_id, customer_name)?;
-    let (customer_name, _) = crate::customers::identity(&transaction, customer_id)?;
-    crate::customers::check_debt_credit(&transaction, customer_id, original_amount)?;
-    let now = UtcMicros::now();
-    // A debt added by hand belongs to the shift open now, if any: it needs no open drawer.
-    let shift = open_shift_id(&transaction)?.map(Id::value);
-    let id: i64 = transaction.query_row(
-        "INSERT INTO debts (customer_name, customer_id, sale_id, original_amount_cents,
-            remaining_balance_cents, status, notes, created_by, created_at, updated_at,
-            hand_added_shift_id)
-         VALUES (?1, ?6, NULL, ?2, ?2, 'open', ?3, ?4, ?5, ?5, ?7) RETURNING id",
-        params![
+    fn reference(&self) -> &str {
+        &self.0.client_reference
+    }
+
+    fn request_json(&self, actor: &PosUser) -> Result<String> {
+        canonical_request(self.0, actor.id)
+    }
+
+    fn replayed(&self, saved: OperationResult, actor: &PosUser) -> Result<DebtCreated> {
+        let request = ManualDebtRequest::normalize(self.0, actor.id)?;
+        match saved {
+            OperationResult::Debt(saved)
+                if !saved.duplicate
+                    && saved.debt.created_by == Some(actor.id)
+                    && request.customer_id.map_or_else(
+                        || {
+                            saved
+                                .debt
+                                .customer_name
+                                .eq_ignore_ascii_case(request.customer_name)
+                        },
+                        |id| saved.debt.customer_id == Some(id),
+                    )
+                    && saved.debt.notes == request.notes
+                    && saved.debt.original_amount == request.original_amount
+                    && saved.debt.remaining_balance == request.original_amount
+                    && saved.debt.status == DebtStatus::Open
+                    && saved.debt.sale.is_none()
+                    && saved.debt.created_at == saved.debt.updated_at
+                    && saved.debt.payments.is_empty() =>
+            {
+                Ok(saved)
+            }
+            _ => Err(storage_error()),
+        }
+    }
+
+    fn check(
+        &self,
+        transaction: &Transaction<'_>,
+        actor: &PosUser,
+    ) -> Result<Check<DebtCreated, Self::Prepared>> {
+        let request = ManualDebtRequest::normalize(self.0, actor.id)?;
+        if let Some(id) = request.customer_id {
+            crate::customers::identity(transaction, id)?;
+            crate::customers::check_debt_credit(transaction, id, request.original_amount)?;
+        }
+        Ok(Check::Ready(request))
+    }
+
+    fn write(
+        &self,
+        transaction: &Transaction<'_>,
+        actor: &PosUser,
+        request: Self::Prepared,
+        now: UtcMicros,
+    ) -> Result<DebtCreated> {
+        let ManualDebtRequest {
             customer_name,
-            original_amount.cents(),
+            customer_id,
+            original_amount,
             notes,
-            actor.id.value(),
-            now.value(),
-            customer_id.value(),
-            shift
-        ],
-        |row| row.get(0),
-    )?;
-    let details =
-        json!({"customer_name": customer_name, "amount": original_amount, "manual": true});
-    if transaction.execute(
-        "INSERT INTO audit_log (user_id, action, entity_type, entity_id, occurred_at, details_json)
-         VALUES (?1, 'create', 'debt', ?2, ?3, ?4)",
-        params![actor.id.value(), id, now.value(), details.to_string()],
-    )? != 1
-    {
-        return Err(storage_error());
+            ..
+        } = request;
+        let customer_id =
+            crate::customers::resolve(transaction, actor.id, customer_id, customer_name)?;
+        let (customer_name, _) = crate::customers::identity(transaction, customer_id)?;
+        crate::customers::check_debt_credit(transaction, customer_id, original_amount)?;
+        // A debt added by hand belongs to the shift open now, if any: it needs no open drawer.
+        let shift = open_shift_id(transaction)?.map(Id::value);
+        let id: i64 = transaction.query_row(
+            "INSERT INTO debts (customer_name, customer_id, sale_id, original_amount_cents,
+                remaining_balance_cents, status, notes, created_by, created_at, updated_at,
+                hand_added_shift_id)
+             VALUES (?1, ?6, NULL, ?2, ?2, 'open', ?3, ?4, ?5, ?5, ?7) RETURNING id",
+            params![
+                customer_name,
+                original_amount.cents(),
+                notes,
+                actor.id.value(),
+                now.value(),
+                customer_id.value(),
+                shift
+            ],
+            |row| row.get(0),
+        )?;
+        let details =
+            json!({"customer_name": customer_name, "amount": original_amount, "manual": true});
+        if transaction.execute(
+            "INSERT INTO audit_log (user_id, action, entity_type, entity_id, occurred_at, details_json)
+             VALUES (?1, 'create', 'debt', ?2, ?3, ?4)",
+            params![actor.id.value(), id, now.value(), details.to_string()],
+        )? != 1
+        {
+            return Err(storage_error());
+        }
+        let debt = project_debt(transaction, Id::new(id).map_err(|_| storage_error())?)?
+            .ok_or_else(storage_error)?;
+        Ok(DebtCreated {
+            debt,
+            duplicate: false,
+        })
     }
-    let debt = project_debt(&transaction, Id::new(id).map_err(|_| storage_error())?)?
-        .ok_or_else(storage_error)?;
-    let result = DebtCreated {
-        debt,
-        duplicate: false,
-    };
-    operations::save(
-        &transaction,
-        DEBT_CREATE,
-        reference,
-        actor.id,
-        &canonical,
-        &result,
-        now,
-    )?;
-    transaction.commit()?;
-    Ok(result)
 }
 
 pub fn debt_update(store: &Store, session_id: &str, input: &DebtUpdate) -> Result<Debt> {
@@ -510,43 +539,6 @@ fn validate_original_amount(amount: Money) -> Result<Money> {
     amount
         .positive()
         .map_err(|_| ApiError::validation("original_amount", "Amount must be positive."))
-}
-
-fn check_retry(
-    transaction: &Transaction<'_>,
-    actor: &PosUser,
-    reference: &str,
-    request: &ManualDebtRequest<'_>,
-) -> Result<(String, Option<DebtCreated>)> {
-    let canonical = request.canonical_json()?;
-    let replay = match operations::retry(transaction, actor, DEBT_CREATE, reference, &canonical)? {
-        None => None,
-        Some(OperationResult::Debt(mut saved))
-            if !saved.duplicate
-                && saved.debt.created_by == Some(actor.id)
-                && request.customer_id.map_or_else(
-                    || {
-                        saved
-                            .debt
-                            .customer_name
-                            .eq_ignore_ascii_case(request.customer_name)
-                    },
-                    |id| saved.debt.customer_id == Some(id),
-                )
-                && saved.debt.notes == request.notes
-                && saved.debt.original_amount == request.original_amount
-                && saved.debt.remaining_balance == request.original_amount
-                && saved.debt.status == DebtStatus::Open
-                && saved.debt.sale.is_none()
-                && saved.debt.created_at == saved.debt.updated_at
-                && saved.debt.payments.is_empty() =>
-        {
-            saved.duplicate = true;
-            Some(saved)
-        }
-        Some(_) => return Err(storage_error()),
-    };
-    Ok((canonical, replay))
 }
 
 fn storage_error() -> ApiError {

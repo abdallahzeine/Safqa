@@ -18,6 +18,7 @@ use std::{
     path::{Path, PathBuf},
 };
 use tempfile::TempDir;
+use uuid::Uuid;
 
 fn setting_value(settings: &Value, key: &str) -> Option<String> {
     settings
@@ -803,6 +804,109 @@ fn the_first_staff_settings_and_customer_write_of_each_day_makes_the_daily_copy(
 }
 
 #[test]
+fn a_refused_or_repeated_customer_correction_makes_no_daily_copy() {
+    let mut shop = Shop::new();
+    shop.freeze_clock("2026-11-22T06:00:00.000000Z");
+    let source = shop.debt("Source", "12.00");
+    let target = shop.debt("Destination", "10.00");
+    let source_debt = source["debt"]["id"].as_i64().unwrap();
+    let payment = shop.receive(source_debt, "4.00", "card")["payment"]["id"].clone();
+    // Each correction on its own day, then the same request again the next day. The extra requests
+    // are refused before anything is written.
+    let corrections = [
+        (
+            "debt_payment_move",
+            json!({"id": payment, "debt": target["debt"]["id"], "reason": "Wrong account"}),
+            vec![],
+        ),
+        (
+            "debt_payment_reverse",
+            json!({"id": payment, "reason": "Wrong amount"}),
+            vec![],
+        ),
+        (
+            "customer_merge",
+            json!({
+                "source": source["debt"]["customer_id"], "target": target["debt"]["customer_id"],
+                "reason": "Duplicate account",
+            }),
+            vec![
+                json!({"target": source["debt"]["customer_id"]}),
+                json!({"target": 9999}),
+            ],
+        ),
+    ];
+    let days = [
+        ("2026-11-23T06:00:00.000000Z", "2026-11-24T06:00:00.000000Z"),
+        ("2026-11-25T06:00:00.000000Z", "2026-11-26T06:00:00.000000Z"),
+        ("2026-11-27T06:00:00.000000Z", "2026-11-28T06:00:00.000000Z"),
+    ];
+    for ((command, fields, refused), (first_day, later_day)) in corrections.into_iter().zip(days) {
+        let request = |reference: &str, reason: &str, change: &Value| {
+            let mut request = fields.clone();
+            request["client_reference"] = json!(reference);
+            request["reason"] = json!(reason);
+            for (key, value) in change.as_object().into_iter().flatten() {
+                request[key] = value.clone();
+            }
+            request
+        };
+        shop.freeze_clock(first_day);
+        let before = copy_count(&mut shop);
+        let fresh = || Uuid::new_v4().to_string();
+        let no_change = json!({});
+        let mut refused_requests = vec![
+            request("not-a-uuid", "Reason", &no_change),
+            request(&fresh(), "  ", &no_change),
+        ];
+        for change in &refused {
+            refused_requests.push(request(&fresh(), "Reason", change));
+        }
+        for refused_request in refused_requests {
+            let (code, _) = shop.call_err(command, refused_request);
+            assert!(
+                ["validation", "not_found"].contains(&code.as_str()),
+                "{command}: {code}"
+            );
+        }
+        assert_eq!(copy_count(&mut shop), before, "{command}: refused");
+
+        let sent = request(&fresh(), "Reason", &no_change);
+        let first = shop.call(command, sent.clone()).unwrap();
+        assert_eq!(first["duplicate"], false);
+        assert_eq!(copy_count(&mut shop), before + 1, "{command}: first write");
+
+        shop.freeze_clock(later_day);
+        assert_eq!(shop.call(command, sent).unwrap()["duplicate"], true);
+        assert_eq!(copy_count(&mut shop), before + 1, "{command}: repeated");
+    }
+}
+
+#[test]
+fn cancelling_a_sale_that_is_already_cancelled_makes_no_daily_copy_and_saves_nothing() {
+    let mut shop = Shop::new();
+    shop.freeze_clock("2026-11-22T06:00:00.000000Z");
+    let tea = shop.product("Tea", &[("Cup", "1.50")])[0];
+    let sold = shop.sell(&[(tea, 1, "1.50")], "1.50", "card", None);
+    let first = shop.cancel(&sold["sale"]["id"]).unwrap();
+    assert_eq!(first["duplicate"], false);
+
+    shop.freeze_clock("2026-11-23T06:00:00.000000Z");
+    let before = copy_count(&mut shop);
+    let another_try = common::cancel_input(&sold["sale"]["id"]);
+    let second = shop.call("sale_cancel", another_try.clone()).unwrap();
+
+    assert_eq!(second["duplicate"], true);
+    assert_eq!(second["sale"], first["sale"]);
+    assert_eq!(second["return_entry"], first["return_entry"]);
+    assert_eq!(copy_count(&mut shop), before);
+    assert_eq!(
+        shop.lookup("sale_cancel", &another_try).unwrap(),
+        json!({"state": "absent"})
+    );
+}
+
+#[test]
 fn closing_a_shift_makes_a_copy_in_both_folders_that_restores_the_closed_drawer() {
     let mut shop = Shop::new();
     shop.freeze_clock("2026-11-22T06:00:00.000000Z");
@@ -1286,6 +1390,33 @@ fn order_numbers_survive_an_older_restore_and_follow_its_backup_to_a_fresh_pc() 
             3
         );
     }
+}
+
+#[test]
+fn a_sale_is_not_saved_when_its_order_number_cannot_be_remembered() {
+    let mut shop = Shop::new();
+    let tea = shop.product("Tea", &[("Cup", "1.50")])[0];
+    shop.sell(&[(tea, 1, "1.50")], "1.50", "card", None);
+    let mark = shop.root().join("order-high-water");
+    assert_eq!(fs::read_to_string(&mark).unwrap(), "1");
+
+    // A file that is open without delete sharing cannot be replaced, so the mark cannot be raised.
+    let held = OpenOptions::new()
+        .read(true)
+        .share_mode(1 | 2)
+        .open(&mark)
+        .unwrap();
+    assert_eq!(
+        shop.try_sell(&[(tea, 1, "1.50")], "1.50", "card", None),
+        Err("storage_error".into())
+    );
+    assert_eq!(sales_count(&mut shop), 1);
+    drop(held);
+
+    let sale = shop.sell(&[(tea, 1, "1.50")], "1.50", "card", None);
+    assert_eq!(sale["sale"]["order_number"], 2);
+    assert_eq!(sales_count(&mut shop), 2);
+    assert_eq!(fs::read_to_string(&mark).unwrap(), "2");
 }
 
 #[test]

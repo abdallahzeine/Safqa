@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{OWNER, OWNER_PASSWORD, Shop, payment_input, sale_input};
+use common::{OWNER, OWNER_PASSWORD, Shop, customer_payment_input, payment_input, sale_input};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -140,6 +140,100 @@ fn every_recorded_command_matches_its_own_request() {
             "{command}"
         );
     }
+}
+
+// Sends the request twice. The second answer is the first one, marked as a repeat.
+fn sent_twice(shop: &mut Shop, command: &str, request: Value) -> Value {
+    let first = shop.call(command, request.clone()).expect(command);
+    assert_eq!(first["duplicate"], false, "{command}");
+    let again = shop.call(command, request).expect(command);
+    let mut saved = first.clone();
+    saved["duplicate"] = json!(true);
+    assert_eq!(again, saved, "{command}");
+    first
+}
+
+#[test]
+fn every_recorded_command_answers_a_repeat_with_its_saved_result() {
+    let mut shop = Shop::new();
+    let tea = shop.product("Tea", &[("Cup", "10.00")])[0];
+    let sale = |shop: &mut Shop| {
+        let request = sale_input(&reference(), &[(tea, 1, "10.00")], "10.00", "card", None);
+        sent_twice(shop, "sale_create", request)
+    };
+    let debt = |shop: &mut Shop, name: &str| {
+        let request = json!({"client_reference": reference(), "customer_name": name, "original_amount": "5.00"});
+        sent_twice(shop, "debt_create", request)["debt"].clone()
+    };
+
+    let opened = sent_twice(
+        &mut shop,
+        "register_open",
+        json!({"client_reference": reference(), "opening_float": "10.00"}),
+    );
+    sent_twice(
+        &mut shop,
+        "cash_movement_create",
+        json!({
+            "client_reference": reference(), "session": opened["session"]["id"],
+            "kind": "cash_in", "amount": "2.00", "reason": "change",
+        }),
+    );
+
+    let returned = sale(&mut shop);
+    sent_twice(
+        &mut shop,
+        "sale_return",
+        json!({
+            "client_reference": reference(), "id": returned["sale"]["id"],
+            "lines": [{"item_id": returned["sale"]["items"][0]["id"], "quantity": 1}],
+            "reason": "Wrong size", "refund_cash": "0.00",
+        }),
+    );
+    let cancelled = sale(&mut shop);
+    sent_twice(
+        &mut shop,
+        "sale_cancel",
+        json!({
+            "client_reference": reference(), "id": cancelled["sale"]["id"], "reason": "Wrong order",
+        }),
+    );
+
+    let ahmad = debt(&mut shop, "Ahmad");
+    let sami = debt(&mut shop, "Sami");
+    let paid = sent_twice(
+        &mut shop,
+        "debt_payment_create",
+        payment_input(&reference(), ahmad["id"].as_i64().unwrap(), "1.00", "card"),
+    );
+    sent_twice(
+        &mut shop,
+        "customer_payment_create",
+        customer_payment_input(&reference(), &ahmad["customer_id"], "1.00", "card"),
+    );
+    sent_twice(
+        &mut shop,
+        "debt_payment_move",
+        json!({
+            "client_reference": reference(), "id": paid["payment"]["id"], "debt": sami["id"],
+            "reason": "Wrong account",
+        }),
+    );
+    sent_twice(
+        &mut shop,
+        "debt_payment_reverse",
+        json!({
+            "client_reference": reference(), "id": paid["payment"]["id"], "reason": "Wrong amount",
+        }),
+    );
+    sent_twice(
+        &mut shop,
+        "customer_merge",
+        json!({
+            "client_reference": reference(), "source": ahmad["customer_id"],
+            "target": sami["customer_id"], "reason": "Duplicate account",
+        }),
+    );
 }
 
 #[test]
