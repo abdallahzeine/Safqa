@@ -1,9 +1,9 @@
 import { useState } from 'react';
-import { apiErrorCode, errorMessage } from '../api/client';
+import { apiErrorCode } from '../api/client';
 import { runWithRecovery } from '../api/runWithRecovery';
 import { useAuth } from '../auth/AuthContext';
+import { useFormat } from '../i18n/useFormat';
 import { useLanguage } from '../i18n/useLanguage';
-import { formatMoney } from '../utils/format';
 import { formatWire, parseMoney } from '../utils/money';
 import { Banner } from './Banner';
 import { useBanner } from './useBanner';
@@ -30,7 +30,8 @@ export default function OpenDrawerForm({
   /** When given, a Cancel button sits beside Open (for the dialog). */
   onCancel?: () => void;
 }) {
-  const { t, lang, currency } = useLanguage();
+  const { t } = useLanguage();
+  const { money, formatError } = useFormat();
   const { recorder } = useAuth();
   const { showError, clearError } = useBanner();
   const [openFloat, setOpenFloat] = useState('0.00');
@@ -53,17 +54,17 @@ export default function OpenDrawerForm({
       const input = { client_reference: crypto.randomUUID(), opening_float: formatWire(openCents), ...(note ? { note } : {}) };
       const outcome = await runWithRecovery(recorder, 'register_open', input, () => setChecking(true));
       // A lost reply that Rust never saw stays stored for the pending banner. Say so and move on.
-      if (outcome.state === 'pending' || outcome.state === 'conflict') showError(errorMessage(outcome.error, t));
+      if (outcome.state === 'pending' || outcome.state === 'conflict') showError(formatError(outcome.error));
       setOpenNote('');
       await onChanged();
     } catch (err) {
       if (apiErrorCode(err) === 'register_already_open') {
         // The drawer is not in the state the screen showed: refresh so it shows the real one.
         // The form is done (a dialog closes), so this one goes to the page banner.
-        showError(errorMessage(err, t));
+        showError(formatError(err));
         await onChanged();
       } else {
-        setError(errorMessage(err, t));
+        setError(formatError(err));
       }
     } finally {
       setBusy(false);
@@ -81,7 +82,7 @@ export default function OpenDrawerForm({
       }}
     >
       {lastCounted !== null && (
-        <p className="text-sm">{t.register.lastCounted}: <b>{formatMoney(lastCounted, lang, currency)}</b></p>
+        <p className="text-sm">{t.register.lastCounted}: <b>{money(lastCounted)}</b></p>
       )}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-[12rem_minmax(0,1fr)]">
         <Field

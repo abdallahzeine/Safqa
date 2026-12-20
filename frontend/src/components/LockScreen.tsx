@@ -1,12 +1,13 @@
 import { useState } from 'react';
-import { errorMessage } from '../api/client';
 import { useAuth } from '../auth/AuthContext';
+import { useFormat } from '../i18n/useFormat';
 import { useLanguage } from '../i18n/useLanguage';
 import { Button, Field } from './ui';
 
 /** Covers the till after the idle time. The same person types their password, or someone else signs in. */
 export default function LockScreen() {
   const { t } = useLanguage();
+  const { formatError } = useFormat();
   const { user, unlock, logout } = useAuth();
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -23,7 +24,7 @@ export default function LockScreen() {
     try {
       await unlock(password);
     } catch (err) {
-      setError(errorMessage(err, t));
+      setError(formatError(err));
       setPassword('');
     } finally {
       setBusy(false);

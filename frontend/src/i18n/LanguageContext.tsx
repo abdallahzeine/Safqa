@@ -3,7 +3,6 @@ import type { ReactNode } from 'react';
 import { loadLocalLanguage, loadUiPreferences, saveUiPreferences } from '../config';
 import { pickLanguage } from '../settings/shopSettings';
 import { useShopSettings } from '../settings/ShopSettingsProvider';
-import { setShopCurrency } from '../utils/format';
 import { ar } from './ar';
 import { LanguageContext } from './context';
 import type { LanguageContextValue } from './context';
@@ -19,11 +18,6 @@ export function LanguageProvider({ children }: { children: ReactNode }) {
   const lang = pickLanguage(localChoice, loaded ? settings : null);
   const dir = lang === 'ar' ? 'rtl' : 'ltr';
   const currency = settings.currency;
-
-  // formatMoney falls back to this when a caller passes no currency.
-  useEffect(() => {
-    setShopCurrency(currency);
-  }, [currency]);
 
   useEffect(() => {
     document.documentElement.lang = lang;

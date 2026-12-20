@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { api, apiErrorCode, errorMessage } from '../api/client';
+import { api, apiErrorCode } from '../api/client';
 import { useAuth } from '../auth/AuthContext';
 import BootCard from '../components/BootCard';
 import CandidateConfirm from '../components/CandidateConfirm';
@@ -7,6 +7,7 @@ import type { Candidate } from '../components/CandidateSummary';
 import RecoveryCodeNotice from '../components/RecoveryCodeNotice';
 import { useBanner } from '../components/useBanner';
 import { Button, Choice, Field } from '../components/ui';
+import { useFormat } from '../i18n/useFormat';
 import { useLanguage } from '../i18n/useLanguage';
 import { rememberRestored } from '../utils/restoredNotice';
 import { validateNewShop } from '../utils/setupForm';
@@ -19,6 +20,7 @@ const EMPTY_FORM: NewShopFields = { shopName: '', currency: 'SYP', username: '',
 /** The first-run form: shop name, language, currency and the owner's name and password. */
 function NewShopForm({ onBack }: { onBack: () => void }) {
   const { lang, t, setLanguage } = useLanguage();
+  const { formatError } = useFormat();
   const { refreshStatus } = useAuth();
   const { showError, clearError } = useBanner();
   const [form, setForm] = useState<NewShopFields>(EMPTY_FORM);
@@ -59,7 +61,7 @@ function NewShopForm({ onBack }: { onBack: () => void }) {
       const created = await api.setupCreate(result.input);
       setRecoveryCode(created.recovery_code);
     } catch (err) {
-      showError(errorMessage(err, t));
+      showError(formatError(err));
       // Someone already set the shop up: show where the app really is.
       if (apiErrorCode(err) === 'setup_already_completed') await refreshStatus();
     } finally {
@@ -152,6 +154,7 @@ type Kind = 'import' | 'restore';
 /** The very first screen: start a new shop, bring in the old shop's data, or restore a Safqa backup. */
 export default function SetupPage() {
   const { t, lang } = useLanguage();
+  const { formatError } = useFormat();
   const { refreshStatus } = useAuth();
   const { showError, clearError } = useBanner();
   const [view, setView] = useState<'choose' | 'new'>('choose');
@@ -167,7 +170,7 @@ export default function SetupPage() {
       // null: the owner closed the file dialog. Nothing to do.
       if (picked !== null) setPending({ kind, candidate: picked });
     } catch (err) {
-      showError(errorMessage(err, t));
+      showError(formatError(err));
     } finally {
       setPicking(null);
     }
@@ -191,7 +194,7 @@ export default function SetupPage() {
     } catch (err) {
       const code = apiErrorCode(err);
       if (code === 'invalid_credentials' || code === 'validation') return code;
-      showError(errorMessage(err, t));
+      showError(formatError(err));
       setPending(null);
       await refreshStatus();
       return;

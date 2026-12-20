@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { api, apiErrorCode, errorMessage } from '../api/client';
+import { api, apiErrorCode } from '../api/client';
 import { commandSchemas, idSchema, type CommandInput, type CommandOutput, type DocumentRequest } from '../api/contracts';
 import { runWithRecovery } from '../api/runWithRecovery';
 import { useAuth } from '../auth/AuthContext';
@@ -16,10 +16,10 @@ import { useDocumentPrint, type PrinterSettingsLink } from '../components/useDoc
 import { useEmptyText } from '../components/useEmptyText';
 import { Async, Button, Field, PageHeader, Panel, Stat, Stats } from '../components/ui';
 import { useLoad } from '../hooks';
+import { useFormat } from '../i18n/useFormat';
 import { useLanguage } from '../i18n/useLanguage';
 import { useShopSettings } from '../settings/ShopSettingsProvider';
 import { customerPaymentInput, type CustomerPaymentInput } from '../utils/customerPayment';
-import { formatCents, formatMoney } from '../utils/format';
 import { sumCents, wireToCents } from '../utils/money';
 
 type PendingWrite =
@@ -32,7 +32,8 @@ function savedPaymentOf(reference: string, amount: string): SavedPayment {
   return { amount, receipt };
 }
 export default function DebtsPage({ openPrinterSettings }: PrinterSettingsLink) {
-  const { t, lang, currency } = useLanguage();
+  const { t } = useLanguage();
+  const { money, moneyCents, formatError } = useFormat();
   const { isAdmin, recorder } = useAuth();
   const { ready, waiting, check } = usePending();
   const { settings } = useShopSettings();
@@ -176,8 +177,8 @@ export default function DebtsPage({ openPrinterSettings }: PrinterSettingsLink) 
     }, async (err) => {
       const code = apiErrorCode(err);
       if (code === 'overpayment') fieldError = t.messages.amountExceeds;
-      else if (code === 'register_required') fieldError = errorMessage(err, t);
-      else setActionError(errorMessage(err, t));
+      else if (code === 'register_required') fieldError = formatError(err);
+      else setActionError(formatError(err));
       await refresh();
     });
     return fieldError;
@@ -215,10 +216,9 @@ export default function DebtsPage({ openPrinterSettings }: PrinterSettingsLink) 
       setEditor(null);
       await refresh();
     }, (err) => {
-      // A credit-limit refusal names the limit and the balance, written in the shop's currency.
       setActionError(apiErrorCode(err) === 'protected_history'
         ? t.debts.deleteBlocked
-        : errorMessage(err, t, wire => formatMoney(wire, lang, currency)));
+        : formatError(err));
     });
   }
 
@@ -239,7 +239,7 @@ export default function DebtsPage({ openPrinterSettings }: PrinterSettingsLink) 
       await api.updateCustomer(input);
       setAccountAction(null);
       await refresh();
-    }, err => setActionError(errorMessage(err, t)));
+    }, err => setActionError(formatError(err)));
   }
 
   function correctAccount({ target, reason }: { target: number; reason: string }) {
@@ -258,7 +258,7 @@ export default function DebtsPage({ openPrinterSettings }: PrinterSettingsLink) 
       setAccountAction(null);
       if (outcome.state === 'pending' || outcome.state === 'conflict') await check();
       await refresh(action.kind === 'merge' && outcome.state !== 'conflict' && outcome.state !== 'pending' ? target : undefined);
-    }, err => setActionError(errorMessage(err, t)));
+    }, err => setActionError(formatError(err)));
   }
 
   const notices = (
@@ -268,7 +268,7 @@ export default function DebtsPage({ openPrinterSettings }: PrinterSettingsLink) 
       {savedPayment && (
         <Banner kind="success" onClose={() => setSavedPayment(null)}>
           <span className="flex flex-wrap items-center gap-2">
-            <span>{t.debts.paymentSaved.replace('{amount}', formatMoney(savedPayment.amount, lang, currency))}</span>
+            <span>{t.debts.paymentSaved.replace('{amount}', money(savedPayment.amount))}</span>
             <Button className="btn-sm" loading={printing.isPrinting(savedPayment.receipt)}
               onClick={() => void printing.print(savedPayment.receipt)}>
               {t.debts.printReceipt}
@@ -298,7 +298,7 @@ export default function DebtsPage({ openPrinterSettings }: PrinterSettingsLink) 
         </div>
       )}
       <Stats>
-        <Stat title={t.debts.totalOwed} value={formatCents(totalOwed, lang, currency)} />
+        <Stat title={t.debts.totalOwed} value={moneyCents(totalOwed)} />
       </Stats>
       <div className={panelOpen ? 'grid items-start gap-6 min-[1100px]:grid-cols-[minmax(0,1fr)_minmax(0,1.5fr)]' : 'max-w-2xl'}>
         <Panel className="min-w-0">
@@ -320,7 +320,7 @@ export default function DebtsPage({ openPrinterSettings }: PrinterSettingsLink) 
                       className={selected ? 'flex justify-between gap-3 menu-active' : 'flex justify-between gap-3'}
                     >
                       <bdi className="min-w-0 break-words">{accountLabel(row)}</bdi>
-                      <bdi className="shrink-0 tabular-nums">{formatMoney(row.balance, lang, currency)}</bdi>
+                      <bdi className="shrink-0 tabular-nums">{money(row.balance)}</bdi>
                     </button>
                   </li>
                 );

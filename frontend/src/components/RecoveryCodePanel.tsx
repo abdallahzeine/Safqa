@@ -1,6 +1,7 @@
 import { useCallback, useState } from 'react';
-import { api, apiErrorCode, errorMessage } from '../api/client';
+import { api, apiErrorCode } from '../api/client';
 import { useLoad } from '../hooks';
+import { useFormat } from '../i18n/useFormat';
 import { useLanguage } from '../i18n/useLanguage';
 import { useShopSettings } from '../settings/ShopSettingsProvider';
 import { formatDateTime } from '../utils/dates';
@@ -10,6 +11,7 @@ import { Button, ErrorAlert, Field, Modal, Panel } from './ui';
 /** Settings: when the owner recovery code was made, and making a new one that replaces it. */
 export default function RecoveryCodePanel() {
   const { t } = useLanguage();
+  const { formatError } = useFormat();
   const { settings } = useShopSettings();
   const status = useLoad(useCallback(() => api.recoveryCodeGet(), []), { created_at: null, username: null, works: false });
   const [open, setOpen] = useState(false);
@@ -39,7 +41,7 @@ export default function RecoveryCodePanel() {
       setCode(made.recovery_code);
       void status.reload();
     } catch (err) {
-      setError(apiErrorCode(err) === 'invalid_credentials' ? t.auth.loginFailed : errorMessage(err, t));
+      setError(apiErrorCode(err) === 'invalid_credentials' ? t.auth.loginFailed : formatError(err));
     } finally {
       setBusy(false);
     }

@@ -18,7 +18,7 @@ export type RecordedRun<Command extends RecordedCommand> =
 
 /**
  * Sends `input` (which must already hold its `client_reference`). A known rejection
- * (validation, overpayment, ...) is thrown as is, so the page shows `errorMessage(err, t)`.
+ * (validation, overpayment, ...) is thrown as is, so the page shows `formatError(err)`.
  * `onChecking` runs when the answer was lost and the lookup starts, so the page can say "checking…".
  */
 export async function runWithRecovery<Command extends RecordedCommand>(

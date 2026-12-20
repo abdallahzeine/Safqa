@@ -1,7 +1,8 @@
 import { useState } from 'react';
-import { api, errorMessage } from '../api/client';
+import { api } from '../api/client';
 import { useAuth } from '../auth/AuthContext';
 import { useLoad } from '../hooks';
+import { useFormat } from '../i18n/useFormat';
 import { useLanguage } from '../i18n/useLanguage';
 import { needsStaffAcknowledgment, restoreApplyInput } from '../utils/candidate';
 import { rememberRestored } from '../utils/restoredNotice';
@@ -18,6 +19,7 @@ import { Button, Modal, Panel } from './ui';
  */
 export default function BackupPanel() {
   const { t } = useLanguage();
+  const { formatError } = useFormat();
   const { refreshStatus } = useAuth();
   const { showError, clearError } = useBanner();
   const { notify } = useToast();
@@ -36,7 +38,7 @@ export default function BackupPanel() {
       await api.backupLocationSet({ clear });
       location.reload();
     } catch (err) {
-      showError(errorMessage(err, t));
+      showError(formatError(err));
     } finally {
       setWorking(null);
     }
@@ -50,7 +52,7 @@ export default function BackupPanel() {
       // The file went to a place outside the app (a USB stick), so a popup says where. null: the owner closed the save dialog.
       if (result !== null) notify(t.backup.saved, result.path);
     } catch (err) {
-      showError(errorMessage(err, t));
+      showError(formatError(err));
     } finally {
       setWorking(null);
     }
@@ -65,7 +67,7 @@ export default function BackupPanel() {
       setStaffAcknowledged(false);
       setCandidate(await api.restorePrepare(dailyCopy === undefined ? {} : { daily_copy: dailyCopy }));
     } catch (err) {
-      showError(errorMessage(err, t));
+      showError(formatError(err));
     } finally {
       setWorking(null);
     }
@@ -85,7 +87,7 @@ export default function BackupPanel() {
     try {
       await api.restoreApply(input);
     } catch (err) {
-      showError(errorMessage(err, t));
+      showError(formatError(err));
       discardCandidate(picked);
       setWorking(null);
       return;

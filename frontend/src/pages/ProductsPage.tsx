@@ -1,18 +1,17 @@
 import { useCallback, useMemo, useState } from 'react';
 import { X } from 'lucide-react';
-import { api, apiErrorCode, backendError, errorMessage, type Product } from '../api/client';
+import { api, apiErrorCode, backendError, type Product } from '../api/client';
 import { useAuth } from '../auth/AuthContext';
 import { Banner } from '../components/Banner';
 import { useBanner } from '../components/useBanner';
 import { useEmptyText } from '../components/useEmptyText';
 import { Async, Badge, Button, Field, Modal, TableBox } from '../components/ui';
 import { useDebounced, useLoad } from '../hooks';
+import { useFormat } from '../i18n/useFormat';
 import { useLanguage } from '../i18n/useLanguage';
 import { useShopSettings } from '../settings/ShopSettingsProvider';
-import type { Language } from '../i18n/types';
 import { formatDay } from '../utils/dates';
-import { formatCents, formatMoney } from '../utils/format';
-import { wireToCents } from '../utils/money';
+import { priceRange } from '../utils/format';
 import {
   buildProductSave,
   formFromProduct,
@@ -52,18 +51,6 @@ function needsSize(err: unknown): boolean {
   return error?.code === 'validation' && error.fields?.variants !== undefined;
 }
 
-function variantPriceText(product: Product, lang: Language, currency: string): string {
-  const prices = product.variants
-    .filter((v) => v.is_active)
-    .map((v) => wireToCents(v.price))
-    .sort((a, b) => a - b);
-  if (prices.length === 0) return formatMoney(product.price, lang, currency);
-  const low = prices[0];
-  const high = prices[prices.length - 1];
-  if (low === high) return formatCents(low, lang, currency);
-  return `${formatCents(low, lang, currency)} – ${formatCents(high, lang, currency)}`;
-}
-
 function variantNamesText(product: Product): string {
   return product.variants
     .filter((v) => v.is_active)
@@ -73,6 +60,7 @@ function variantNamesText(product: Product): string {
 
 export default function ProductsPage() {
   const { t, lang, currency } = useLanguage();
+  const { formatError } = useFormat();
   const { settings } = useShopSettings();
   const { isAdmin } = useAuth();
   const { showError, showWarning, clearError } = useBanner();
@@ -173,7 +161,7 @@ export default function ProductsPage() {
       await reloadAll();
       return true;
     } catch (err) {
-      onError(needsSize(err) ? t.products.needsSizeToTurnOn : errorMessage(err, t));
+      onError(needsSize(err) ? t.products.needsSizeToTurnOn : formatError(err));
       return false;
     } finally {
       setBusy(false);
@@ -197,8 +185,8 @@ export default function ProductsPage() {
       // A size that was sold before cannot be dropped. Ask; send nothing until the owner agrees.
       const ids = protectedVariantIds(err);
       if (ids.length > 0) setProtectedIds(ids);
-      else if (isNameRefusal(err)) setRustNameError(errorMessage(err, t));
-      else setFormMessage({ kind: 'error', text: errorMessage(err, t) });
+      else if (isNameRefusal(err)) setRustNameError(formatError(err));
+      else setFormMessage({ kind: 'error', text: formatError(err) });
     } finally {
       setBusy(false);
     }
@@ -221,7 +209,7 @@ export default function ProductsPage() {
       setForm((current) => mergeProtected(current, reloaded, ids));
       setFormMessage({ kind: 'warning', text: t.productForm.protectedDone });
     } catch (err) {
-      setFormMessage({ kind: 'error', text: errorMessage(err, t) });
+      setFormMessage({ kind: 'error', text: formatError(err) });
     } finally {
       setProtectedIds(null);
       setBusy(false);
@@ -243,7 +231,7 @@ export default function ProductsPage() {
       if (apiErrorCode(err) === 'protected_history') {
         setBlockedError(null);
         setBlocked(target);
-      } else showError(errorMessage(err, t));
+      } else showError(formatError(err));
     } finally {
       setDeleting(null);
       setBusy(false);
@@ -322,7 +310,7 @@ export default function ProductsPage() {
                     <span className="block text-xs opacity-60">{variantNamesText(product)}</span>
                   </td>
                   <td className="whitespace-nowrap">{product.category || '—'}</td>
-                  <td className="whitespace-nowrap">{variantPriceText(product, lang, currency)}</td>
+                  <td className="whitespace-nowrap">{priceRange(product, lang, currency).join(' – ')}</td>
                   <td>
                     <Badge code={product.is_active ? 'active' : 'inactive'}>
                       {product.is_active ? t.status.active : t.status.inactive}

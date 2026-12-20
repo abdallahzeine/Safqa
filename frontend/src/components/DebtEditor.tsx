@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import type { CommandInput, LedgerEntry } from '../api/contracts';
+import { useFormat } from '../i18n/useFormat';
 import { useLanguage } from '../i18n/useLanguage';
-import { formatMoney } from '../utils/format';
 import { formatWire, parseMoney, wireToCents } from '../utils/money';
 import CustomerPicker from './CustomerPicker';
 import type { CustomerAccount } from '../utils/customerNames';
@@ -27,7 +27,8 @@ type DebtEditorProps = {
 };
 
 export default function DebtEditor({ action, customers, canWrite, busy, checking, error, onSubmit, onClose }: DebtEditorProps) {
-  const { t, lang, currency } = useLanguage();
+  const { t } = useLanguage();
+  const { money } = useFormat();
   const debt = action.kind === 'edit' ? action.entry : null;
   const [name, setName] = useState(action.customer);
   // The account the debt is on now, when editing. Only a different account is sent, so a save that
@@ -66,7 +67,7 @@ export default function DebtEditor({ action, customers, canWrite, busy, checking
       }>
         <p className="py-3 text-sm">{t.debts.deleteConfirm}</p>
         <p className="mb-3 text-sm font-medium">
-          <bdi>{action.customer}</bdi> · <bdi>{formatMoney(action.entry.remaining_balance, lang, currency)}</bdi>
+          <bdi>{action.customer}</bdi> · <bdi>{money(action.entry.remaining_balance)}</bdi>
         </p>
         {error && <ErrorAlert message={error} />}
       </Modal>

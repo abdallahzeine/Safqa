@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { runWithRecovery } from '../api/runWithRecovery';
-import { api, apiErrorCode, errorMessage, variantLabel, type Sale, type SalesPage } from '../api/client';
+import { api, apiErrorCode, variantLabel, type Sale, type SalesPage } from '../api/client';
 import type { CommandInput, DocumentRequest } from '../api/contracts';
 import { useAuth } from '../auth/AuthContext';
 import { usePending } from '../components/PendingBanner';
@@ -14,11 +14,11 @@ import { useDocumentPrint, type PrinterSettingsLink } from '../components/useDoc
 import { useEmptyText } from '../components/useEmptyText';
 import { Async, Badge, Button, Field, Modal, PageHeader, Panel, Row, Stat, Stats, TableBox } from '../components/ui';
 import { useDebounced, usePagedLoad } from '../hooks';
+import { useFormat } from '../i18n/useFormat';
 import { useLanguage } from '../i18n/useLanguage';
 import { useShopSettings } from '../settings/ShopSettingsProvider';
 import { remainingItems } from '../utils/returnAmounts';
 import { formatDateTime } from '../utils/dates';
-import { formatCents, formatMoney } from '../utils/format';
 import { wireToCents } from '../utils/money';
 import { DEFAULT_PERIOD, periodParams } from '../utils/period';
 import { returnedCents, saleKind, salesRequest, type SaleFilter } from '../utils/history';
@@ -27,14 +27,14 @@ import { returnedCents, saleKind, salesRequest, type SaleFilter } from '../utils
 const NO_SALES: SalesPage = { rows: [], next_offset: null, summary: null };
 
 export default function HistoryPage({ openPrinterSettings }: PrinterSettingsLink) {
-  const { t, lang, currency } = useLanguage();
+  const { t } = useLanguage();
+  const { money, moneyCents, formatError } = useFormat();
   const { settings } = useShopSettings();
   const { isAdmin, recorder } = useAuth();
   const { ready, waiting, check } = usePending();
   const { clearError } = useBanner();
   const emptyMessage = useEmptyText();
   const printing = useDocumentPrint();
-  const money = (v: string) => formatMoney(v, lang, currency);
   const kindLabel = (sale: Sale) => t.historyPage.kind[saleKind(sale)];
 
   const [period, setPeriod] = useState(DEFAULT_PERIOD);
@@ -117,7 +117,7 @@ export default function HistoryPage({ openPrinterSettings }: PrinterSettingsLink
       setAdjustment(null);
       await reload();
     } catch (err) {
-      setAdjustmentError(apiErrorCode(err) === 'register_required' ? t.historyPage.cancelNeedsDrawer : errorMessage(err, t));
+      setAdjustmentError(apiErrorCode(err) === 'register_required' ? t.historyPage.cancelNeedsDrawer : formatError(err));
     } finally {
       setSaving(false);
     }
@@ -222,7 +222,7 @@ export default function HistoryPage({ openPrinterSettings }: PrinterSettingsLink
                       <div>{money(sale.total)}</div>
                       {returned > 0 && (
                         <div className="whitespace-nowrap text-xs font-normal text-base-content/60">
-                          {t.historyPage.returnedAmount.replace('{amount}', formatCents(returned, lang, currency))}
+                          {t.historyPage.returnedAmount.replace('{amount}', moneyCents(returned))}
                         </div>
                       )}
                     </td>

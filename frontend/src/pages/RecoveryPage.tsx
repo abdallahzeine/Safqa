@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { api, apiErrorCode, errorMessage } from '../api/client';
+import { api, apiErrorCode } from '../api/client';
 import { useAuth } from '../auth/AuthContext';
 import BootCard from '../components/BootCard';
 import CandidateConfirm from '../components/CandidateConfirm';
@@ -8,12 +8,14 @@ import DailyCopiesList from '../components/DailyCopiesList';
 import FailureLogList from '../components/FailureLogList';
 import { useBanner } from '../components/useBanner';
 import { Button } from '../components/ui';
+import { useFormat } from '../i18n/useFormat';
 import { useLanguage } from '../i18n/useLanguage';
 import { rememberRestored } from '../utils/restoredNotice';
 
 /** Shown when the shop data cannot be opened: say why in plain words, then retry or restore a backup. */
 export default function RecoveryPage() {
   const { t, lang } = useLanguage();
+  const { formatError } = useFormat();
   const { status, refreshStatus } = useAuth();
   const { showError, clearError } = useBanner();
   const [working, setWorking] = useState<'retry' | 'file' | 'copy' | null>(null);
@@ -31,7 +33,7 @@ export default function RecoveryPage() {
     setStillBroken(false);
     clearError();
     try {
-      await api.recoveryRetry().catch((err) => showError(errorMessage(err, t)));
+      await api.recoveryRetry().catch((err) => showError(formatError(err)));
       const next = await refreshStatus();
       // Still not open: the screen stays, so say that the try did not help.
       setStillBroken(next.state !== 'ready' && next.state !== 'first_run');
@@ -48,7 +50,7 @@ export default function RecoveryPage() {
       // null: the owner closed the file dialog. Nothing to do.
       setCandidate(await api.restorePrepare(dailyCopy === undefined ? { language: lang } : { daily_copy: dailyCopy }));
     } catch (err) {
-      showError(errorMessage(err, t));
+      showError(formatError(err));
     } finally {
       setWorking(null);
     }
@@ -68,7 +70,7 @@ export default function RecoveryPage() {
     } catch (err) {
       const code = apiErrorCode(err);
       if (code === 'invalid_credentials' || code === 'validation') return code;
-      showError(errorMessage(err, t));
+      showError(formatError(err));
     }
     await refreshStatus();
     setCandidate(null);

@@ -1,11 +1,12 @@
 import { useCallback, useState } from 'react';
-import { api, apiErrorCode, backendError, errorMessage, type AuditEntry, type PosUser } from '../api/client';
+import { api, apiErrorCode, backendError, type AuditEntry, type PosUser } from '../api/client';
 import type { Page } from '../api/contracts';
 import { useAuth } from '../auth/AuthContext';
 import { useBanner } from '../components/useBanner';
 import { useEmptyText } from '../components/useEmptyText';
 import { Async, Badge, Button, EmptyBox, Modal, Panel, TableBox } from '../components/ui';
 import { useDebounced, useLoad, usePagedLoad } from '../hooks';
+import { useFormat } from '../i18n/useFormat';
 import { useLanguage } from '../i18n/useLanguage';
 import { useShopSettings } from '../settings/ShopSettingsProvider';
 import { auditReason, auditSentence } from '../utils/auditSentence';
@@ -16,6 +17,7 @@ type Role = PosUser['role'];
 
 export default function UsersPage() {
   const { t } = useLanguage();
+  const { formatError } = useFormat();
   const { settings } = useShopSettings();
   const { isAdmin, user, logout } = useAuth();
   const { showError, showWarning, clearError } = useBanner();
@@ -56,8 +58,8 @@ export default function UsersPage() {
       return true;
     } catch (err) {
       const code = apiErrorCode(err);
-      if (atForm && code === 'username_taken') setCreateError({ field: 'username', message: errorMessage(err, t) });
-      else if (atForm && code === 'validation') setCreateError({ field: refusedField(err), message: errorMessage(err, t) });
+      if (atForm && code === 'username_taken') setCreateError({ field: 'username', message: formatError(err) });
+      else if (atForm && code === 'validation') setCreateError({ field: refusedField(err), message: formatError(err) });
       else showError(refusalMessage(err));
       return false;
     } finally {
@@ -82,7 +84,7 @@ export default function UsersPage() {
   function refusalMessage(err: unknown): string {
     const error = backendError(err);
     if (error?.code === 'validation' && error.fields?.role !== undefined) return t.usersPage.superuserKeepsOwner;
-    return errorMessage(err, t);
+    return formatError(err);
   }
 
   function editForm(change: Partial<typeof form>) {
@@ -159,7 +161,7 @@ export default function UsersPage() {
       // The log below now lists the reset: that is the confirmation.
       await Promise.all([users.reload(), audit.reload()]);
     } catch (err) {
-      setResetError(errorMessage(err, t));
+      setResetError(formatError(err));
     } finally {
       setBusy(false);
     }

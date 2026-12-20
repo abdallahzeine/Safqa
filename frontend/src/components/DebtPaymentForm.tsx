@@ -1,6 +1,6 @@
 import { useId, useState, type FormEvent } from 'react';
+import { useFormat } from '../i18n/useFormat';
 import { useLanguage } from '../i18n/useLanguage';
-import { formatCents } from '../utils/format';
 import { formatWire, MAX_CENTS, parsePaymentAmount, wireToCents } from '../utils/money';
 import { Button, Choice, Field } from './ui';
 
@@ -16,7 +16,8 @@ type DebtPaymentFormProps = {
 };
 
 export default function DebtPaymentForm({ balance, busy, checking, canWrite, onSubmit, onClose }: DebtPaymentFormProps) {
-  const { t, lang, currency } = useLanguage();
+  const { t } = useLanguage();
+  const { moneyCents } = useFormat();
   const errorId = useId();
   const [amount, setAmount] = useState('');
   // True from "Pay all" filling the most one payment can be, until the amount is changed.
@@ -26,7 +27,7 @@ export default function DebtPaymentForm({ balance, busy, checking, canWrite, onS
   const cents = parsePaymentAmount(amount);
   const balanceCents = wireToCents(balance);
   // A customer's balance can pass MAX_CENTS, but Rust refuses one payment above it, so the form never sends one.
-  const largestPayment = formatCents(MAX_CENTS, lang, currency);
+  const largestPayment = moneyCents(MAX_CENTS);
   const amountError = amount.trim() === '' ? null
     : cents === null || cents === 0 ? t.debts.invalidAmount
       : cents > balanceCents ? t.messages.amountExceeds

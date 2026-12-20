@@ -1,10 +1,9 @@
-import { afterEach, expect, test } from 'vitest'
+import { expect, test } from 'vitest'
+import { commandSchemas } from '../api/contracts'
 import { readShopSettings } from '../settings/shopSettings'
-import { currencyLabel, formatAmount, formatCents, formatMoney, setShopCurrency } from './format'
+import { currencyLabel, formatAmount, formatCents, formatMoney, priceRange } from './format'
 import formatSource from './format.ts?raw'
 import currencyLabelsText from '../../src-tauri/tests/fixtures/currency-labels.json?raw'
-
-afterEach(() => setShopCurrency('SYP'))
 
 test('receipts show exact grouped cents in English and Arabic', () => {
   expect(formatAmount('1234.05', 'en')).toBe('1,234.05')
@@ -13,13 +12,36 @@ test('receipts show exact grouped cents in English and Arabic', () => {
   expect(formatMoney('-5.07', 'en', 'JOD')).toBe('-5.07 JOD')
 })
 
-test('selling and change use the saved currency unless the receipt supplies its own', () => {
-  setShopCurrency(' jod ')
-  expect(formatCents(123405, 'ar')).toBe('١٬٢٣٤٫٠٥ د.أ')
-  setShopCurrency('  ')
-  expect(formatCents(5, 'en')).toBe('0.05 JOD')
+test('an amount names the currency it is given, cleaned up, by its symbol or its code', () => {
+  expect(formatCents(123405, 'ar', ' jod ')).toBe('١٬٢٣٤٫٠٥ د.أ')
   expect(formatCents(5, 'en', ' usd ')).toBe('0.05 USD')
   expect(formatCents(5, 'ar', 'XOF')).toBe('٠٫٠٥ XOF')
+})
+
+function product(price: string, sizes: Array<[price: string, active: boolean]>) {
+  return commandSchemas.products_list.output.element.parse({
+    id: 9, name: 'Tea', category: 'Drinks', price, is_active: true,
+    created_at: '2026-11-29T09:30:00.000000Z', updated_at: '2026-11-29T09:30:00.000000Z',
+    variants: sizes.map(([sizePrice, is_active], index) => ({
+      id: index + 1, product: 9, name: `Size ${index + 1}`, price: sizePrice, is_active, sort_order: index,
+    })),
+  })
+}
+
+test('a product with no active size shows its own price', () => {
+  expect(priceRange(product('4.50', []), 'en', 'USD')).toEqual(['4.50 USD'])
+  expect(priceRange(product('4.50', [['1.00', false]]), 'en', 'USD')).toEqual(['4.50 USD'])
+})
+
+test('one price is shown once, however many active sizes share it', () => {
+  expect(priceRange(product('1.25', [['1.25', true]]), 'en', 'USD')).toEqual(['1.25 USD'])
+  expect(priceRange(product('1.25', [['1.25', true], ['1.25', true], ['9.00', false]]), 'en', 'USD')).toEqual(['1.25 USD'])
+})
+
+test('different active prices show the lowest then the highest, whatever order the sizes come in', () => {
+  expect(priceRange(product('1.25', [['2.50', true], ['0.75', true], ['1.25', true], ['9.00', false]]), 'en', 'USD'))
+    .toEqual(['0.75 USD', '2.50 USD'])
+  expect(priceRange(product('1.25', [['2.50', true], ['0.75', true]]), 'ar', 'SAR')).toEqual(['٠٫٧٥ ر.س', '٢٫٥٠ ر.س'])
 })
 
 // The cases Rust's `currency_label` (printed and previewed documents) is tested against too.

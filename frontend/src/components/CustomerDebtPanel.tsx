@@ -1,11 +1,11 @@
 import { useSyncExternalStore, type ReactNode } from 'react';
 import { variantLabel } from '../api/client';
 import type { CustomerLedger, DocumentRequest, LedgerEntry } from '../api/contracts';
+import { useFormat } from '../i18n/useFormat';
 import { useLanguage } from '../i18n/useLanguage';
 import { useShopSettings } from '../settings/ShopSettingsProvider';
 import { paymentReceiptRequest } from '../utils/customerPayment';
 import { formatDateTime } from '../utils/dates';
-import { formatMoney } from '../utils/format';
 import { wireToCents } from '../utils/money';
 import type { DebtEditAction } from './DebtEditor';
 import { useEmptyText } from './useEmptyText';
@@ -46,14 +46,14 @@ type CustomerDebtPanelProps = {
 export default function CustomerDebtPanel({
   customer, accountActions, onCorrect, history, loading, error, busy, canWrite, onClose, onReload, onReceive, onPrintReceipt, isPrinting, onStatement, statement, onEdit, editing, notices, payment,
 }: CustomerDebtPanelProps) {
-  const { t, lang, currency } = useLanguage();
+  const { t } = useLanguage();
+  const { money } = useFormat();
   const { settings } = useShopSettings();
   const emptyMessage = useEmptyText();
   const wide = useSyncExternalStore(onWidthChange, isWide);
   if (!wide && editing) return null;
   const title = <bdi className="min-w-0 break-words">{customer}</bdi>;
   const close = <Button className="btn-ghost btn-sm" disabled={busy} onClick={onClose}>{t.common.close}</Button>;
-  const money = (wire: string) => formatMoney(wire, lang, currency);
   const content = (
     <div className="flex min-w-0 flex-col gap-4">
       {!wide && notices}

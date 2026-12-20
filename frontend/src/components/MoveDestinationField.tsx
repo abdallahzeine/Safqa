@@ -2,9 +2,9 @@ import { useCallback, useState } from 'react';
 import { api } from '../api/client';
 import type { Debt } from '../api/contracts';
 import { useDebounced, useLoad } from '../hooks';
+import { useFormat } from '../i18n/useFormat';
 import { useLanguage } from '../i18n/useLanguage';
 import { accountLabel } from '../utils/customerNames';
-import { formatMoney } from '../utils/format';
 import { moveChoices, moveRequest } from '../utils/moveDestinations';
 import { ErrorAlert, Field } from './ui';
 
@@ -22,7 +22,8 @@ export default function MoveDestinationField({ leaving, target, disabled, onTarg
   disabled: boolean;
   onTarget: (id: string) => void;
 }) {
-  const { t, lang, currency } = useLanguage();
+  const { t } = useLanguage();
+  const { money } = useFormat();
   const [search, setSearch] = useState('');
   const [chosen, setChosen] = useState<Debt | null>(null);
   const settled = useDebounced(search);
@@ -46,7 +47,7 @@ export default function MoveDestinationField({ leaving, target, disabled, onTarg
           <option value="" disabled>{t.accounts.pick}</option>
           {choices.map((debt) => (
             <option key={debt.id} value={debt.id}>
-              {`#${debt.id} · ${accountLabel({ name: debt.customer_name, phone: debt.customer_phone ?? null })} · ${formatMoney(debt.remaining_balance, lang, currency)}`}
+              {`#${debt.id} · ${accountLabel({ name: debt.customer_name, phone: debt.customer_phone ?? null })} · ${money(debt.remaining_balance)}`}
             </option>
           ))}
         </select>

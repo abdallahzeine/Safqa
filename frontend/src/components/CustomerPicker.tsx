@@ -1,8 +1,8 @@
 import { useState, type Ref } from 'react';
-import { api, errorMessage } from '../api/client';
+import { api } from '../api/client';
+import { useFormat } from '../i18n/useFormat';
 import { useLanguage } from '../i18n/useLanguage';
 import { accountLabel, duplicateCustomerNames, matchingAccounts, type CustomerAccount } from '../utils/customerNames';
-import { formatMoney } from '../utils/format';
 import { Button, ErrorAlert, Field } from './ui';
 
 type Props = {
@@ -16,7 +16,8 @@ type Props = {
 };
 
 export default function CustomerPicker({ accounts, query, selected, disabled, inputRef, onSearch, onSelect }: Props) {
-  const { t, lang, currency } = useLanguage();
+  const { t, lang } = useLanguage();
+  const { money, formatError } = useFormat();
   const [draft, setDraft] = useState<{ name: string; phone: string; note: string } | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -40,7 +41,7 @@ export default function CustomerPicker({ accounts, query, selected, disabled, in
       setDraft(null);
       setDuplicateNames(null);
     } catch (err) {
-      setError(errorMessage(err, t));
+      setError(formatError(err));
     } finally {
       setSaving(false);
     }
@@ -52,7 +53,7 @@ export default function CustomerPicker({ accounts, query, selected, disabled, in
         <input ref={inputRef} className="input w-full" type="search" value={query}
           disabled={disabled || saving} onChange={event => onSearch(event.target.value)} />
       </Field>
-      {chosen && <p className="text-sm">{accountLabel(chosen)} · <bdi className="whitespace-nowrap">{formatMoney(chosen.balance, lang, currency)}</bdi></p>}
+      {chosen && <p className="text-sm">{accountLabel(chosen)} · <bdi className="whitespace-nowrap">{money(chosen.balance)}</bdi></p>}
       {!draft && selected === undefined && (
         <>
           <ul className="menu menu-md w-full max-h-48 flex-nowrap overflow-y-auto rounded-box bg-base-200/50 p-1">
@@ -61,7 +62,7 @@ export default function CustomerPicker({ accounts, query, selected, disabled, in
                 <button type="button" className="flex justify-between gap-3" disabled={disabled}
                   onClick={() => onSelect(account)}>
                   <bdi className="min-w-0 text-start">{accountLabel(account)}</bdi>
-                  <bdi className="shrink-0 whitespace-nowrap tabular-nums">{formatMoney(account.balance, lang, currency)}</bdi>
+                  <bdi className="shrink-0 whitespace-nowrap tabular-nums">{money(account.balance)}</bdi>
                 </button>
               </li>
             ))}

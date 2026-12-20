@@ -1,9 +1,9 @@
 import { useState } from 'react'
 import { variantLabel, type Sale } from '../api/client'
 import type { CommandInput } from '../api/contracts'
+import { useFormat } from '../i18n/useFormat'
 import { useLanguage } from '../i18n/useLanguage'
 import { parseWholeNumber } from '../utils/digits'
-import { formatCents } from '../utils/format'
 import { formatWire, lineTotal, parseMoney, sumCents, wireToCents } from '../utils/money'
 import { availableRefunds, refundAmounts, remainingItems } from '../utils/returnAmounts'
 import { Button, Field, Modal, Row } from './ui'
@@ -19,7 +19,8 @@ export function SaleReturnDialog({ sale, cancel, busy, error, onClose, onSubmit 
   onClose: () => void
   onSubmit: (input: RefundInput, lines: ReturnLine[]) => void
 }) {
-  const { t, lang, currency } = useLanguage()
+  const { t } = useLanguage()
+  const { moneyCents } = useFormat()
   const [quantities, setQuantities] = useState<Record<number, number>>({})
   const [quantityTexts, setQuantityTexts] = useState<Record<number, string>>({})
   const [reason, setReason] = useState('')
@@ -35,7 +36,6 @@ export function SaleReturnDialog({ sale, cancel, busy, error, onClose, onSubmit 
   const cash = cashInput === null || minCash === maxCash ? maxCash : parseMoney(cashInput)
   const validAllocation = cash !== null && cash >= minCash && cash <= maxCash && other <= limits.other
   const card = validAllocation ? refund - other - cash : 0
-  const money = (amount: number) => formatCents(amount, lang, currency)
   const cleanReason = reason.trim()
 
   return (
@@ -100,19 +100,19 @@ export function SaleReturnDialog({ sale, cancel, busy, error, onClose, onSubmit 
       </Field>
       {selected.length > 0 && (
         <div className="mt-3 space-y-2 text-sm">
-          <Row label={t.returns.value}>{money(total)}</Row>
-          <Row label={t.returns.debtReduced}>{money(debt)}</Row>
+          <Row label={t.returns.value}>{moneyCents(total)}</Row>
+          <Row label={t.returns.debtReduced}>{moneyCents(debt)}</Row>
           {minCash < maxCash ? (
-            <Field label={t.returns.cash} hint={`${money(minCash)} – ${money(maxCash)}`}>
+            <Field label={t.returns.cash} hint={`${moneyCents(minCash)} – ${moneyCents(maxCash)}`}>
               <input className="input input-sm w-32" aria-label={t.returns.cash}
                 inputMode="decimal" value={cashInput ?? formatWire(maxCash)} disabled={busy}
                 onChange={event => setCashInput(event.target.value)} />
             </Field>
           ) : (
-            <Row label={t.returns.cash}>{money(maxCash)}</Row>
+            <Row label={t.returns.cash}>{moneyCents(maxCash)}</Row>
           )}
-          <Row label={t.returns.card}>{validAllocation ? money(card) : '—'}</Row>
-          {other > 0 && <Row label={t.returns.other}>{money(other)}</Row>}
+          <Row label={t.returns.card}>{validAllocation ? moneyCents(card) : '—'}</Row>
+          {other > 0 && <Row label={t.returns.other}>{moneyCents(other)}</Row>}
           {card > 0 && <p className="text-xs opacity-70">{t.returns.cardTerminal}</p>}
         </div>
       )}

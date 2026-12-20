@@ -1,11 +1,12 @@
 import { useState } from 'react';
 import type { ReactNode } from 'react';
-import { api, apiErrorCode, errorMessage, retryAfterSeconds } from '../api/client';
+import { api, apiErrorCode, retryAfterSeconds } from '../api/client';
 import { useAuth } from '../auth/AuthContext';
 import { BannerStack } from '../components/Banner';
 import { useBanner } from '../components/useBanner';
 import RecoveryCodeNotice from '../components/RecoveryCodeNotice';
 import { Button, Field } from '../components/ui';
+import { useFormat } from '../i18n/useFormat';
 import { useLanguage } from '../i18n/useLanguage';
 import { loginProblem } from '../utils/loginProblem';
 import { newPasswordProblem, recoveryFormProblem } from '../utils/passwordRules';
@@ -57,6 +58,7 @@ type RecoverErrors = { code?: string; password?: string; confirm?: string; form?
 /** "Forgot owner password": the recovery code and a new password. Afterwards, the fresh code to write down. */
 function RecoverForm({ onBack }: { onBack: () => void }) {
   const { t } = useLanguage();
+  const { formatError } = useFormat();
   const [code, setCode] = useState('');
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
@@ -81,9 +83,9 @@ function RecoverForm({ onBack }: { onBack: () => void }) {
       const seconds = retryAfterSeconds(err);
       const errorCode = apiErrorCode(err);
       if (seconds !== null) setErrors({ form: t.auth.waitSeconds.replace('{seconds}', String(seconds)) });
-      else if (errorCode === 'invalid_recovery_code') setErrors({ code: errorMessage(err, t) });
+      else if (errorCode === 'invalid_recovery_code') setErrors({ code: formatError(err) });
       else if (errorCode === 'validation') setErrors({ password: t.auth.passwordTooShort });
-      else setErrors({ form: errorMessage(err, t) });
+      else setErrors({ form: formatError(err) });
     } finally {
       setBusy(false);
     }
@@ -171,6 +173,7 @@ function RecoverForm({ onBack }: { onBack: () => void }) {
 /** The sign-in form. With `forceChange` (the account must pick a new password) it shows the change-password form instead. */
 export default function LoginPage({ forceChange = false }: { forceChange?: boolean }) {
   const { t } = useLanguage();
+  const { formatError } = useFormat();
   const { login, changePassword } = useAuth();
   const { showError, clearError } = useBanner();
   // The backup the shop was just restored to (its date and the restored shop's time zone). Read once here (reading clears it), kept until signing in.
@@ -201,7 +204,7 @@ export default function LoginPage({ forceChange = false }: { forceChange?: boole
       // (with its notice); the password just typed is the current one.
       if (user.must_change_password) setCurrent(password);
     } catch (err) {
-      setLoginError(errorMessage(err, t));
+      setLoginError(formatError(err));
     } finally {
       setBusy(false);
     }
@@ -230,9 +233,9 @@ export default function LoginPage({ forceChange = false }: { forceChange?: boole
       await changePassword(current, next1);
     } catch (err) {
       const code = apiErrorCode(err);
-      if (code === 'invalid_credentials') setChangeErrors({ current: errorMessage(err, t) });
-      else if (code === 'validation' || code === 'same_password') setChangeErrors({ next1: errorMessage(err, t) });
-      else showError(errorMessage(err, t));
+      if (code === 'invalid_credentials') setChangeErrors({ current: formatError(err) });
+      else if (code === 'validation' || code === 'same_password') setChangeErrors({ next1: formatError(err) });
+      else showError(formatError(err));
     } finally {
       setBusy(false);
     }

@@ -1,12 +1,12 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
-import { apiErrorCode, errorMessage, onUnlocked } from '../api/client'
+import { apiErrorCode, onUnlocked } from '../api/client'
 import type { ErrorCode, SaleCreated } from '../api/client'
 import type { Recorder, RecordedCommand, ResolvedOperation } from '../api/recorded'
 import { useAuth } from '../auth/AuthContext'
 import { useCart } from '../cart/CartProvider'
+import { useFormat } from '../i18n/useFormat'
 import { useLanguage } from '../i18n/useLanguage'
-import { formatMoney } from '../utils/format'
 import { formatWire, parseMoney, sumCents } from '../utils/money'
 import type { PendingOperation } from '../utils/pendingOperations'
 import { useBanner } from './useBanner'
@@ -55,7 +55,7 @@ function orderOf(command: RecordedCommand, result: unknown): number | null {
  */
 export function PendingProvider({ children }: { children: ReactNode }) {
   const { recorder } = useAuth()
-  const { t } = useLanguage()
+  const { formatError } = useFormat()
   const { showError, clearError } = useBanner()
   const { clear, setDraft } = useCart()
   const [waiting, setWaiting] = useState<readonly WaitingOperation[]>([])
@@ -144,20 +144,20 @@ export function PendingProvider({ children }: { children: ReactNode }) {
           // Still not known: the request stays stored and the buttons stay.
           setProblems(prev => ({ ...prev, [reference]: code }))
         } else if (code === 'stale_recorder') {
-          showError(errorMessage(err, t))
+          showError(formatError(err))
         } else if (recorder.holds(reference)) {
           // Refused before Rust checked it (locked, signed out, busy): still stored, still to be looked up.
           setProblems(prev => ({ ...prev, [reference]: code }))
         } else {
           // Rust said no, and the recorder has forgotten the request.
           forget(operation)
-          showError(errorMessage(err, t))
+          showError(formatError(err))
         }
       } finally {
         setRetrying(null)
       }
     },
-    [recorder, clear, forget, showError, clearError, t],
+    [recorder, clear, forget, showError, clearError, formatError],
   )
 
   const discard = useCallback(
@@ -166,10 +166,10 @@ export function PendingProvider({ children }: { children: ReactNode }) {
         recorder?.discard(operation.input.client_reference)
         forget(operation)
       } catch (err) {
-        showError(errorMessage(err, t))
+        showError(formatError(err))
       }
     },
-    [recorder, forget, showError, t],
+    [recorder, forget, showError, formatError],
   )
 
   const dismiss = useCallback((id: number) => setSaved(prev => prev.filter(notice => notice.id !== id)), [])
@@ -223,7 +223,8 @@ function amountOf(operation: PendingOperation): string | null {
 
 /** Shown at the top of every page: records from earlier that were saved, or that need a decision. */
 export default function PendingBanner() {
-  const { t, lang, currency } = useLanguage()
+  const { t } = useLanguage()
+  const { money } = useFormat()
   const { waiting, saved, problems, retrying, check, retry, discard, dismiss } = usePending()
   const [checking, setChecking] = useState(false)
 
@@ -273,7 +274,7 @@ export default function PendingBanner() {
             <div className="flex flex-col">
               <span>
                 {t.pending.waiting[item.operation.command]}
-                {amount !== null && <b className="ms-2">{formatMoney(amount, lang, currency)}</b>}
+                {amount !== null && <b className="ms-2">{money(amount)}</b>}
               </span>
               {item.state === 'absent' && <span className="text-xs">{t.pending.notSaved}</span>}
               {problem !== undefined && <span className="text-xs opacity-70">{t.errors[problem]}</span>}

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { ChevronUp, Search, X } from 'lucide-react';
-import { api, activeVariants, apiErrorCode, errorMessage, variantLabel, type Product, type ProductVariant } from '../api/client';
+import { api, activeVariants, apiErrorCode, variantLabel, type Product, type ProductVariant } from '../api/client';
 import type { DocumentRequest } from '../api/contracts';
 import type { ResolvedOperation } from '../api/recorded';
 import { useAuth } from '../auth/AuthContext';
@@ -15,6 +15,7 @@ import { useDocumentPrint, type PrinterSettingsLink } from '../components/useDoc
 import { useEmptyText } from '../components/useEmptyText';
 import { Async, Button, Choice, EmptyBox, Field, KeyHint, Modal, Panel, QtyStepper, Row } from '../components/ui';
 import { useDebounced, useLoad } from '../hooks';
+import { useFormat } from '../i18n/useFormat';
 import { useLanguage } from '../i18n/useLanguage';
 import { useShopSettings } from '../settings/ShopSettingsProvider';
 import { categoryChips, type CategoryChip } from '../utils/categoryChips';
@@ -35,8 +36,8 @@ import {
 import CustomerPicker from '../components/CustomerPicker';
 import type { CustomerAccount } from '../utils/customerNames';
 import { parseWholeNumber } from '../utils/digits';
-import { formatCents, formatMoney } from '../utils/format';
-import { lineTotal, wireToCents } from '../utils/money';
+import { priceRange } from '../utils/format';
+import { lineTotal } from '../utils/money';
 
 const GRID_LIMIT = 8;
 const UNDO_CLEAR_MS = 5_000;
@@ -111,8 +112,7 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
   const { recorder } = useAuth();
   const { lines, draft, add, setQty, setLines, setDraft, clear, persistWarning, tooLarge, dismissTooLarge } = useCart();
   const { ready: pendingReady, waiting, check } = usePending();
-  const money = (wire: string) => formatMoney(wire, lang, currency);
-  const moneyCents = (cents: number) => formatCents(cents, lang, currency);
+  const { money, moneyCents, formatError } = useFormat();
 
   const [query, setQuery] = useState('');
   const debouncedQuery = useDebounced(query.trim(), 250);
@@ -397,7 +397,7 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
       return;
     }
     // The Pay panel is still open, so the refusal is said there.
-    setServerError(errorMessage(err, t, money));
+    setServerError(formatError(err));
   }
 
   async function savePayment() {
@@ -469,20 +469,6 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
   }
 
   const isChangeMessage = checkout.message?.kind === 'change';
-
-  const priceRange = (actives: ProductVariant[], fallback: string) => {
-    if (actives.length === 0) return <span className="whitespace-nowrap">{money(fallback)}</span>;
-    const prices = actives.map((v) => wireToCents(v.price));
-    const [low, high] = [Math.min(...prices), Math.max(...prices)];
-    if (low === high) return <span className="whitespace-nowrap">{moneyCents(low)}</span>;
-    return (
-      <>
-        <span className="whitespace-nowrap">{moneyCents(low)}</span>
-        {' – '}
-        <span className="whitespace-nowrap">{moneyCents(high)}</span>
-      </>
-    );
-  };
 
   const payButton = (
     <Button className="btn-primary btn-lg shrink-0" loading={busy} disabled={!checkout.canOpen} aria-keyshortcuts="F2" onClick={openPay}>
@@ -652,6 +638,7 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
                   const actives = activeVariants(product);
                   const qty = qtyByProduct.get(product.id) ?? 0;
                   const single = actives.length === 1 ? actives[0] : null;
+                  const [lowPrice, highPrice] = priceRange(product, lang, currency);
                   return (
                     <div key={product.id} className="tooltip flex min-w-0" data-tip={product.name}>
                       <div
@@ -668,7 +655,15 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
                             <p className="line-clamp-2 font-medium wrap-anywhere leading-tight">{product.name}</p>
                             {actives.length > 1 && <p className="line-clamp-1 text-xs opacity-60">{actives.map((v) => v.name).join(' · ')}</p>}
                           </div>
-                          <p className="mt-auto flex grow-0 flex-wrap gap-x-1 text-base font-bold tabular-nums">{priceRange(actives, product.price)}</p>
+                          <p className="mt-auto flex grow-0 flex-wrap gap-x-1 text-base font-bold tabular-nums">
+                            <span className="whitespace-nowrap">{lowPrice}</span>
+                            {highPrice !== undefined && (
+                              <>
+                                {' – '}
+                                <span className="whitespace-nowrap">{highPrice}</span>
+                              </>
+                            )}
+                          </p>
                           <div className="card-actions justify-end">
                             {single ? (
                               <QtyStepper

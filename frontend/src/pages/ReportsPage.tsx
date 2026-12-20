@@ -9,10 +9,10 @@ import { useEmptyText } from '../components/useEmptyText';
 import { Async, Button, Field, PageHeader, Panel, Row, Stat, Stats, TableBox } from '../components/ui';
 import { useLoad } from '../hooks';
 import type { Strings } from '../i18n/types';
+import { useFormat } from '../i18n/useFormat';
 import { useLanguage } from '../i18n/useLanguage';
 import { useShopSettings } from '../settings/ShopSettingsProvider';
 import { formatDateTime } from '../utils/dates';
-import { formatCents, formatMoney } from '../utils/format';
 import { wireToCents } from '../utils/money';
 import { DEFAULT_PERIOD, type Period } from '../utils/period';
 import { reportLines, reportRequests } from '../utils/reports';
@@ -55,11 +55,11 @@ function shiftLabel(shift: RegisterSession, timeZone: string, openText: string):
 }
 
 function ReportBody({ report }: { report: SalesReport }) {
-  const { t, lang, currency } = useLanguage();
+  const { t } = useLanguage();
+  const { money, moneyCents } = useFormat();
   const { settings } = useShopSettings();
   const emptyMessage = useEmptyText();
   const limits = scopeLines(report, t, settings.timeZone);
-  const money = (v: string) => formatMoney(v, lang, currency);
   const lineLabels = {
     cash: t.status.cash,
     card: t.status.card,
@@ -89,7 +89,7 @@ function ReportBody({ report }: { report: SalesReport }) {
         <Panel title={t.reports.paymentBreakdown} className="min-w-0">
           {reportLines(report).map(({ key, cents }) => (
             <Row key={key} label={lineLabels[key]} className="flex-wrap items-baseline">
-              <bdi className="text-2xl tabular-nums">{formatCents(cents, lang, currency)}</bdi>
+              <bdi className="text-2xl tabular-nums">{moneyCents(cents)}</bdi>
             </Row>
           ))}
         </Panel>

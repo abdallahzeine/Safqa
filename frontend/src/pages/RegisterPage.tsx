@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useState } from 'react';
-import { api, apiErrorCode, errorMessage, type RegisterMovement, type RegisterSession, type RegisterSummary } from '../api/client';
+import { api, apiErrorCode, type RegisterMovement, type RegisterSession, type RegisterSummary } from '../api/client';
 import type { CommandInput, DocumentRequest } from '../api/contracts';
 import { runWithRecovery } from '../api/runWithRecovery';
 import { useAuth } from '../auth/AuthContext';
@@ -13,11 +13,11 @@ import { useEmptyText } from '../components/useEmptyText';
 import { useToast } from '../components/useToast';
 import { Async, Badge, Button, EmptyBox, Field, Modal, PageHeader, Panel, Stat, Stats, TableBox } from '../components/ui';
 import { useLoad } from '../hooks';
+import { useFormat } from '../i18n/useFormat';
 import { useLanguage } from '../i18n/useLanguage';
 import { useShopSettings } from '../settings/ShopSettingsProvider';
 import { canSaveCountFix } from '../utils/countFix';
 import { formatDateTime } from '../utils/dates';
-import { formatMoney } from '../utils/format';
 import { formatWire, parseMoney, wireToCents } from '../utils/money';
 
 type Tone = 'up' | 'down' | 'flat';
@@ -51,7 +51,8 @@ function whoText(username: string | null): string {
 }
 
 export default function RegisterPage({ openPrinterSettings }: PrinterSettingsLink) {
-  const { t, lang, currency } = useLanguage();
+  const { t } = useLanguage();
+  const { money, formatError } = useFormat();
   const { settings } = useShopSettings();
   const { recorder, isAdmin } = useAuth();
   const { showError, clearError } = useBanner();
@@ -59,7 +60,6 @@ export default function RegisterPage({ openPrinterSettings }: PrinterSettingsLin
   const printing = useDocumentPrint();
   const printWarning = <PrintWarning printing={printing} openPrinterSettings={openPrinterSettings} />;
   const emptyMessage = useEmptyText();
-  const money = (v: string) => formatMoney(v, lang, currency);
   const toneLabel: Record<Tone, string> = { up: t.register.surplus, down: t.register.shortage, flat: t.register.balanced };
   const orDash = (v: string | null) => (v !== null ? money(v) : '—');
 
@@ -135,11 +135,11 @@ export default function RegisterPage({ openPrinterSettings }: PrinterSettingsLin
     try {
       const outcome = await runWithRecovery(recorder, command, input, () => setChecking(true));
       // A lost reply that Rust never saw stays stored for the pending banner. Say so and move on.
-      if (outcome.state === 'pending' || outcome.state === 'conflict') showError(errorMessage(outcome.error, t));
+      if (outcome.state === 'pending' || outcome.state === 'conflict') showError(formatError(outcome.error));
       await reload();
       return true;
     } catch (err) {
-      setDialogError(errorMessage(err, t));
+      setDialogError(formatError(err));
       // The drawer is not in the state the screen showed: refresh so it shows the real one.
       const code = apiErrorCode(err);
       if (code === 'register_already_open' || code === 'register_closed') await reload();
@@ -201,10 +201,10 @@ export default function RegisterPage({ openPrinterSettings }: PrinterSettingsLin
       if (apiErrorCode(err) === 'register_closed') {
         // It was closed already: the dialog goes, so the message goes on the page, which shows the real state.
         setCloseDialog(false);
-        showError(errorMessage(err, t));
+        showError(formatError(err));
         await reload();
       } else {
-        setDialogError(errorMessage(err, t));
+        setDialogError(formatError(err));
       }
     } finally {
       setBusy(false);
@@ -229,7 +229,7 @@ export default function RegisterPage({ openPrinterSettings }: PrinterSettingsLin
       await reload();
       notify(t.register.fixCountDone);
     } catch (err) {
-      setDialogError(errorMessage(err, t));
+      setDialogError(formatError(err));
     } finally {
       setBusy(false);
     }

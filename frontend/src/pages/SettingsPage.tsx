@@ -1,5 +1,5 @@
 import { useCallback, useState } from 'react';
-import { api, errorMessage } from '../api/client';
+import { api } from '../api/client';
 import type { DocumentRequest } from '../api/contracts';
 import { useAuth } from '../auth/AuthContext';
 import BackupPanel from '../components/BackupPanel';
@@ -8,6 +8,7 @@ import RecoveryCodePanel from '../components/RecoveryCodePanel';
 import { useDocumentPrint, type PrinterSettingsLink } from '../components/useDocumentPrint';
 import { Async, Button, ErrorAlert, Field, Modal, Panel } from '../components/ui';
 import { useLoad } from '../hooks';
+import { useFormat } from '../i18n/useFormat';
 import { useLanguage } from '../i18n/useLanguage';
 import { useShopSettings } from '../settings/ShopSettingsProvider';
 import { dayEndChoices, settingsChanges, timeZoneChoices, type ShopSettings } from '../settings/shopSettings';
@@ -33,6 +34,7 @@ function cleanEdits(edits: Partial<ShopSettings>): Partial<ShopSettings> {
 
 export default function SettingsPage({ openPrinterSettings }: PrinterSettingsLink) {
   const { t, setLanguage } = useLanguage();
+  const { formatError } = useFormat();
   const { isAdmin } = useAuth();
   const { settings, loaded, failed, reload } = useShopSettings();
   const printing = useDocumentPrint();
@@ -70,7 +72,7 @@ export default function SettingsPage({ openPrinterSettings }: PrinterSettingsLin
       // This PC follows the language that was just saved.
       if (changes.language !== undefined) setLanguage(changes.language);
     } catch (err) {
-      setSaveError(errorMessage(err, t));
+      setSaveError(formatError(err));
     } finally {
       setSaving(false);
     }
