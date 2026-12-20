@@ -415,6 +415,7 @@ pub fn product_save(store: &Store, session_id: &str, input: &ProductSave) -> Res
 
 /// Set a product active or inactive. Turning on a product whose sizes are all off also
 /// turns all of its sizes on, resets its price to the first size, and records their ids.
+/// Turning on a product with no sizes at all is refused (`variants` validation error).
 pub fn product_set_active(store: &Store, session_id: &str, input: &SetActive) -> Result<Product> {
     let (transaction, actor_id) = store.authorized_write(session_id, Gate::Admin)?;
     let current: bool = transaction
@@ -439,7 +440,14 @@ pub fn product_set_active(store: &Store, session_id: &str, input: &SetActive) ->
                     })?
                     .collect::<rusqlite::Result<Vec<_>>>()?
             };
-            if !variants.is_empty() && variants.iter().all(|(_, _, active)| !*active) {
+            if variants.is_empty() {
+                // Same refusal as `product_save`: nothing is written or audited.
+                return Err(ApiError::validation(
+                    "variants",
+                    "An active product requires an active variant.",
+                ));
+            }
+            if variants.iter().all(|(_, _, active)| !*active) {
                 let first_price = variants[0].1;
                 let turned_on: Vec<i64> = variants.iter().map(|(id, _, _)| *id).collect();
                 transaction.execute(

@@ -295,7 +295,6 @@ export const en: Strings = {
     amountExceeds: 'Amount exceeds the remaining balance',
     fieldRequired: 'This field is required',
     debtCashMissed: 'Payment saved, but no drawer is open, so the cash was not added to a drawer.',
-    saveFailed: 'Could not save the sale',
     forbidden: 'Only the owner can do this.',
   },
   usersPage: {
@@ -497,6 +496,7 @@ export const en: Strings = {
     forceDeleteConfirm: 'Force delete? It stays in old orders but hides from sales.',
     variants: 'Variants',
     addVariant: 'Add variant',
+    needsSizeToTurnOn: 'This product has no sizes. Add a size before you turn it on.',
   },
   productForm: {
     required: 'This field is required',

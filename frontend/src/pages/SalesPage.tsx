@@ -119,7 +119,7 @@ function QtyInput({ value, onQtyChange, ariaLabel }: { value: number; onQtyChang
 
 export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) {
   const { t, lang, currency } = useLanguage();
-  const { showError, showWarning, clearError } = useBanner();
+  const { showWarning, clearError } = useBanner();
   const printing = useDocumentPrint();
   const emptyMessage = useEmptyText();
   const { settings, loaded, failed, reload } = useShopSettings();
@@ -222,14 +222,17 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
     return () => { live = false; };
   }, [draft.checkoutOpen, showCustomer]);
 
-  const chips = useMemo(() => categoryChips(products), [products]);
+  // A product with no active size cannot be sold, so it is never a card (older data can still hold one).
+  // Everything below (category chips, counts, search results, the grid) starts from this list.
+  const sellable = useMemo(() => products.filter((product) => activeVariants(product).length > 0), [products]);
+  const chips = useMemo(() => categoryChips(sellable), [sellable]);
   const filteredProducts = useMemo(() => {
     // A search already narrows the list on the server: never hide matches by category.
-    if (debouncedQuery) return products;
+    if (debouncedQuery) return sellable;
     const selected = chips.find(({ key }) => key === activeCat);
-    if (!selected || selected.key === 'all') return products;
-    return products.filter((product) => product.category.trim() === selected.name);
-  }, [activeCat, chips, debouncedQuery, products]);
+    if (!selected || selected.key === 'all') return sellable;
+    return sellable.filter((product) => product.category.trim() === selected.name);
+  }, [activeCat, chips, debouncedQuery, sellable]);
   const visibleProducts = filteredProducts.slice(0, visibleCount);
   const hasMore = filteredProducts.length > visibleCount;
 
@@ -343,9 +346,9 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
   }
 
   function handleProductClick(product: Product) {
+    // Only products with at least one active size are shown as cards, so there is always one to sell.
     const actives = activeVariants(product);
-    if (actives.length === 0) showError(t.messages.saveFailed);
-    else if (actives.length === 1) addToCart(product, actives[0]);
+    if (actives.length === 1) addToCart(product, actives[0]);
     else setVariantPicker(product);
   }
 
@@ -703,9 +706,7 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
                           </div>
                           <p className="mt-auto flex grow-0 flex-wrap gap-x-1 text-base font-bold tabular-nums">{priceRange(actives, product.price)}</p>
                           <div className="card-actions justify-end">
-                            {actives.length === 0 ? (
-                              <span className="badge badge-ghost badge-sm">{t.sales.unavailable}</span>
-                            ) : single ? (
+                            {single ? (
                               <QtyStepper
                                 label={product.name}
                                 value={qtyByVariant.get(single.id) ?? 0}

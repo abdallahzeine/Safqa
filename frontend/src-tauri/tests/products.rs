@@ -757,8 +757,65 @@ fn turning_on_a_product_with_a_size_already_on_leaves_sizes_and_price_alone() {
     assert_eq!(audit_after_noop.as_array().unwrap().len(), 3);
 }
 
+fn assert_needs_a_size(error: safqa::error::ApiError) {
+    assert_eq!(error.code, "validation");
+    assert_eq!(
+        error.fields.expect("a field error"),
+        std::collections::BTreeMap::from([(
+            "variants".to_owned(),
+            vec!["An active product requires an active variant.".to_owned()]
+        )])
+    );
+}
+
 #[test]
-fn turning_on_an_inactive_product_with_no_sizes_only_flips_the_flag() {
+fn a_product_whose_only_never_sold_size_was_deleted_cannot_be_turned_on() {
+    let mut shop = Shop::new();
+    let sizes = shop.product("Tea", &[("Small", "1.00")]);
+    let tea = tea_now(&mut shop)["id"].as_i64().unwrap();
+    // The size never sold, so it is really deleted and the product switches off.
+    let deleted = shop
+        .call("variant_delete", json!({"id": sizes[0], "force": false}))
+        .expect("delete the never-sold size");
+    assert_eq!(deleted["deleted"], true);
+    let before = tea_now(&mut shop);
+    assert_eq!(before["is_active"], false);
+    assert_eq!(before["variants"], json!([]));
+    let audits_before = shop
+        .rows(
+            "audit_list",
+            json!({"action": "update", "entity_type": "product"}),
+        )
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .len();
+
+    let error = shop
+        .run("product_set_active", json!({"id": tea, "is_active": true}))
+        .unwrap_err();
+    assert_needs_a_size(error);
+
+    // Nothing changed: still off, still no sizes, and no audit entry was added.
+    let after = tea_now(&mut shop);
+    assert_eq!(after["is_active"], false);
+    assert_eq!(after["variants"], json!([]));
+    assert_eq!(after["updated_at"], before["updated_at"]);
+    let audits_after = shop
+        .rows(
+            "audit_list",
+            json!({"action": "update", "entity_type": "product"}),
+        )
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .len();
+    assert_eq!(audits_after, audits_before);
+}
+
+#[test]
+fn turning_on_an_old_product_row_that_has_no_sizes_is_refused() {
+    // Older data can still hold a product row with no sizes at all.
     let (mut shop, tea, _small, _large) = shop_with_tea();
     shop.stop();
     let conn = rusqlite::Connection::open(&shop.paths.database).expect("open db");
@@ -770,23 +827,18 @@ fn turning_on_an_inactive_product_with_no_sizes_only_flips_the_flag() {
     shop.start();
     shop.login(OWNER, OWNER_PASSWORD);
 
-    let turned_on = shop
-        .call("product_set_active", json!({"id": tea, "is_active": true}))
-        .expect("turn tea on");
-    assert_eq!(turned_on["is_active"], true);
-    assert_eq!(turned_on["variants"], json!([]));
-
+    let error = shop
+        .run("product_set_active", json!({"id": tea, "is_active": true}))
+        .unwrap_err();
+    assert_needs_a_size(error);
+    assert_eq!(tea_now(&mut shop)["is_active"], false);
     let audit = shop
         .rows(
             "audit_list",
             json!({"action": "update", "entity_type": "product"}),
         )
         .unwrap();
-    assert_eq!(audit.as_array().unwrap().len(), 1);
-    assert_eq!(
-        serde_json::from_str::<Value>(audit[0]["details"].as_str().unwrap()).unwrap(),
-        json!({"is_active": {"from": false, "to": true}})
-    );
+    assert_eq!(audit.as_array().unwrap().len(), 0);
 }
 
 #[test]

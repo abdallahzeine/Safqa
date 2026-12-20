@@ -295,7 +295,6 @@ export const ar: Strings = {
     amountExceeds: 'المبلغ يتجاوز المتبقي',
     fieldRequired: 'هذا الحقل مطلوب',
     debtCashMissed: 'تم حفظ الدفعة، لكن لا يوجد صندوق مفتوح، لذلك لم يُضف النقد إلى أي صندوق.',
-    saveFailed: 'تعذّر حفظ البيع',
     forbidden: 'هذا الإجراء متاح للمالك فقط.',
   },
   usersPage: {
@@ -497,6 +496,7 @@ export const ar: Strings = {
     forceDeleteConfirm: 'حذف إجباري؟ سيبقى في الطلبات القديمة ويختفي من البيع.',
     variants: 'الأصناف',
     addVariant: 'إضافة صنف',
+    needsSizeToTurnOn: 'هذا المنتج ليس له أي حجم. أضف حجماً قبل تفعيله.',
   },
   productForm: {
     required: 'هذا الحقل مطلوب',

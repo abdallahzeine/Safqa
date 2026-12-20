@@ -59,6 +59,13 @@ function nameRefusal(err: unknown, texts: { duplicate_name: string; name_too_lon
   return null;
 }
 
+/** True when Rust refused to turn a product on because it has no sizes (a `validation` reply about `variants`). */
+function needsSize(err: unknown): boolean {
+  if (!(err instanceof DesktopInvokeError)) return false;
+  const { failure } = err;
+  return failure.kind === 'backend' && failure.error.code === 'validation' && failure.error.fields?.variants !== undefined;
+}
+
 function variantPriceText(product: Product, lang: Language, currency: string): string {
   const prices = product.variants
     .filter((v) => v.is_active)
@@ -180,7 +187,7 @@ export default function ProductsPage() {
       await reloadAll();
       return true;
     } catch (err) {
-      onError(errorMessage(err, t));
+      onError(needsSize(err) ? t.products.needsSizeToTurnOn : errorMessage(err, t));
       return false;
     } finally {
       setBusy(false);

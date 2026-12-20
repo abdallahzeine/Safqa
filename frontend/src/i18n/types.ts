@@ -264,7 +264,6 @@ export interface Strings {
     amountExceeds: string;
     fieldRequired: string;
     debtCashMissed: string;
-    saveFailed: string;
     forbidden: string;
   };
   usersPage: {
@@ -493,6 +492,7 @@ export interface Strings {
     forceDeleteConfirm: string;
     variants: string;
     addVariant: string;
+    needsSizeToTurnOn: string;
   };
   /** The product form: field errors and the "sold before" questions. */
   productForm: {

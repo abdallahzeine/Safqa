@@ -1,5 +1,6 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { beforeEach, expect, test, vi } from 'vitest'
+import { parseCommandOutput } from '../api/contracts'
 import { ar } from '../i18n/ar'
 import { LanguageContext, type LanguageContextValue } from '../i18n/context'
 import { en } from '../i18n/en'
@@ -20,6 +21,8 @@ const state = vi.hoisted(() => ({
     clientReference: '',
     note: '',
   } as CheckoutDraft,
+  // What the product picker loads (the page asks Rust for active products).
+  products: [] as unknown[],
 }))
 
 vi.mock('../auth/AuthContext', () => ({
@@ -54,7 +57,7 @@ vi.mock('../settings/ShopSettingsProvider', () => ({
 }))
 vi.mock('../hooks', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../hooks')>()),
-  useLoad: () => ({ data: [], loading: false, error: null, reload: async () => {} }),
+  useLoad: () => ({ data: state.products, loading: false, error: null, reload: async () => {} }),
 }))
 
 const english: LanguageContextValue = {
@@ -87,6 +90,7 @@ function findButton(markup: string, label: string): string {
 }
 
 beforeEach(() => {
+  state.products = []
   state.lines = [
     {
       variant: 10,
@@ -275,4 +279,50 @@ test('cart quantity input accepts Arabic text with a numeric keypad', () => {
   expect(qtyInput).not.toBeNull()
   expect(qtyInput![0]).toContain('type="text"')
   expect(qtyInput![0]).toContain('inputMode="numeric"')
+})
+
+// Rust sends products with their sizes. Tea can be sold; Ghost has no size at all (older data can still hold
+// such a row); Juice only has a size that is switched off.
+function size(id: number, product: number, name: string, active: boolean) {
+  return { id, product, name, price: '3.00', is_active: active, sort_order: 0 }
+}
+function pickerProduct(id: number, name: string, variants: ReturnType<typeof size>[]) {
+  return {
+    id, name, category: 'Drinks', price: '3.00', is_active: true,
+    created_at: '2026-11-22T10:00:00.000000Z', updated_at: '2026-11-22T10:00:00.000000Z', variants,
+  }
+}
+
+test('the grid shows a product with an active size, and no card for one that cannot be sold', () => {
+  state.products = parseCommandOutput('products_list', [
+    pickerProduct(1, 'Tea', [size(11, 1, 'Cup', true)]),
+    pickerProduct(2, 'Ghost', []),
+    pickerProduct(3, 'Juice', [size(31, 3, 'Bottle', false)]),
+  ])
+  const html = renderSales(english)
+
+  expect(html).toContain('data-tip="Tea"')
+  expect(html).not.toContain('Ghost')
+  expect(html).not.toContain('Juice')
+  expect(html).not.toContain(en.sales.unavailable)
+})
+
+test('the category and All counts only count the products that can be sold', () => {
+  state.products = parseCommandOutput('products_list', [
+    pickerProduct(1, 'Tea', [size(11, 1, 'Cup', true)]),
+    pickerProduct(2, 'Ghost', []),
+    pickerProduct(3, 'Juice', [size(31, 3, 'Bottle', false)]),
+  ])
+  const html = renderSales(english)
+
+  expect(html).toMatch(/Drinks<\/span><span[^>]*>1 items<\/span>/)
+  expect(html).toMatch(new RegExp(`${en.sales.allProducts}</span><span[^>]*>1 items</span>`))
+})
+
+test('with nothing that can be sold, the grid says there is nothing, not a dead card', () => {
+  state.products = parseCommandOutput('products_list', [pickerProduct(2, 'Ghost', [])])
+  const html = renderSales(english)
+
+  expect(html).not.toContain('Ghost')
+  expect(html).toContain('Nothing here')
 })
