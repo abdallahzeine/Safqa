@@ -7,11 +7,16 @@ use crate::{
     customer_payments,
     debts::project_customer_ledger,
     document_texts::language_of,
-    documents::{self, Doc, PaymentReceipt, ReceiptSale, ReturnReceipt, ShopText},
-    dto::{DocumentGet, DocumentKind, Id, Language, RegisterStatus, ReportInput, Sale},
+    documents::{
+        self, Doc, PaidDebt, PaymentReceipt, ReceiptBalance, ReceiptSale, ReturnReceipt, ShopText,
+    },
+    dto::{
+        CustomerPaymentCreated, DocumentGet, DocumentKind, Id, Language, Method, OperationResult,
+        RegisterStatus, ReportInput, Sale,
+    },
     error::{ApiError, Result},
     money::Money,
-    receipt_texts,
+    operations, receipt_texts,
     register::{receipt_settings, session_with_summary, shop_language, validate_reference},
     render::Paper,
     reports::report_for,
@@ -158,17 +163,12 @@ pub fn document_with<T>(
             documents::return_doc(&receipt, &shop, language, &currency, zone)?
         }
         DocumentKind::PaymentReceipt => {
-            // The receipt is read back from the payment saved under its reference, so it needs
-            // no table of its own and prints the same every time.
-            let reference = input.client_reference.as_deref().ok_or_else(|| {
-                ApiError::validation("client_reference", "Choose what to show.")
-            })?;
-            validate_reference(reference)?;
-            let payment = customer_payments::saved(&transaction, reference)?;
-            let cashier = username(&transaction, payment.recorded_by)?;
-            let receipt = PaymentReceipt {
-                payment: &payment,
-                cashier: cashier.as_deref(),
+            // The receipt is read back from the payment as it was saved, so it needs no table of
+            // its own and prints the same every time.
+            let (mut receipt, taken_by) = payment_receipt(&transaction, input)?;
+            receipt.cashier = match taken_by {
+                Some(user) => username(&transaction, user)?,
+                None => None,
             };
             documents::payment_receipt_doc(&receipt, &today, language, &currency, zone)?
         }
@@ -210,6 +210,220 @@ pub fn document_with<T>(
     let extra = also(&transaction, language)?;
     transaction.commit()?;
     Ok((doc, extra))
+}
+
+/// What a payment receipt prints, and the user who took the payment (the caller finds their name).
+///
+/// The payment is named by the `client_reference` it was saved under (what the banner after a
+/// payment has) or by its own `id` (a row of the customer's ledger), never both. Either way a
+/// payment over several debts prints the one receipt it was made with, the same text every time,
+/// as long as every part of it is still as it was saved. A payment on one debt, a part that is the
+/// only one left standing, and an old payment with nothing saved about it print as a receipt for
+/// that one payment, read from the ledger as it is now. A reversed payment prints nothing.
+fn payment_receipt(
+    transaction: &Transaction<'_>,
+    input: &DocumentGet,
+) -> Result<(PaymentReceipt, Option<Id>)> {
+    match (input.client_reference.as_deref(), input.id) {
+        (Some(reference), None) => {
+            validate_reference(reference)?;
+            match customer_payments::saved(transaction, reference) {
+                Ok(saved) if customer_payments::is_in_force(transaction, &saved)? => {
+                    Ok(whole_payment(&saved))
+                }
+                Ok(_) => Err(payment_changed()),
+                // Not made over several debts: it may be a payment made on one debt.
+                Err(error) if error.code == "not_found" => {
+                    let id: Option<i64> = transaction
+                        .query_row(
+                            "SELECT id FROM debt_payments WHERE client_reference=?1",
+                            [reference],
+                            |row| row.get(0),
+                        )
+                        .optional()?;
+                    single_payment(
+                        transaction,
+                        stored(Id::new(id.ok_or_else(payment_missing)?))?,
+                    )
+                }
+                Err(error) => Err(error),
+            }
+        }
+        (None, Some(id)) => {
+            let reference: Option<Option<String>> = transaction
+                .query_row(
+                    "SELECT client_reference FROM debt_payments WHERE id=?1",
+                    [id.value()],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let reference = reference.ok_or_else(payment_missing)?;
+            let saved = match reference.as_deref() {
+                Some(reference) => customer_payments::saved_with_part(transaction, reference)?,
+                None => None,
+            };
+            match saved {
+                Some(saved)
+                    if saved.payments.iter().any(|line| line.id == id)
+                        && customer_payments::is_in_force(transaction, &saved)? =>
+                {
+                    Ok(whole_payment(&saved))
+                }
+                _ => single_payment(transaction, id),
+            }
+        }
+        (Some(_), Some(_)) => Err(ApiError::validation("id", "Choose one payment.")),
+        (None, None) => Err(ApiError::validation(
+            "client_reference",
+            "Choose what to show.",
+        )),
+    }
+}
+
+fn whole_payment(saved: &CustomerPaymentCreated) -> (PaymentReceipt, Option<Id>) {
+    (
+        PaymentReceipt::of_customer_payment(saved, None),
+        Some(saved.recorded_by),
+    )
+}
+
+/// The receipt of one payment row, from what the ledger says of it now: the customer and the debt
+/// it sits on, the amount, method and time it was taken.
+fn single_payment(transaction: &Transaction<'_>, id: Id) -> Result<(PaymentReceipt, Option<Id>)> {
+    #[allow(clippy::type_complexity)]
+    let (debt, amount, method, at, taken_by, reversed_at, reference, name, phone, order): (
+        i64,
+        i64,
+        String,
+        i64,
+        Option<i64>,
+        Option<i64>,
+        Option<String>,
+        String,
+        Option<String>,
+        Option<i64>,
+    ) = transaction
+        .query_row(
+            "SELECT p.debt_id, p.amount_cents, p.method, p.occurred_at, p.recorded_by, p.reversed_at,
+                    p.client_reference, c.name, c.phone, s.order_number
+             FROM debt_payments p
+             JOIN debts d ON d.id=p.debt_id
+             JOIN customers c ON c.id=d.customer_id
+             LEFT JOIN sales s ON s.id=d.sale_id
+             WHERE p.id=?1",
+            [id.value()],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
+                    row.get(7)?,
+                    row.get(8)?,
+                    row.get(9)?,
+                ))
+            },
+        )
+        .optional()?
+        .ok_or_else(payment_missing)?;
+    if reversed_at.is_some() {
+        return Err(payment_changed());
+    }
+    let debt = stored(Id::new(debt))?;
+    let amount = stored(Money::from_cents(amount))?;
+    let method = match method.as_str() {
+        "cash" => Method::Cash,
+        "card" => Method::Card,
+        "other" => Method::Other,
+        _ => return Err(storage_error()),
+    };
+    let taken_by = stored(taken_by.map(Id::new).transpose())?;
+    let order_number = order
+        .map(|number| u64::try_from(number).map_err(|_| storage_error()))
+        .transpose()?;
+    let balance = match left_after(transaction, id, debt, reference.as_deref())? {
+        Some(after) => ReceiptBalance::Debt { after },
+        None => ReceiptBalance::Unknown,
+    };
+    let receipt = PaymentReceipt {
+        customer_name: name,
+        customer_phone: phone,
+        occurred_at: stored(UtcMicros::new(at))?,
+        cashier: None,
+        debts: vec![PaidDebt {
+            order_number,
+            amount,
+        }],
+        amount,
+        method,
+        balance,
+    };
+    Ok((receipt, taken_by))
+}
+
+/// What the debt had left right after this payment, when that was saved with it and the payment
+/// still sits on that debt. A payment moved to another debt, and an old one with nothing saved,
+/// have no such number, and the receipt leaves the line out.
+fn left_after(
+    transaction: &Transaction<'_>,
+    payment: Id,
+    debt: Id,
+    reference: Option<&str>,
+) -> Result<Option<Money>> {
+    let Some(reference) = reference else {
+        return Ok(None);
+    };
+    let own: Option<(String, String)> = transaction
+        .query_row(
+            "SELECT command, response_json FROM operation_receipts WHERE client_reference=?1",
+            [reference],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    if let Some((command, response)) = own {
+        if command != operations::DEBT_PAYMENT_CREATE {
+            return Ok(None);
+        }
+        return Ok(
+            match operations::decode_saved_result(&command, &response)? {
+                OperationResult::Payment(saved)
+                    if saved.payment.id == payment && saved.debt.id == debt =>
+                {
+                    Some(saved.debt.remaining_balance)
+                }
+                _ => None,
+            },
+        );
+    }
+    // Not saved under its own reference: it may be one part of a payment over several debts.
+    Ok(customer_payments::saved_with_part(transaction, reference)?
+        .and_then(|saved| {
+            saved
+                .payments
+                .into_iter()
+                .find(|line| line.id == payment && line.debt == debt)
+        })
+        .map(|line| line.remaining))
+}
+
+fn payment_missing() -> ApiError {
+    ApiError::new("not_found", "Payment was not found.")
+}
+
+/// A payment that was reversed, or a payment over several debts that was partly reversed or moved,
+/// no longer says what its receipt said, so that receipt is not printed.
+fn payment_changed() -> ApiError {
+    ApiError::new(
+        "payment_changed",
+        "This payment was reversed or changed, so it has no receipt.",
+    )
+}
+
+fn stored<T>(value: Result<T>) -> Result<T> {
+    value.map_err(|_| storage_error())
 }
 
 fn required_id(input: &DocumentGet) -> Result<Id> {

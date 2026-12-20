@@ -397,11 +397,61 @@ fn statement_label(
     Ok(label)
 }
 
-/// One saved payment from a customer, with the name of who took it.
-pub struct PaymentReceipt<'a> {
-    pub payment: &'a CustomerPaymentCreated,
+/// One debt a payment went to: the order it came from (none for a manual debt) and how much of
+/// the payment it took.
+pub struct PaidDebt {
+    pub order_number: Option<u64>,
+    pub amount: Money,
+}
+
+/// What a payment receipt can say about what is still owed.
+pub enum ReceiptBalance {
+    /// What the customer owed in all, before and after the payment (money text).
+    Customer { before: String, after: String },
+    /// What the one debt the payment was made on had left after it.
+    Debt { after: Money },
+    /// Not known any more, so the receipt says nothing rather than a wrong number.
+    Unknown,
+}
+
+/// One payment from a customer: made over several debts or on one, with the name of who took it.
+pub struct PaymentReceipt {
+    pub customer_name: String,
+    pub customer_phone: Option<String>,
+    pub occurred_at: UtcMicros,
     /// Who took the payment, by the name they have today.
-    pub cashier: Option<&'a str>,
+    pub cashier: Option<String>,
+    /// The debts it paid, oldest first.
+    pub debts: Vec<PaidDebt>,
+    pub amount: Money,
+    pub method: Method,
+    pub balance: ReceiptBalance,
+}
+
+impl PaymentReceipt {
+    /// The receipt of a payment saved by `customer_payment_create`, as it was when it was made.
+    pub fn of_customer_payment(payment: &CustomerPaymentCreated, cashier: Option<String>) -> Self {
+        Self {
+            customer_name: payment.customer_name.clone(),
+            customer_phone: payment.customer_phone.clone(),
+            occurred_at: payment.occurred_at,
+            cashier,
+            debts: payment
+                .payments
+                .iter()
+                .map(|line| PaidDebt {
+                    order_number: line.order_number,
+                    amount: line.amount,
+                })
+                .collect(),
+            amount: payment.amount,
+            method: payment.method,
+            balance: ReceiptBalance::Customer {
+                before: payment.balance_before.clone(),
+                after: payment.balance_after.clone(),
+            },
+        }
+    }
 }
 
 fn method_name(t: &Texts, method: Method) -> &'static str {
@@ -422,41 +472,50 @@ fn order_label(t: &Texts, number: u64, language: Language) -> String {
 }
 
 /// What one customer payment says: who paid and who took it, each debt it went to and how much,
-/// the total with its method, and the customer's balance before and after. The amounts on the
-/// total lines carry the currency; each debt's amount is a bare number so it never wraps.
+/// the total with its method, and what is still owed (the customer's balance before and after for
+/// a payment made over several debts, what the debt had left for one made on one debt, nothing
+/// when that is not known). The amounts on the total lines carry the currency; each debt's amount
+/// is a bare number so it never wraps.
 pub fn payment_receipt_doc(
-    receipt: &PaymentReceipt<'_>,
+    receipt: &PaymentReceipt,
     shop: &ShopText,
     language: Language,
     currency: &str,
     zone: Tz,
 ) -> Result<Doc> {
-    let payment = receipt.payment;
     let t = texts(language);
     let mut b = Builder::new(language, currency);
     b.head(shop);
     b.text(t.payment_receipt, Align::Center, Size::Normal, true);
-    b.row(t.date, time_text(payment.occurred_at, zone)?, false);
-    if let Some(cashier) = receipt.cashier {
-        b.row(t.cashier, cashier, false);
+    b.row(t.date, time_text(receipt.occurred_at, zone)?, false);
+    if let Some(cashier) = &receipt.cashier {
+        b.row(t.cashier, cashier.as_str(), false);
     }
-    b.row(t.customer, payment.customer_name.as_str(), false);
-    if let Some(phone) = &payment.customer_phone {
+    b.row(t.customer, receipt.customer_name.as_str(), false);
+    if let Some(phone) = &receipt.customer_phone {
         b.row(t.phone, phone.as_str(), false);
     }
     b.rule();
-    for line in &payment.payments {
-        let label = match line.order_number {
+    for debt in &receipt.debts {
+        let label = match debt.order_number {
             Some(number) => order_label(t, number, language),
             None => t.manual_debt.to_owned(),
         };
-        b.row(label, money_text(&line.amount.to_string()), false);
+        b.row(label, money_text(&debt.amount.to_string()), false);
     }
     b.rule();
-    b.row(t.amount_paid, b.money(&payment.amount.to_string()), true);
-    b.row(t.payment_method, method_name(t, payment.method), false);
-    b.row(t.balance_before, b.money(&payment.balance_before), false);
-    b.row(t.balance_after, b.money(&payment.balance_after), true);
+    b.row(t.amount_paid, b.money(&receipt.amount.to_string()), true);
+    b.row(t.payment_method, method_name(t, receipt.method), false);
+    match &receipt.balance {
+        ReceiptBalance::Customer { before, after } => {
+            b.row(t.balance_before, b.money(before), false);
+            b.row(t.balance_after, b.money(after), true);
+        }
+        ReceiptBalance::Debt { after } => {
+            b.row(t.debt_left, b.money(&after.to_string()), true);
+        }
+        ReceiptBalance::Unknown => {}
+    }
     b.foot(shop);
     Ok(b.finish())
 }

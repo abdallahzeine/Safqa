@@ -1,8 +1,9 @@
 import { useSyncExternalStore, type ReactNode } from 'react';
 import { variantLabel } from '../api/client';
-import type { CustomerLedger, LedgerEntry } from '../api/contracts';
+import type { CustomerLedger, DocumentRequest, LedgerEntry } from '../api/contracts';
 import { useLanguage } from '../i18n/useLanguage';
 import { useShopSettings } from '../settings/ShopSettingsProvider';
+import { paymentReceiptRequest } from '../utils/customerPayment';
 import { formatDateTime } from '../utils/dates';
 import { formatMoney } from '../utils/format';
 import { wireToCents } from '../utils/money';
@@ -31,6 +32,9 @@ type CustomerDebtPanelProps = {
   onClose: () => void;
   onReload: () => void;
   onReceive: () => void;
+  /** Every payment still in force can print its receipt again: the page prints it and shows any failure. */
+  onPrintReceipt: (receipt: DocumentRequest) => void;
+  isPrinting: (receipt: DocumentRequest) => boolean;
   onStatement?: () => void;
   statement: ReactNode;
   onEdit?: (action: DebtEditAction) => void;
@@ -40,7 +44,7 @@ type CustomerDebtPanelProps = {
 };
 
 export default function CustomerDebtPanel({
-  customer, accountActions, onCorrect, history, loading, error, busy, canWrite, onClose, onReload, onReceive, onStatement, statement, onEdit, editing, notices, payment,
+  customer, accountActions, onCorrect, history, loading, error, busy, canWrite, onClose, onReload, onReceive, onPrintReceipt, isPrinting, onStatement, statement, onEdit, editing, notices, payment,
 }: CustomerDebtPanelProps) {
   const { t, lang, currency } = useLanguage();
   const { settings } = useShopSettings();
@@ -136,12 +140,19 @@ export default function CustomerDebtPanel({
                         <bdi dir="ltr" className="text-xs opacity-70">{formatDateTime(entry.occurred_at, settings.timeZone)}</bdi>
                       </div>
                       <bdi className="font-bold whitespace-nowrap tabular-nums">{money(entry.amount)}</bdi>
-                      {entry.reversed_at ? <span>{t.accounts.reversed}</span> : onCorrect && (
+                      {entry.reversed_at ? <span>{t.accounts.reversed}</span> : (
                         <div className="list-col-wrap col-span-full flex flex-wrap gap-1">
-                          <Button className="btn-ghost btn-xs" disabled={!canWrite}
-                            onClick={() => onCorrect('move', entry.id, entry.debt_id)}>{t.accounts.move}</Button>
-                          <Button className="btn-ghost btn-xs" disabled={!canWrite}
-                            onClick={() => onCorrect('reverse', entry.id, entry.debt_id)}>{t.accounts.reverse}</Button>
+                          {/* Printing is not a write, so it stays on while a payment or a correction is being saved. */}
+                          <Button className="btn-ghost btn-xs" loading={isPrinting(paymentReceiptRequest(entry.id))}
+                            onClick={() => onPrintReceipt(paymentReceiptRequest(entry.id))}>{t.debts.printReceipt}</Button>
+                          {onCorrect && (
+                            <>
+                              <Button className="btn-ghost btn-xs" disabled={!canWrite}
+                                onClick={() => onCorrect('move', entry.id, entry.debt_id)}>{t.accounts.move}</Button>
+                              <Button className="btn-ghost btn-xs" disabled={!canWrite}
+                                onClick={() => onCorrect('reverse', entry.id, entry.debt_id)}>{t.accounts.reverse}</Button>
+                            </>
+                          )}
                         </div>
                       )}
                     </li>

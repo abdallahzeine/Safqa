@@ -592,7 +592,7 @@ export const apiErrorSchema = z.discriminatedUnion('code', [
       'setup_already_completed', 'invalid_credentials', 'already_authenticated',
       'username_taken', 'self_deactivation', 'last_admin',
       'overpayment', 'register_required', 'insufficient_drawer_cash', 'cancelled', 'linked_amount_immutable',
-      'below_paid', 'inconsistent_balance', 'register_already_open', 'register_closed',
+      'below_paid', 'inconsistent_balance', 'payment_changed', 'register_already_open', 'register_closed',
       'printer_missing', 'print_failed', 'print_unsupported',
       'printer_offline', 'printer_paper_out', 'printer_timeout',
       'session_locked', 'same_password', 'recovery_unavailable', 'invalid_recovery_code',

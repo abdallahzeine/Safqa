@@ -32,9 +32,9 @@ fn row(label: &str, value: &str, bold: bool) -> Value {
     json!({"type": "row", "label": label, "value": value, "bold": bold})
 }
 
-/// A shop where a cashier took 70.00 in cash from Ahmad, who owed 60.00 on order #1 and 25.00
-/// as a manual debt. Returns the shop and the reference of that payment.
-fn shop_with_a_payment() -> (Shop, String, Value) {
+/// A shop where Ahmad owes 60.00 on order #1 and 25.00 as a manual debt, and a cashier is signed
+/// in at 24/11/2026 14:30. Returns the shop and Ahmad's id.
+fn shop_with_debts() -> (Shop, Value) {
     let mut shop = Shop::new();
     shop.add_cashier("cashier");
     shop.call(
@@ -73,6 +73,13 @@ fn shop_with_a_payment() -> (Shop, String, Value) {
     .expect("debt_create");
     shop.freeze_clock("2026-11-24T11:30:00.000000Z");
     shop.login("cashier", "password2");
+    (shop, ahmad)
+}
+
+/// A shop where a cashier took 70.00 in cash from Ahmad, who owed 60.00 on order #1 and 25.00
+/// as a manual debt. Returns the shop and the reference of that payment.
+fn shop_with_a_payment() -> (Shop, String, Value) {
+    let (mut shop, ahmad) = shop_with_debts();
     let reference = Uuid::new_v4().to_string();
     shop.call(
         "customer_payment_create",
@@ -84,6 +91,30 @@ fn shop_with_a_payment() -> (Shop, String, Value) {
 
 fn receipt_input(reference: &str) -> Value {
     json!({"kind": "payment_receipt", "client_reference": reference})
+}
+
+/// The same receipt asked for by a payment's own id, as the customer's ledger does.
+fn receipt_of_payment(id: i64) -> Value {
+    json!({"kind": "payment_receipt", "id": id})
+}
+
+/// The ids of the customer's payments in their ledger, and of their debts, in ledger order.
+fn ledger_ids(shop: &mut Shop, customer: &Value) -> (Vec<i64>, Vec<i64>) {
+    let ledger = shop
+        .call("customer_ledger", json!({"customer_id": customer}))
+        .expect("customer_ledger");
+    let ids = |kind: &str| -> Vec<i64> {
+        let mut ids: Vec<i64> = ledger["entries"]
+            .as_array()
+            .expect("entries")
+            .iter()
+            .filter(|entry| entry["kind"] == kind)
+            .map(|entry| entry["id"].as_i64().expect("id"))
+            .collect();
+        ids.sort_unstable();
+        ids
+    };
+    (ids("payment"), ids("debt"))
 }
 
 #[test]
@@ -255,6 +286,342 @@ fn the_customer_statement_is_still_for_the_owner_only() {
     );
 }
 
+// ---- Printing a payment again from the customer's ledger ---------------------------------------
+
+/// Switch the shop to English, then come back to the cashier.
+fn in_english(shop: &mut Shop) {
+    shop.login(common::OWNER, common::OWNER_PASSWORD);
+    shop.call("settings_save", json!({"values": {"language": "en"}}))
+        .expect("settings_save");
+    shop.login("cashier", "password2");
+}
+
+/// What every receipt of these tests starts with, in English.
+fn english_head(date: &str, cashier: &str) -> Vec<Value> {
+    vec![
+        text("Test", "large", true),
+        text("Main street", "normal", false),
+        text("Payment receipt", "normal", true),
+        row("Date", date, false),
+        row("Cashier", cashier, false),
+        row("Customer", "Ahmad", false),
+        row("Phone", "0933 111 222", false),
+        json!({"type": "rule"}),
+    ]
+}
+
+fn english_foot() -> Vec<Value> {
+    vec![json!({"type": "rule"}), text("See you soon", "normal", false)]
+}
+
+#[test]
+fn every_payment_in_the_ledger_prints_the_receipt_of_its_whole_payment_again_from_its_own_id() {
+    let (mut shop, reference, ahmad) = shop_with_a_payment();
+    in_english(&mut shop);
+    let (payments, _) = ledger_ids(&mut shop, &ahmad);
+    assert_eq!(payments.len(), 2, "the 70.00 went to two debts");
+    let from_banner = shop
+        .call("document_get", receipt_input(&reference))
+        .expect("by reference");
+
+    for id in &payments {
+        let first = shop
+            .call("document_get", receipt_of_payment(*id))
+            .expect("a payment in the ledger has a receipt");
+        assert_eq!(first, from_banner, "payment {id}: the same document as the banner's");
+        let second = shop
+            .call("document_get", receipt_of_payment(*id))
+            .expect("again");
+        assert_eq!(second, first, "payment {id}: the same text every time");
+    }
+    // Both parts of the one payment print the one receipt for 70.00.
+    let mut lines = english_head("24/11/2026 14:30", "cashier");
+    lines.extend([
+        row("Order #1", "60.00", false),
+        row("Manual debt", "10.00", false),
+        json!({"type": "rule"}),
+        row("Amount paid", &en("70.00"), true),
+        row("Payment method", "Cash", false),
+        row("Balance before", &en("85.00"), false),
+        row("Balance after", &en("15.00"), true),
+    ]);
+    lines.extend(english_foot());
+    assert_eq!(from_banner, json!({"lines": lines}));
+}
+
+#[test]
+fn a_payment_saved_again_with_the_same_reference_still_prints_from_the_ledger() {
+    // The window lost the answer, or the app stopped: the saved payment is found again by its
+    // reference and nothing is written twice. Its receipt stays the same in the ledger.
+    let (mut shop, reference, ahmad) = shop_with_a_payment();
+    let (payments, _) = ledger_ids(&mut shop, &ahmad);
+    let before = shop
+        .call("document_get", receipt_of_payment(payments[0]))
+        .unwrap();
+
+    let again = shop
+        .call(
+            "customer_payment_create",
+            customer_payment_input(&reference, &ahmad, "70.00", "cash"),
+        )
+        .expect("the same payment again");
+    assert_eq!(again["duplicate"], true);
+    shop.restart();
+    shop.login("cashier", "password2");
+
+    assert_eq!(ledger_ids(&mut shop, &ahmad).0, payments);
+    for id in payments {
+        assert_eq!(
+            shop.call("document_get", receipt_of_payment(id)).unwrap(),
+            before
+        );
+    }
+}
+
+#[test]
+fn a_payment_on_one_debt_prints_a_receipt_with_its_debt_amount_and_what_is_left() {
+    let (mut shop, ahmad) = shop_with_debts();
+    in_english(&mut shop);
+    let (_, debts) = ledger_ids(&mut shop, &ahmad);
+    let reference = Uuid::new_v4().to_string();
+    shop.call(
+        "debt_payment_create",
+        common::payment_input(&reference, debts[0], "20.00", "card"),
+    )
+    .expect("debt_payment_create");
+    let (payments, _) = ledger_ids(&mut shop, &ahmad);
+    assert_eq!(payments.len(), 1);
+
+    let mut lines = english_head("24/11/2026 14:30", "cashier");
+    lines.extend([
+        row("Order #1", "20.00", false),
+        json!({"type": "rule"}),
+        row("Amount paid", &en("20.00"), true),
+        row("Payment method", "Card", false),
+        row("Left on this debt", &en("40.00"), true),
+    ]);
+    lines.extend(english_foot());
+    let wanted = json!({"lines": lines});
+
+    let from_ledger = shop
+        .call("document_get", receipt_of_payment(payments[0]))
+        .expect("a payment on one debt has a receipt");
+    assert_eq!(from_ledger, wanted);
+    // The reference of the payment finds the same receipt, and it reads the same later.
+    assert_eq!(
+        shop.call("document_get", receipt_input(&reference)).unwrap(),
+        wanted
+    );
+    shop.restart();
+    shop.login("cashier", "password2");
+    assert_eq!(
+        shop.call("document_get", receipt_of_payment(payments[0]))
+            .unwrap(),
+        wanted
+    );
+}
+
+#[test]
+fn a_payment_on_one_debt_prints_in_arabic_with_the_order_number_kept_left_to_right() {
+    let (mut shop, ahmad) = shop_with_debts();
+    let (_, debts) = ledger_ids(&mut shop, &ahmad);
+    shop.call(
+        "debt_payment_create",
+        common::payment_input(&Uuid::new_v4().to_string(), debts[0], "20.00", "card"),
+    )
+    .expect("debt_payment_create");
+    let (payments, _) = ledger_ids(&mut shop, &ahmad);
+
+    let doc = shop
+        .call("document_get", receipt_of_payment(payments[0]))
+        .unwrap();
+
+    let lines = doc["lines"].as_array().unwrap();
+    for wanted in [
+        row("الطلب \u{2066}#1\u{2069}", "20.00", false),
+        row("المبلغ المدفوع", &ar("20.00"), true),
+        row("المتبقي على هذا الدين", &ar("40.00"), true),
+    ] {
+        assert!(lines.contains(&wanted), "{wanted} in {doc}");
+    }
+}
+
+#[test]
+fn an_old_payment_with_no_saved_receipt_prints_without_a_balance_line() {
+    let (mut shop, ahmad) = shop_with_debts();
+    in_english(&mut shop);
+    let (_, debts) = ledger_ids(&mut shop, &ahmad);
+    // A payment imported from the old shop: no reference, nothing saved about it.
+    shop.stop();
+    let connection = rusqlite::Connection::open(&shop.paths.database).expect("open db");
+    let at = UtcMicros::parse("2026-11-20T09:00:00.000000Z").unwrap().value();
+    connection
+        .execute(
+            "INSERT INTO debt_payments(debt_id, amount_cents, method, occurred_at, recorded_by, client_reference)
+             VALUES(?1, 1500, 'cash', ?2, 1, NULL)",
+            rusqlite::params![debts[0], at],
+        )
+        .expect("insert the imported payment");
+    connection.close().expect("close db");
+    shop.start();
+    shop.login("cashier", "password2");
+    let (payments, _) = ledger_ids(&mut shop, &ahmad);
+
+    let doc = shop
+        .call("document_get", receipt_of_payment(payments[0]))
+        .expect("an imported payment prints too");
+
+    let mut lines = english_head("20/11/2026 12:00", common::OWNER);
+    lines.extend([
+        row("Order #1", "15.00", false),
+        json!({"type": "rule"}),
+        row("Amount paid", &en("15.00"), true),
+        row("Payment method", "Cash", false),
+    ]);
+    lines.extend(english_foot());
+    assert_eq!(doc, json!({"lines": lines}));
+}
+
+#[test]
+fn a_reversed_payment_has_no_receipt_and_the_parts_still_in_force_print_on_their_own() {
+    let (mut shop, reference, ahmad) = shop_with_a_payment();
+    let (payments, _) = ledger_ids(&mut shop, &ahmad);
+    in_english(&mut shop);
+    shop.login(common::OWNER, common::OWNER_PASSWORD);
+    shop.call(
+        "debt_payment_reverse",
+        json!({"id": payments[0], "reason": "Wrong debt", "client_reference": Uuid::new_v4().to_string()}),
+    )
+    .expect("debt_payment_reverse");
+    shop.login("cashier", "password2");
+
+    // The reversed 60.00 is not a payment any more, so it prints nothing, however it is asked for.
+    assert_eq!(
+        shop.call_err("document_get", receipt_of_payment(payments[0])).0,
+        "payment_changed"
+    );
+    assert_eq!(
+        shop.call_err("print_document", receipt_of_payment(payments[0])).0,
+        "payment_changed"
+    );
+    assert!(shop.printer().jobs().is_empty());
+    // The receipt of the whole 70.00 would say 60.00 went to order #1, so it is refused too.
+    assert_eq!(
+        shop.call_err("document_get", receipt_input(&reference)).0,
+        "payment_changed"
+    );
+    // The 10.00 that still stands prints as a payment of its own.
+    let mut lines = english_head("24/11/2026 14:30", "cashier");
+    lines.extend([
+        row("Manual debt", "10.00", false),
+        json!({"type": "rule"}),
+        row("Amount paid", &en("10.00"), true),
+        row("Payment method", "Cash", false),
+        row("Left on this debt", &en("15.00"), true),
+    ]);
+    lines.extend(english_foot());
+    assert_eq!(
+        shop.call("document_get", receipt_of_payment(payments[1])).unwrap(),
+        json!({"lines": lines})
+    );
+}
+
+#[test]
+fn a_payment_moved_to_another_debt_prints_for_the_debt_it_is_on_now() {
+    let (mut shop, reference, ahmad) = shop_with_a_payment();
+    let (payments, _) = ledger_ids(&mut shop, &ahmad);
+    in_english(&mut shop);
+    shop.login(common::OWNER, common::OWNER_PASSWORD);
+    let bigger = shop
+        .call(
+            "debt_create",
+            json!({"client_reference": Uuid::new_v4().to_string(), "customer_id": ahmad, "original_amount": "100.00"}),
+        )
+        .expect("debt_create")["debt"]["id"]
+        .clone();
+    shop.call(
+        "debt_payment_move",
+        json!({"id": payments[0], "debt": bigger, "reason": "Wrong debt", "client_reference": Uuid::new_v4().to_string()}),
+    )
+    .expect("debt_payment_move");
+    shop.login("cashier", "password2");
+
+    // The saved 70.00 receipt still says order #1, which is no longer true.
+    assert_eq!(
+        shop.call_err("document_get", receipt_input(&reference)).0,
+        "payment_changed"
+    );
+    // The moved 60.00 prints for where it is now, with no "left" line (it is not known any more).
+    let mut lines = english_head("24/11/2026 14:30", "cashier");
+    lines.extend([
+        row("Manual debt", "60.00", false),
+        json!({"type": "rule"}),
+        row("Amount paid", &en("60.00"), true),
+        row("Payment method", "Cash", false),
+    ]);
+    lines.extend(english_foot());
+    assert_eq!(
+        shop.call("document_get", receipt_of_payment(payments[0])).unwrap(),
+        json!({"lines": lines})
+    );
+    // The part that never moved still knows what its debt had left.
+    let other = shop
+        .call("document_get", receipt_of_payment(payments[1]))
+        .unwrap();
+    assert!(
+        other["lines"]
+            .as_array()
+            .unwrap()
+            .contains(&row("Left on this debt", &en("15.00"), true)),
+        "{other}"
+    );
+}
+
+#[test]
+fn a_cashier_can_print_a_payment_again_from_the_ledger() {
+    let (mut shop, _, ahmad) = shop_with_a_payment();
+    let (payments, _) = ledger_ids(&mut shop, &ahmad);
+
+    assert_eq!(
+        shop.call("print_document", receipt_of_payment(payments[1]))
+            .expect("a cashier prints the payment again"),
+        json!({"printed": true})
+    );
+    assert_eq!(shop.printer().jobs().len(), 1);
+    assert!(
+        shop.call("document_image", receipt_of_payment(payments[0]))
+            .expect("the preview")["height"]
+            .as_u64()
+            .unwrap()
+            > 0
+    );
+}
+
+#[test]
+fn a_payment_receipt_is_found_by_an_id_or_a_reference_and_not_by_both_or_a_wrong_one() {
+    let (mut shop, reference, ahmad) = shop_with_a_payment();
+    let (payments, debts) = ledger_ids(&mut shop, &ahmad);
+
+    assert_eq!(
+        shop.call_err("document_get", receipt_of_payment(999_999)).0,
+        "not_found"
+    );
+    // A debt's id is not a payment's id: the id names a payment, whatever else shares the number.
+    let unused = payments.iter().chain(&debts).max().unwrap() + 1;
+    assert_eq!(
+        shop.call_err("document_get", receipt_of_payment(unused)).0,
+        "not_found"
+    );
+    assert_eq!(
+        shop.call_err(
+            "document_get",
+            json!({"kind": "payment_receipt", "id": payments[0], "client_reference": reference})
+        )
+        .0,
+        "validation"
+    );
+}
+
 // ---- Fitting on paper ------------------------------------------------------------------------
 
 fn biggest_payment() -> CustomerPaymentCreated {
@@ -303,10 +670,7 @@ fn built(language: Language, currency: &str) -> Doc {
         footer: "Thank you".to_owned(),
     };
     payment_receipt_doc(
-        &PaymentReceipt {
-            payment: &payment,
-            cashier: Some("a-long-cashier-name"),
-        },
+        &PaymentReceipt::of_customer_payment(&payment, Some("a-long-cashier-name".to_owned())),
         &shop,
         language,
         currency,
@@ -360,6 +724,7 @@ fn every_label_of_the_payment_receipt_is_written_in_both_languages() {
             t.payment_method,
             t.balance_before,
             t.balance_after,
+            t.debt_left,
         ] {
             assert!(!word.trim().is_empty(), "{language:?}");
         }

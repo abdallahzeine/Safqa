@@ -1,5 +1,5 @@
 import { api } from '../api/client'
-import type { CommandInput, CustomerPaymentCreated, Id } from '../api/contracts'
+import type { CommandInput, CustomerPaymentCreated, DocumentRequest, Id } from '../api/contracts'
 import type { Recorder } from '../api/recorded'
 import { runWithRecovery } from '../api/runWithRecovery'
 import { formatWire } from './money'
@@ -13,6 +13,14 @@ export function customerPaymentInput(
   method: CustomerPaymentInput['method'],
 ): CustomerPaymentInput {
   return { client_reference: crypto.randomUUID(), customer_id: customer, amount: formatWire(cents), method }
+}
+
+/**
+ * The receipt of one payment in a customer's ledger, found by that payment's own id. A payment made
+ * over several debts prints the receipt it was made with, whichever of its rows is pressed.
+ */
+export function paymentReceiptRequest(payment: Id): DocumentRequest {
+  return { kind: 'payment_receipt', id: payment }
 }
 
 export type CustomerPaymentOutcome =

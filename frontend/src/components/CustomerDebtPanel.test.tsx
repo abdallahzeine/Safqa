@@ -1,10 +1,14 @@
+import type { ComponentProps } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, expect, test, vi } from 'vitest'
-import { parseCommandOutput, type CustomerLedger } from '../api/contracts'
+import { parseCommandOutput, type CustomerLedger, type DocumentRequest } from '../api/contracts'
 import { LanguageContext, type LanguageContextValue } from '../i18n/context'
 import { ar } from '../i18n/ar'
 import { en } from '../i18n/en'
 import CustomerDebtPanel from './CustomerDebtPanel'
+import type { Button } from './ui'
+
+type ButtonProps = ComponentProps<typeof Button>
 
 // The panel picks its layout from a media query, which a server render cannot subscribe to, so the
 // store hook just reads the current value. `window.matchMedia` below says the screen is wide.
@@ -14,8 +18,23 @@ vi.mock('react', async (importOriginal) => ({
 }))
 vi.mock('../settings/ShopSettingsProvider', () => ({ useShopSettings: () => ({ settings: { timeZone: 'UTC' } }) }))
 vi.mock('./useEmptyText', () => ({ useEmptyText: () => () => 'Nothing here' }))
+// Every button the panel draws is kept, so a test can press the one a cashier would.
+const drawn = vi.hoisted(() => ({ buttons: [] as ButtonProps[] }))
+vi.mock('./ui', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./ui')>()
+  return {
+    ...actual,
+    Button: (props: Parameters<typeof actual.Button>[0]) => {
+      drawn.buttons.push(props)
+      return actual.Button(props)
+    },
+  }
+})
 
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => {
+  vi.unstubAllGlobals()
+  drawn.buttons = []
+})
 
 const TIME = '2026-11-22T10:15:00.000000Z'
 const LATER = '2026-11-22T11:30:00.000000Z'
@@ -42,13 +61,16 @@ const english: LanguageContextValue = {
 }
 const arabic: LanguageContextValue = { ...english, lang: 'ar', t: ar, dir: 'rtl' }
 
-function panel(history: CustomerLedger, language = english): string {
+type Printing = { print?: (receipt: DocumentRequest) => void; isPrinting?: (receipt: DocumentRequest) => boolean }
+
+function panel(history: CustomerLedger, language = english, { print = () => {}, isPrinting = () => false }: Printing = {}): string {
   vi.stubGlobal('window', { matchMedia: () => ({ matches: true, addEventListener() {}, removeEventListener() {} }) })
   return renderToStaticMarkup(
     <LanguageContext.Provider value={language}>
       <CustomerDebtPanel
         customer="Ali" history={history} loading={false} error={null} busy={false} canWrite
-        onClose={() => {}} onReload={() => {}} onReceive={() => {}} statement={null} editing={false} notices={null} payment={null}
+        onClose={() => {}} onReload={() => {}} onReceive={() => {}} onPrintReceipt={print} isPrinting={isPrinting}
+        statement={null} editing={false} notices={null} payment={null}
       />
     </LanguageContext.Provider>,
   )
@@ -148,4 +170,55 @@ test('a payment on another debt does not label a return-cleared debt as Settled'
   const badges = [...html.matchAll(/<span class="([^"]*)">(Settled|Cleared by return)<\/span>/g)].map((m) => m[2])
 
   expect(badges).toEqual(['Settled', 'Cleared by return'])
+})
+
+// A customer who paid twice: payments 7 and 8, both on debt 4.
+const paidTwice = (second: Record<string, unknown> = {}) => parseCommandOutput('customer_ledger', {
+  customer_name: 'Ali',
+  entries: [
+    { ...debt, status: 'paid', remaining_balance: '0.00' },
+    { kind: 'payment', id: 7, amount: '40.00', method: 'cash', occurred_at: LATER, debt_id: 4, recorded_by: 1 },
+    { kind: 'payment', id: 8, amount: '60.00', method: 'card', occurred_at: LATER, debt_id: 4, recorded_by: 1, ...second },
+  ],
+  debt_count: 1, payment_count: 2, return_count: 0,
+  total_debts: '100.00', total_paid: '100.00', total_returned: '0.00', total_remaining: '0.00',
+})
+
+const printButtons = (label: string) => drawn.buttons.filter((button) => button.children === label)
+const press = (button: ButtonProps) => button.onClick?.({} as never)
+
+test('every payment in the ledger has a Print receipt button, in English and in Arabic', () => {
+  expect(words(panel(paidTwice())).match(/Print receipt/g)).toHaveLength(2)
+  expect(printButtons('Print receipt')).toHaveLength(2)
+
+  drawn.buttons = []
+  expect(words(panel(paidTwice(), arabic)).match(/طباعة الإيصال/g)).toHaveLength(2)
+})
+
+test('pressing Print receipt asks for the receipt of that payment, found by its id', () => {
+  const print = vi.fn()
+  panel(paidTwice(), english, { print })
+
+  press(printButtons('Print receipt')[1])
+  press(printButtons('Print receipt')[0])
+
+  expect(print.mock.calls).toEqual([
+    [{ kind: 'payment_receipt', id: 8 }],
+    [{ kind: 'payment_receipt', id: 7 }],
+  ])
+})
+
+test('only the receipt being printed shows as busy', () => {
+  const html = panel(paidTwice(), english, { isPrinting: (receipt) => receipt.kind === 'payment_receipt' && receipt.id === 8 })
+
+  expect(html.match(/loading-spinner/g)).toHaveLength(1)
+  expect(printButtons('Print receipt').map((button) => button.loading)).toEqual([false, true])
+})
+
+test('a reversed payment says so and has no receipt to print', () => {
+  const html = panel(paidTwice({ reversed_at: LATER }))
+
+  expect(words(html)).toContain('Reversed')
+  expect(words(html).match(/Print receipt/g)).toHaveLength(1)
+  expect(printButtons('Print receipt')).toHaveLength(1)
 })

@@ -58,6 +58,8 @@ pub struct Texts {
     pub payment_method: &'static str,
     pub balance_before: &'static str,
     pub balance_after: &'static str,
+    /// What one debt had left after a payment made on that debt alone.
+    pub debt_left: &'static str,
     // Report
     pub report_title: &'static str,
     pub return_receipt: &'static str,
@@ -160,6 +162,7 @@ static EN: Texts = Texts {
     payment_method: "Payment method",
     balance_before: "Balance before",
     balance_after: "Balance after",
+    debt_left: "Left on this debt",
     report_title: "Sales report",
     return_receipt: "Return receipt",
     return_count: "Returns and cancellations",
@@ -244,6 +247,7 @@ static AR: Texts = Texts {
     payment_method: "طريقة الدفع",
     balance_before: "الرصيد قبل الدفعة",
     balance_after: "الرصيد بعد الدفعة",
+    debt_left: "المتبقي على هذا الدين",
     report_title: "تقرير ملخص المبيعات",
     return_receipt: "إيصال مرتجع",
     return_count: "المرتجعات والإلغاءات",

@@ -1328,7 +1328,8 @@ pub enum DocumentKind {
     PaymentReceipt,
 }
 /// What a document needs: a receipt takes a sale `id`, a close-out a drawer `id`, a statement
-/// the `customer`, a payment receipt the `client_reference` of the customer payment, and a report
+/// the `customer`, a payment receipt the `client_reference` of the payment or the `id` of a payment
+/// in the customer's ledger (not both), and a report
 /// a period (`preset` or the two dates) or a `shift_id`, and optionally a `cashier_id`. Times are
 /// always in the shop's own time zone.
 #[derive(Deserialize)]

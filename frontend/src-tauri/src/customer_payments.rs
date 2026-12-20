@@ -148,6 +148,44 @@ pub(crate) fn saved(
     }
 }
 
+/// The saved customer payment that a payment row is one part of, found by the row's own
+/// reference (`<payment reference>:<part number>`, see `collect`). None for any other payment: one
+/// made on a single debt, one imported from the old shop, or one whose reference was not saved
+/// as a customer payment.
+pub(crate) fn saved_with_part(
+    transaction: &Transaction<'_>,
+    part_reference: &str,
+) -> Result<Option<CustomerPaymentCreated>> {
+    let Some((reference, _)) = part_reference.rsplit_once(':') else {
+        return Ok(None);
+    };
+    match saved(transaction, reference) {
+        Ok(saved) => Ok(Some(saved)),
+        Err(error) if error.code == "not_found" => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// Whether every part of a saved customer payment is still as it was saved: not reversed, not
+/// moved to another debt. Only then is its saved receipt still true.
+pub(crate) fn is_in_force(
+    transaction: &Transaction<'_>,
+    saved: &CustomerPaymentCreated,
+) -> Result<bool> {
+    for line in &saved.payments {
+        let standing: bool = transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM debt_payments
+                WHERE id=?1 AND debt_id=?2 AND amount_cents=?3 AND reversed_at IS NULL)",
+            rusqlite::params![line.id.value(), line.debt.value(), line.amount.cents()],
+            |row| row.get(0),
+        )?;
+        if !standing {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// What the payment will do, worked out from the customer's ledger before anything is written.
 struct Plan {
     /// The debts it pays and how much each gets, oldest first.

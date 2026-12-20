@@ -17,7 +17,7 @@ import DebtsPage from './DebtsPage'
 const shown = vi.hoisted(() => ({
   autoPrint: false,
   list: null as unknown,
-  panel: null as null | { onReceive: () => void; notices: unknown; payment: unknown },
+  panel: null as null | { onReceive: () => void; onPrintReceipt: (receipt: unknown) => void; notices: unknown; payment: unknown },
   form: null as null | { onSubmit: (cents: number, method: 'cash' | 'card') => Promise<string | null> },
   run: undefined as unknown as (command: string, input: unknown) => Promise<unknown>,
   lookup: undefined as unknown as () => Promise<unknown>,
@@ -169,6 +169,15 @@ test('Print receipt prints the receipt of that very payment', async () => {
     kind: 'payment_receipt',
     client_reference: (input as { client_reference: string }).client_reference,
   })
+})
+
+test('a payment row of the customer panel prints through the same print path as the banner', async () => {
+  open(english)
+
+  shown.panel!.onPrintReceipt({ kind: 'payment_receipt', id: 5 })
+
+  expect(shown.print).toHaveBeenCalledTimes(1)
+  expect(shown.print).toHaveBeenCalledWith({ kind: 'payment_receipt', id: 5 })
 })
 
 test('with auto-print on, the receipt prints by itself once, like a sale', async () => {

@@ -768,6 +768,7 @@ export const en: Strings = {
     linked_amount_immutable: "This debt comes from a sale. Its amount can't be changed.",
     below_paid: "The amount can't be less than what was already paid.",
     inconsistent_balance: "The balance doesn't add up. Reload and check the payments.",
+    payment_changed: 'This payment was reversed or changed, so it has no receipt to print.',
     register_already_open: 'The cash drawer is already open.',
     register_closed: 'This cash drawer session is closed.',
     printer_missing: 'The printer was not found. Check the printer in Settings.',

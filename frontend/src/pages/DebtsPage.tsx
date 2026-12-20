@@ -344,6 +344,8 @@ export default function DebtsPage({ openPrinterSettings }: PrinterSettingsLink) 
             onClose={closeCustomer}
             onReload={() => void reloadLedger()}
             onReceive={() => { setActionError(null); setPaying(true); }}
+            onPrintReceipt={(receipt) => void printing.print(receipt)}
+            isPrinting={printing.isPrinting}
             onStatement={isAdmin ? () => setShowStatement((shown) => !shown) : undefined}
             statement={statement && (
               <div className="flex flex-col items-start gap-2">

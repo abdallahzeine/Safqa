@@ -768,6 +768,7 @@ export const ar: Strings = {
     linked_amount_immutable: 'هذا الدين ناتج عن بيع، ولا يمكن تغيير مبلغه.',
     below_paid: 'لا يمكن أن يقل المبلغ عمّا دُفع بالفعل.',
     inconsistent_balance: 'الرصيد غير متطابق. أعد التحميل وراجع الدفعات.',
+    payment_changed: 'تم عكس هذه الدفعة أو تغييرها، لذلك لا يوجد لها إيصال للطباعة.',
     register_already_open: 'الصندوق مفتوح بالفعل.',
     register_closed: 'جلسة الصندوق هذه مغلقة.',
     printer_missing: 'لم يتم العثور على الطابعة. تحقق من الطابعة في الإعدادات.',
