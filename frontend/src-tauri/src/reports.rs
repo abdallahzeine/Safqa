@@ -781,9 +781,10 @@ struct ItemSnapshot {
     variant_name: String,
 }
 
-// The net units sold (the units sold less the units returned, as in the best sellers) and the best
-// sellers. A sale voided in the period, and the returns made on it, are in neither. A cancel of an
-// earlier sale takes its units back like a return does.
+// The net units sold (the units sold less the units returned) and the best sellers (only groups
+// with net units above zero, ranked by net units then net revenue, top 10). A sale voided in the
+// period, and the returns made on it, are in neither. A cancel of an earlier sale takes its units
+// back like a return does.
 fn sale_items(transaction: &Transaction<'_>, scope: &Scope) -> Result<(i64, Vec<BestSeller>)> {
     let mut statement = transaction.prepare(&scope.sql.sale_items)?;
     let mut rows = scope.query(&mut statement)?;
@@ -820,7 +821,7 @@ fn sale_items(transaction: &Transaction<'_>, scope: &Scope) -> Result<(i64, Vec<
     });
     let best_sellers = ranked
         .into_iter()
-        .filter(|(_, (quantity, revenue))| *quantity != 0 || *revenue != 0)
+        .filter(|(_, (quantity, _))| *quantity > 0)
         .take(10)
         .map(|(snapshot, (quantity_sold, revenue))| {
             Ok(BestSeller {

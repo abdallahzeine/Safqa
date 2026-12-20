@@ -331,7 +331,7 @@ fn an_owner_returns_part_of_a_sale_debt_first_and_refunds_only_the_remainder() {
     assert_eq!(report["returns"]["count"], 1);
     assert_eq!(report["returns"]["total"], "30.00");
     assert_eq!(report["net_sales"], "-30.00");
-    assert_eq!(report["best_sellers"][0]["quantity_sold"], -3);
+    assert_eq!(report["best_sellers"], json!([]));
     // Items sold are net: nothing was sold this day and three were taken back.
     assert_eq!(report["summary"]["order_count"], 0);
     assert_eq!(report["summary"]["total_items_sold"], -3);
@@ -399,7 +399,7 @@ fn an_owner_returns_part_of_a_sale_debt_first_and_refunds_only_the_remainder() {
     assert_eq!(today["net_sales"], "-40.00");
     assert_eq!(today["summary"]["order_count"], 0);
     assert_eq!(today["summary"]["total_items_sold"], -4);
-    assert_eq!(today["best_sellers"][0]["quantity_sold"], -4);
+    assert_eq!(today["best_sellers"], json!([]));
     assert_eq!(today["cancelled"], json!({"count": 0, "total": "0.00"}));
     let sale_day = shop
         .call(

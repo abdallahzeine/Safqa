@@ -880,6 +880,116 @@ fn top_ten_best_sellers_caps_at_ten_ranks_by_net_quantity() {
     assert_eq!(item12["revenue"], "2.00");
 }
 
+#[test]
+fn returned_only_period_has_no_best_sellers_and_keeps_negative_net_items() {
+    let mut shop = Shop::new();
+    shop.call("settings_save", json!({"values": {"language": "en"}}))
+        .expect("settings_save");
+    let jacket = shop.product("Jacket", &[("Large", "50.00")])[0];
+
+    shop.freeze_clock("2026-11-22T10:00:00.000000Z");
+    let sold = shop.sell(&[(jacket, 2, "50.00")], "100.00", "card", None);
+    let jacket_line = sold["sale"]["items"][0]["id"].as_i64().unwrap();
+
+    shop.freeze_clock("2026-11-23T10:00:00.000000Z");
+    shop.call(
+        "sale_return",
+        json!({
+            "id": sold["sale"]["id"],
+            "lines": [{"item_id": jacket_line, "quantity": 2}],
+            "reason": "Wrong size",
+            "client_reference": Uuid::new_v4().to_string(),
+        }),
+    )
+    .expect("return jackets");
+
+    let report = shop.today_report();
+    assert_eq!(report["best_sellers"], json!([]));
+    assert_eq!(report["summary"]["total_items_sold"], -2);
+    assert_eq!(report["returns"]["total"], "100.00");
+    assert_eq!(report["net_sales"], "-100.00");
+
+    let printed = shop
+        .call("document_get", json!({"kind": "report", "preset": "today"}))
+        .expect("printed report");
+    let text = doc_text(&printed);
+    assert!(!text.contains("Top items"), "unexpected Top items in:\n{text}");
+    assert!(!text.contains("Jacket"), "unexpected Jacket in:\n{text}");
+}
+
+#[test]
+fn best_sellers_lists_coffee_and_omits_returned_jacket_from_yesterday() {
+    let mut shop = Shop::new();
+    shop.call("settings_save", json!({"values": {"language": "en"}}))
+        .expect("settings_save");
+    let jacket = shop.product("Jacket", &[("Large", "50.00")])[0];
+    let coffee = shop.product("Coffee", &[("Cup", "5.00")])[0];
+
+    shop.freeze_clock("2026-11-22T10:00:00.000000Z");
+    let sold = shop.sell(&[(jacket, 2, "50.00")], "100.00", "card", None);
+    let jacket_line = sold["sale"]["items"][0]["id"].as_i64().unwrap();
+
+    shop.freeze_clock("2026-11-23T10:00:00.000000Z");
+    shop.call(
+        "sale_return",
+        json!({
+            "id": sold["sale"]["id"],
+            "lines": [{"item_id": jacket_line, "quantity": 2}],
+            "reason": "Wrong size",
+            "client_reference": Uuid::new_v4().to_string(),
+        }),
+    )
+    .expect("return jackets");
+    shop.sell(&[(coffee, 3, "5.00")], "15.00", "card", None);
+
+    let report = shop.today_report();
+    let best = report["best_sellers"].as_array().unwrap();
+    assert_eq!(best.len(), 1, "expected only Coffee in best_sellers: {best:?}");
+    assert_eq!(best[0]["product_name"], "Coffee");
+    assert_eq!(best[0]["quantity_sold"], 3);
+    assert_eq!(best[0]["revenue"], "15.00");
+    assert_eq!(report["summary"]["total_items_sold"], 1);
+    assert_eq!(report["summary"]["total_sales"], "15.00");
+    assert_eq!(report["returns"]["total"], "100.00");
+    assert_eq!(report["net_sales"], "-85.00");
+
+    let printed = shop
+        .call("document_get", json!({"kind": "report", "preset": "today"}))
+        .expect("printed report");
+    let text = doc_text(&printed);
+    assert!(text.contains("Top items"), "missing Top items in:\n{text}");
+    assert!(text.contains("Coffee"), "missing Coffee in:\n{text}");
+    assert!(!text.contains("Jacket"), "unexpected Jacket in:\n{text}");
+}
+
+#[test]
+fn best_sellers_shows_net_quantity_when_sold_and_partially_returned_in_same_period() {
+    let mut shop = Shop::new();
+    shop.freeze_clock("2026-11-23T10:00:00.000000Z");
+    let coffee = shop.product("Coffee", &[("Cup", "5.00")])[0];
+
+    let sold = shop.sell(&[(coffee, 5, "5.00")], "25.00", "card", None);
+    let coffee_line = sold["sale"]["items"][0]["id"].as_i64().unwrap();
+    shop.call(
+        "sale_return",
+        json!({
+            "id": sold["sale"]["id"],
+            "lines": [{"item_id": coffee_line, "quantity": 2}],
+            "reason": "Too many",
+            "client_reference": Uuid::new_v4().to_string(),
+        }),
+    )
+    .expect("return coffees");
+
+    let report = shop.today_report();
+    let best = report["best_sellers"].as_array().unwrap();
+    assert_eq!(best.len(), 1, "expected Coffee in best_sellers: {best:?}");
+    assert_eq!(best[0]["product_name"], "Coffee");
+    assert_eq!(best[0]["quantity_sold"], 3);
+    assert_eq!(best[0]["revenue"], "15.00");
+    assert_eq!(report["summary"]["total_items_sold"], 3);
+}
+
 // ESSENTIALS-PLAN.md Phase 6 — "sales_report" (cashier_id isolates sales, returns, collections, and manual debts)
 #[test]
 fn cashier_filtered_report_isolates_sales_returns_collections_and_manual_debts_per_actor() {
@@ -1806,8 +1916,7 @@ fn a_sale_cancelled_the_next_day_stays_on_its_own_day_and_is_a_deduction_on_the_
     assert_eq!(tuesday["returns"], returns_of(1, "100.00", "0.00", "100.00", "0.00"));
     assert_eq!(tuesday["net_sales"], "-100.00");
     assert_eq!(tuesday["cancelled"], json!({"count": 0, "total": "0.00"}));
-    assert_eq!(tuesday["best_sellers"][0]["quantity_sold"], -1);
-    assert_eq!(tuesday["best_sellers"][0]["revenue"], "-100.00");
+    assert_eq!(tuesday["best_sellers"], json!([]));
     let owner = the_cashier_line(&tuesday, OWNER);
     assert_eq!(owner["order_count"], 0);
     assert_eq!(owner["return_count"], 1);
