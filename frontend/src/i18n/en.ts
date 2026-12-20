@@ -311,6 +311,11 @@ export const en: Strings = {
     resetPassword: 'Reset password',
     newPassword: 'New password',
     resetSignedOut: 'Your password was reset. Please sign in again.',
+    makeOwner: 'Make owner',
+    makeCashier: 'Make cashier',
+    makeOwnerConfirm: 'Make {name} an owner? They will be able to manage users, settings and reports.',
+    makeCashierConfirm: 'Make {name} a cashier? They will lose access to the owner pages.',
+    superuserKeepsOwner: "This account is the shop's main owner. It can't be made a cashier.",
   },
   auth: {
     login: 'Sign in',

@@ -311,6 +311,11 @@ export const ar: Strings = {
     resetPassword: 'إعادة تعيين كلمة المرور',
     newPassword: 'كلمة مرور جديدة',
     resetSignedOut: 'تمت إعادة تعيين كلمة مرورك. سجّل الدخول من جديد.',
+    makeOwner: 'جعله مالكًا',
+    makeCashier: 'جعله أمين صندوق',
+    makeOwnerConfirm: 'هل تريد جعل {name} مالكًا؟ سيتمكّن من إدارة المستخدمين والإعدادات والتقارير.',
+    makeCashierConfirm: 'هل تريد جعل {name} أمين صندوق؟ سيفقد الوصول إلى صفحات المالك.',
+    superuserKeepsOwner: 'هذا الحساب هو المالك الرئيسي للمتجر ولا يمكن تحويله إلى أمين صندوق.',
   },
   auth: {
     login: 'تسجيل الدخول',

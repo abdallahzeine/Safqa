@@ -280,6 +280,14 @@ export interface Strings {
     resetPassword: string;
     newPassword: string;
     resetSignedOut: string;
+    makeOwner: string;
+    makeCashier: string;
+    /** Placeholder: {name} (the user whose role changes). */
+    makeOwnerConfirm: string;
+    /** Placeholder: {name} (the user whose role changes). */
+    makeCashierConfirm: string;
+    /** The shop's main owner cannot be made a cashier: Rust refuses with a validation error on the role. */
+    superuserKeepsOwner: string;
   };
   auth: {
     login: string;

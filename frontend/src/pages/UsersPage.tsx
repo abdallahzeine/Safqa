@@ -1,6 +1,7 @@
 import { useCallback, useState } from 'react';
 import { api, apiErrorCode, errorMessage, type AuditEntry, type PosUser } from '../api/client';
 import type { Page } from '../api/contracts';
+import { DesktopInvokeError } from '../api/desktopInvoke';
 import { useAuth } from '../auth/AuthContext';
 import { useBanner } from '../components/useBanner';
 import { useEmptyText } from '../components/useEmptyText';
@@ -28,6 +29,8 @@ export default function UsersPage() {
   // Rust refused the new password: said in the reset dialog, at the password box.
   const [resetError, setResetError] = useState<string | null>(null);
   const [turnOffUser, setTurnOffUser] = useState<PosUser | null>(null);
+  // The user whose role the owner is about to change, and the role they would get.
+  const [roleChange, setRoleChange] = useState<{ target: PosUser; role: Role } | null>(null);
   const [busy, setBusy] = useState(false);
   const [auditSearch, setAuditSearch] = useState('');
   const debouncedAuditSearch = useDebounced(auditSearch.trim());
@@ -56,11 +59,28 @@ export default function UsersPage() {
       const code = apiErrorCode(err);
       if (atForm && code === 'username_taken') setCreateError({ field: 'username', message: errorMessage(err, t) });
       else if (atForm && code === 'validation') setCreateError({ field: 'password', message: errorMessage(err, t) });
-      else showError(errorMessage(err, t));
+      else showError(refusalMessage(err));
       return false;
     } finally {
       setBusy(false);
     }
+  }
+
+  /**
+   * What to say about a refusal. Rust refuses to make the shop's main owner (a superuser) a cashier with
+   * a `validation` error on the `role` field, which the generic text would hide behind "some values are
+   * not valid"; every other refusal has its usual message.
+   */
+  function refusalMessage(err: unknown): string {
+    if (
+      err instanceof DesktopInvokeError &&
+      err.failure.kind === 'backend' &&
+      err.failure.error.code === 'validation' &&
+      err.failure.error.fields?.role !== undefined
+    ) {
+      return t.usersPage.superuserKeepsOwner;
+    }
+    return errorMessage(err, t);
   }
 
   function editForm(change: Partial<typeof form>) {
@@ -104,6 +124,13 @@ export default function UsersPage() {
     const { id } = turnOffUser;
     setTurnOffUser(null);
     void run(() => api.updatePosUser(id, { is_active: false }));
+  }
+
+  function confirmRoleChange() {
+    if (!roleChange || busy) return;
+    const { target, role } = roleChange;
+    setRoleChange(null);
+    void run(() => api.updatePosUser(target.id, { role }));
   }
 
   async function handleReset(e: React.FormEvent) {
@@ -215,6 +242,17 @@ export default function UsersPage() {
                         >
                           {u.is_active ? t.usersPage.turnOff : t.usersPage.turnOn}
                         </button>
+                        {/* Not on your own row: changing your own role would take your owner pages away mid-session. */}
+                        {u.id !== user?.id && (
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-xs"
+                            disabled={busy}
+                            onClick={() => setRoleChange({ target: u, role: u.role === 'admin' ? 'user' : 'admin' })}
+                          >
+                            {u.role === 'admin' ? t.usersPage.makeCashier : t.usersPage.makeOwner}
+                          </button>
+                        )}
                         <button type="button" className="btn btn-ghost btn-xs" onClick={() => openReset(u)}>
                           {t.usersPage.resetPassword}
                         </button>
@@ -298,6 +336,31 @@ export default function UsersPage() {
           }
         >
           <p className="mt-4">{t.usersPage.turnOffConfirm.replace('{name}', () => turnOffUser.username)}</p>
+        </Modal>
+      )}
+
+      {roleChange && (
+        <Modal
+          title={roleChange.role === 'admin' ? t.usersPage.makeOwner : t.usersPage.makeCashier}
+          onClose={() => setRoleChange(null)}
+          className="max-w-sm"
+          actions={
+            <>
+              <button type="button" className="btn" onClick={() => setRoleChange(null)}>
+                {t.common.cancel}
+              </button>
+              <Button className="btn-primary" disabled={busy} onClick={confirmRoleChange}>
+                {roleChange.role === 'admin' ? t.usersPage.makeOwner : t.usersPage.makeCashier}
+              </Button>
+            </>
+          }
+        >
+          <p className="mt-4">
+            {(roleChange.role === 'admin' ? t.usersPage.makeOwnerConfirm : t.usersPage.makeCashierConfirm).replace(
+              '{name}',
+              () => roleChange.target.username,
+            )}
+          </p>
         </Modal>
       )}
 
