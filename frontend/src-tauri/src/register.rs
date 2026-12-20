@@ -21,7 +21,10 @@ use crate::{
     failure_log,
     money::{MAX_CENTS, Money, format_cents},
     operations::{self, CASH_MOVEMENT_CREATE, REGISTER_OPEN},
-    printing::{RECEIPT_WIDTH, receipt_centered, receipt_minute, receipt_row, receipt_title},
+    printing::{
+        RECEIPT_WIDTH, receipt_centered, receipt_minute, receipt_row, receipt_title,
+        receipt_typed_lines,
+    },
     settings,
     state::{Gate, Store},
     time::UtcMicros,
@@ -980,7 +983,7 @@ fn compose_receipt(
         session.difference.as_deref().unwrap_or("-"),
     );
     text.push_str(&separator);
-    receipt_centered(&mut text, footer);
+    receipt_typed_lines(&mut text, footer);
     Ok(text)
 }
 

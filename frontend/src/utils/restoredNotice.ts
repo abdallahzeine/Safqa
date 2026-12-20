@@ -47,14 +47,19 @@ export function takeRestored(): RestoredNotice | null {
   }
 }
 
-/** The backup's date and time on the restored shop's clock. With no zone kept, or one this device cannot use, the default zone. */
-export function restoredTime({ date, timeZone }: RestoredNotice): string {
+/** A backup's date and time on its own shop's clock. With no zone, or one this device cannot format, the fallback zone. */
+export function backupTime(date: string, timeZone: string | null, fallbackZone: string): string {
   if (timeZone !== null) {
     try {
       return formatDateTime(date, timeZone)
     } catch {
-      /* a zone name this device cannot format: use the default one */
+      /* a zone name this device cannot format: use the fallback zone */
     }
   }
-  return formatDateTime(date, DEFAULT_TIME_ZONE)
+  return formatDateTime(date, fallbackZone)
+}
+
+/** The backup's date and time on the restored shop's clock. With no zone kept, or one this device cannot use, the default zone. */
+export function restoredTime({ date, timeZone }: RestoredNotice): string {
+  return backupTime(date, timeZone, DEFAULT_TIME_ZONE)
 }

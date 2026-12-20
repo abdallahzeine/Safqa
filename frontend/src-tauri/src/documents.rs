@@ -70,6 +70,13 @@ pub struct ShopText {
     pub footer: String,
 }
 
+/// The lines the owner typed into a header or footer: one per line, trimmed, empty ones skipped.
+/// Every printout (the screen document and the plain-text Z-report and statement) prints these
+/// as separate lines.
+pub(crate) fn typed_lines(text: &str) -> impl Iterator<Item = &str> {
+    text.lines().map(str::trim).filter(|line| !line.is_empty())
+}
+
 /// A sale with what a receipt needs besides the sale itself.
 pub struct ReceiptSale<'a> {
     pub sale: &'a Sale,
@@ -129,7 +136,7 @@ impl Builder {
 
     // A centered, normal-size line for each non-empty line of `text`.
     fn centered(&mut self, text: &str, bold: bool) {
-        for line in text.lines().map(str::trim).filter(|line| !line.is_empty()) {
+        for line in typed_lines(text) {
             self.text(line, Align::Center, Size::Normal, bold);
         }
     }

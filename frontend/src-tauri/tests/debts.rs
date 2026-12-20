@@ -160,6 +160,36 @@ fn correcting_a_manual_debt_preserves_the_payment_and_statement_after_restart() 
 }
 
 #[test]
+fn the_plain_text_statement_prints_each_typed_header_and_footer_line_on_its_own_line() {
+    let mut shop = Shop::new();
+    shop.call(
+        "settings_save",
+        json!({"values": {
+            "receipt_header": "12 Market Street\n  Tel 0999 111 222  \n\n",
+            "receipt_footer": "Returns accepted within seven days with the receipt\nThank you for your visit",
+        }}),
+    )
+    .expect("a header and a footer with several lines");
+    new_debt(&mut shop, "Ali", "10.00");
+
+    let statement = shop
+        .call("debt_statement", json!({"customer": "Ali"}))
+        .expect("debt_statement");
+    let text = statement["receipt"].as_str().expect("statement text");
+    let lines: Vec<&str> = text.lines().map(str::trim).collect();
+    // Each typed line stands alone; a line longer than the paper still wraps on its own.
+    for line in [
+        "12 Market Street",
+        "Tel 0999 111 222",
+        "Returns accepted within seven",
+        "days with the receipt",
+        "Thank you for your visit",
+    ] {
+        assert!(lines.contains(&line), "no `{line}` line in:\n{text}");
+    }
+}
+
+#[test]
 fn looking_up_editing_and_removing_an_unpaid_manual_debt_keeps_other_balances_and_audits() {
     let mut shop = Shop::new();
     let wrong = new_debt(&mut shop, "أحمد", "50.00");

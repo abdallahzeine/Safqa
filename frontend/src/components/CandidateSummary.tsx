@@ -2,7 +2,7 @@ import type { CommandOutput } from '../api/contracts';
 import { useLanguage } from '../i18n/useLanguage';
 import { useShopSettings } from '../settings/ShopSettingsProvider';
 import { groupWarnings, labelFor } from '../utils/candidate';
-import { formatDateTime } from '../utils/dates';
+import { backupTime } from '../utils/restoredNotice';
 import { Row } from './ui';
 
 /** A file the owner picked (an old shop database or a Safqa backup) that Rust has read but not applied yet. */
@@ -50,7 +50,7 @@ export default function CandidateSummary({ candidate }: { candidate: Candidate }
         <Row label={t.backup.madeOn}>
           {candidate.backup_created_at === null
             ? t.backup.unknownDate
-            : <bdi dir="ltr">{formatDateTime(candidate.backup_created_at, settings.timeZone)}</bdi>}
+            : <bdi dir="ltr">{backupTime(candidate.backup_created_at, candidate.time_zone, settings.timeZone)}</bdi>}
         </Row>
       )}
       {summaryCounts.length > 0 && (

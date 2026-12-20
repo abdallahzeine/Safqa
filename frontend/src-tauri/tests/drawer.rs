@@ -1365,6 +1365,39 @@ fn the_plain_text_drawer_receipt_prints_the_closers_username_and_dash_when_open(
     assert_eq!(value_of(&open_text, "Closed by:"), "-", "{open_text}");
 }
 
+#[test]
+fn the_plain_text_drawer_receipt_prints_each_typed_header_and_footer_line_on_its_own_line() {
+    let mut shop = Shop::new();
+    shop.call(
+        "settings_save",
+        json!({"values": {
+            "language": "en",
+            "receipt_header": "12 Market Street\n  Tel 0999 111 222  \n\n",
+            "receipt_footer": "Returns accepted within seven days with the receipt\nThank you for your visit",
+        }}),
+    )
+    .expect("a header and a footer with several lines");
+    let drawer = shop.open_drawer("30.00");
+    shop.call("register_close", json!({"id": drawer, "counted_total": "30.00"}))
+        .expect("close");
+
+    let receipt = shop
+        .call("register_receipt", json!({"id": drawer}))
+        .expect("register_receipt");
+    let text = receipt["receipt"].as_str().unwrap();
+    let lines: Vec<&str> = text.lines().map(str::trim).collect();
+    // Each typed line stands alone; a line longer than the paper still wraps on its own.
+    for line in [
+        "12 Market Street",
+        "Tel 0999 111 222",
+        "Returns accepted within seven",
+        "days with the receipt",
+        "Thank you for your visit",
+    ] {
+        assert!(lines.contains(&line), "no `{line}` line in:\n{text}");
+    }
+}
+
 // ---------------------------------------------------------------- blind drawer enforcement (10.4)
 
 #[test]

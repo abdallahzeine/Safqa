@@ -4,6 +4,7 @@
 use chrono_tz::Tz;
 
 use crate::{
+    documents::typed_lines,
     dto::{CustomerLedger, DebtStatus, LedgerEntry, Method},
     error::Result,
     time::{UtcMicros, local_text},
@@ -133,14 +134,22 @@ pub(crate) fn compose_debt_statement(
     statement_row(&mut text, "Total Returned:", &ledger.total_returned);
     statement_row(&mut text, "Outstanding:", &ledger.total_remaining);
     text.push_str(&separator);
-    receipt_centered(&mut text, footer);
+    receipt_typed_lines(&mut text, footer);
     Ok(text)
 }
 
 pub(crate) fn receipt_title(output: &mut String, shop: &str, header: &str) {
     receipt_centered(output, shop);
     if header.trim() != shop {
-        receipt_centered(output, header);
+        receipt_typed_lines(output, header);
+    }
+}
+
+/// A header or footer, centred: each line the owner typed on its own line, each wrapped to the
+/// paper width when it is too long. The same lines as on the sales receipt.
+pub(crate) fn receipt_typed_lines(output: &mut String, text: &str) {
+    for line in typed_lines(text) {
+        receipt_centered(output, line);
     }
 }
 
