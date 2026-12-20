@@ -612,3 +612,20 @@ test('client contract: document_image takes the same request as document_get and
   await expect(api.getDocumentImage(receipt)).resolves.toEqual(image)
   expectOwnerRequest('document_image', receipt)
 })
+
+test('client contract: daily_copies_list accepts more than 14 copies and returns every one intact', async () => {
+  // Mirrors retention (14 newest + 30 days + 12 months); 40+ copies is normal after weeks of use.
+  const start = Date.UTC(2026, 11, 20, 20, 0, 0)
+  const copies = Array.from({ length: 40 }, (_, index) => {
+    const at = new Date(start - index * 86_400_000)
+    const day = at.toISOString().slice(0, 10)
+    return {
+      name: `daily-${day}.sqlite3`,
+      created_at: `${at.toISOString().slice(0, 19)}.000000Z`,
+    }
+  })
+  fake.reply('daily_copies_list', copies)
+
+  await expect(api.dailyCopiesList()).resolves.toEqual(copies)
+  expect(fake.calls('daily_copies_list')).toEqual([{ input: {} }])
+})

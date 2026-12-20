@@ -26,7 +26,7 @@ export default function DailyCopiesList({ disabled, onPick }: { disabled: boolea
         {data.length === 0 ? (
           <p className="text-sm opacity-60">{emptyMessage('dailyCopies', false)}</p>
         ) : (
-          <ul className="flex flex-col gap-2">
+          <ul className="max-h-48 space-y-2 overflow-y-auto p-1">
             {data.map((copy) => (
               <li key={copy.name}>
                 <button type="button" className="btn btn-lg btn-block justify-start" disabled={disabled} onClick={() => onPick(copy.name)}>

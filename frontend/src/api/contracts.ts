@@ -503,7 +503,7 @@ const backupResult = z.strictObject({
 const dailyCopies = z.strictObject({
   name: text,
   created_at: utcMicrosSchema,
-}).array().max(14)
+}).array()
 
 function committedOperation<const Name extends string, Shape extends z.ZodRawShape>(
   command: Name,
