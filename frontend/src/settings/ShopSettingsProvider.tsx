@@ -27,35 +27,48 @@ interface Loaded {
 const ShopSettingsContext = createContext<ShopSettingsValue | null>(null)
 
 /**
- * Loads `settings_get` once someone is signed in and past the change-password screen.
- * It sits above the language provider (the language and currency come from here), so it
- * is always mounted and simply stays "not loaded" until there is a session.
+ * Loads `settings_get` once someone is signed in, past the change-password screen, and unlocked.
+ * It sits above the language provider (the language and currency come from here), so it is
+ * always mounted and waits while signed out or locked. Settings already loaded for this sign-in
+ * stay visible across a lock and unlock.
  */
 export function ShopSettingsProvider({ children }: { children: ReactNode }) {
-  const { status, user } = useAuth()
+  const { status, user, locked } = useAuth()
   let key: string | null = null
   if (status?.state === 'ready' && user !== null && !user.must_change_password) {
     key = `${status.dataset_epoch}:${user.id}`
   }
+  const activeKey = locked ? null : key
 
   const [state, setState] = useState<Loaded>({ key: null, settings: FALLBACK, failedKey: null })
-  // Only the newest sign-in may store a reply.
-  const currentKey = useRef(key)
+  // Only the newest request for the current unlocked sign-in may store a reply; locking invalidates requests in flight.
+  const currentKey = useRef(activeKey)
+  const latestRequest = useRef(0)
   useEffect(() => {
-    currentKey.current = key
-  }, [key])
+    currentKey.current = activeKey
+    latestRequest.current += 1
+    return () => {
+      currentKey.current = null
+      latestRequest.current += 1
+    }
+  }, [activeKey])
 
   const reload = useCallback(async () => {
-    if (key === null) return
+    if (activeKey === null || currentKey.current !== activeKey) return
+    const request = ++latestRequest.current
     try {
       const settings = readShopSettings(await api.getSettings())
-      if (currentKey.current === key) setState({ key, settings, failedKey: null })
+      if (currentKey.current === activeKey && latestRequest.current === request) {
+        setState({ key: activeKey, settings, failedKey: null })
+      }
     } catch {
-      if (currentKey.current === key) setState(prev => ({ ...prev, failedKey: key }))
+      if (currentKey.current === activeKey && latestRequest.current === request) {
+        setState(prev => ({ ...prev, failedKey: activeKey }))
+      }
     }
-  }, [key])
+  }, [activeKey])
 
-  // Data fetch whenever someone signs in: an intentional effect (the same as `useLoad`).
+  // Data fetch whenever someone signs in or unlocks: an intentional effect (the same as `useLoad`).
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
     void reload()
