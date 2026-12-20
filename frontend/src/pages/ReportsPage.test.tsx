@@ -31,7 +31,10 @@ vi.mock('../components/useDocumentPrint', () => ({
 }))
 vi.mock('../components/useEmptyText', () => ({ useEmptyText: () => () => 'Nothing here' }))
 vi.mock('../settings/ShopSettingsProvider', () => ({ useShopSettings: () => ({ settings: { timeZone: 'UTC' } }) }))
-vi.mock('../utils/reportRequest', () => ({ reportRequests: () => shown.requests }))
+vi.mock('../utils/reports', async importOriginal => ({
+  ...(await importOriginal<typeof import('../utils/reports')>()),
+  reportRequests: () => shown.requests,
+}))
 // The page loads two things: the report (it starts as null) and the list of shifts (it starts as []).
 vi.mock('../hooks', () => ({
   useLoad: (_load: unknown, initial: unknown) => ({

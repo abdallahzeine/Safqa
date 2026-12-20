@@ -3,7 +3,6 @@ import type { FormEvent } from 'react';
 import { ChevronUp, Search, X } from 'lucide-react';
 import { api, activeVariants, apiErrorCode, errorMessage, variantLabel, type Product, type ProductVariant } from '../api/client';
 import type { DocumentRequest } from '../api/contracts';
-import { DesktopInvokeError } from '../api/desktopInvoke';
 import type { ResolvedOperation } from '../api/recorded';
 import { useAuth } from '../auth/AuthContext';
 import { useCart } from '../cart/CartProvider';
@@ -20,22 +19,24 @@ import { useLanguage } from '../i18n/useLanguage';
 import { useShopSettings } from '../settings/ShopSettingsProvider';
 import { categoryChips, type CategoryChip } from '../utils/categoryChips';
 import {
-  applyPriceChanges,
-  buildSaleInput,
-  cartTotal,
   checkoutResult,
-  markUnavailable,
+  checkoutView,
+  choiceDraftPatch,
+  choiceForKey,
+  choiceFromDraft,
+  refusalEffect,
+  saleInput,
   type CartLine,
+  type CheckoutInput,
+  type CheckoutMessage,
   type CheckoutResult,
+  type PayChoice,
 } from '../utils/checkout';
 import CustomerPicker from '../components/CustomerPicker';
 import type { CustomerAccount } from '../utils/customerNames';
-import { drawerNotice } from '../utils/drawerNotice';
 import { parseWholeNumber } from '../utils/digits';
 import { formatCents, formatMoney } from '../utils/format';
 import { lineTotal, wireToCents } from '../utils/money';
-import { payInput, tenderPreview, type PayChoice, type PayForm, type SalePayment } from '../utils/payInput';
-import { choiceForKey, choiceFromDraft, stepPayChoice, type PayChoiceContext } from '../utils/payChoice';
 
 const GRID_LIMIT = 8;
 const UNDO_CLEAR_MS = 5_000;
@@ -48,22 +49,6 @@ function isTextField(target: EventTarget | null): boolean {
   if (target.isContentEditable) return true;
   if (target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement) return true;
   return target instanceof HTMLInputElement && !NON_TEXT_INPUTS.has(target.type);
-}
-
-/** The sizes Rust says have a new price, when `err` is a `price_changed` reply. */
-function priceChangesOf(err: unknown) {
-  if (err instanceof DesktopInvokeError && err.failure.kind === 'backend' && err.failure.error.code === 'price_changed') {
-    return err.failure.error.details.variants;
-  }
-  return null;
-}
-
-/** The sizes Rust says can no longer be sold, when `err` is a `not_sellable` reply with details. */
-function unavailableIdsOf(err: unknown) {
-  if (err instanceof DesktopInvokeError && err.failure.kind === 'backend' && err.failure.error.code === 'not_sellable') {
-    return err.failure.error.details?.variants ?? null;
-  }
-  return null;
 }
 
 /** The sale with this reference, if `resolve()` found it saved. */
@@ -238,47 +223,45 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
 
   const countText = (n: number) => t.historyPage.itemsCount.replace('{count}', `${n}`);
 
+  const salePending = waiting.some((item) => item.operation.command === 'sale_create');
+  // Every checkout rule reads these values: what the Pay button, the Pay panel and the Save button show and allow.
+  const checkoutInput: CheckoutInput = {
+    lines,
+    draft,
+    choice: payChoice,
+    drawerOpen,
+    idle: loaded && pendingReady && !busy && !salePending,
+    refusal: { shortCents: serverShortCents, error: serverError },
+  };
+  const checkout = checkoutView(checkoutInput);
   // The cart, in cents. This is a preview: Rust's reply is the truth.
-  const totalCents = cartTotal(lines);
+  const { totalCents } = checkout;
   const cartCount = lines.reduce((sum, line) => sum + line.quantity, 0);
   const qtyByVariant = new Map<number, number>(lines.map((line) => [line.variant, line.quantity]));
   const qtyByProduct = new Map<number, number>();
   for (const line of lines) qtyByProduct.set(line.product, (qtyByProduct.get(line.product) ?? 0) + line.quantity);
 
-  // Each cash box has its own saved value. One stays in the draft while the other choice is shown, but
-  // only the box on screen is read: Card and the other choices never send it, and neither fills the other.
-  const form: PayForm = {
-    received,
-    partReceived: draft.partReceived,
-    amount: draft.payAmount,
-    customerId: draft.customerId,
-    partMethod: draft.method === 'card' ? 'card' : 'cash',
-  };
-  const payment = payChoice === null ? null : payInput(payChoice, totalCents, form);
-  const paymentProblem = payment && 'error' in payment ? payment.error : null;
-  const cashPreview = payChoice === null ? null : tenderPreview(payChoice, totalCents, form);
-  const shortCents = serverShortCents ?? (cashPreview && 'shortCents' in cashPreview ? cashPreview.shortCents : null);
-  let paymentMessage = '';
-  if (serverError !== null) {
-    paymentMessage = serverError;
-  } else if (shortCents !== null) {
-    paymentMessage = t.checkout.short.replace('{amount}', moneyCents(shortCents));
-  } else if (cashPreview && 'changeCents' in cashPreview) {
-    paymentMessage = `${t.sales.change} ${moneyCents(cashPreview.changeCents)}`;
-  } else if (showCustomer && draft.customerId === undefined) {
-    paymentMessage = t.accounts.pick;
-  } else if (paymentProblem === 'part_not_less') {
-    paymentMessage = t.checkout.partNotLess;
-  } else if (paymentProblem === 'bad_amount') {
-    paymentMessage = payChoice === 'part' ? t.debts.invalidAmount : t.sales.invalidPaid;
+  function messageText(message: CheckoutMessage | null): string {
+    if (message === null) return '';
+    switch (message.kind) {
+      case 'server_error':
+        return message.text;
+      case 'short':
+        return t.checkout.short.replace('{amount}', moneyCents(message.cents));
+      case 'change':
+        return `${t.sales.change} ${moneyCents(message.cents)}`;
+      case 'pick_customer':
+        return t.accounts.pick;
+      case 'part_not_less':
+        return t.checkout.partNotLess;
+      case 'bad_amount':
+        return message.part ? t.debts.invalidAmount : t.sales.invalidPaid;
+      case 'card_hint':
+        return t.checkout.cardHint;
+    }
   }
+  const paymentMessage = messageText(checkout.message);
 
-  // The drawer notice: on the page before anything is chosen, and in the Pay panel for cash.
-  // An unknown drawer (not read yet) counts as open, so nothing false is shown.
-  const drawerKnownOpen = drawerOpen !== false;
-  const pageDrawerNotice = drawerNotice(drawerKnownOpen, null);
-  const payDrawerNotice =
-    payChoice === null ? null : drawerNotice(drawerKnownOpen, { choice: payChoice, partMethod: form.partMethod });
   const drawerAlert = (
     <div role="status" className="alert alert-warning alert-soft py-2 text-sm">
       <div className="flex flex-col">
@@ -298,24 +281,9 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
     { id: 'part', label: t.checkout.partNow },
   ];
 
-  const salePending = waiting.some((item) => item.operation.command === 'sale_create');
   const checkingSale = checking || (!pendingReady && draft.clientReference !== '');
   const saleOutstanding = busy || checkingSale || salePending;
   const showUndo = clearedLines !== null && lines.length === 0;
-  const hasUnavailable = lines.some((line) => line.unavailable === true);
-  if (paymentMessage === '' && payChoice === 'card' && !hasUnavailable) {
-    paymentMessage = t.checkout.cardHint;
-  }
-  const canOpenCheckout = loaded && pendingReady && !busy && !salePending && lines.length > 0;
-  const validPayment = payment && 'ok' in payment && serverShortCents === null
-    ? payment.ok : null;
-  const payContext: PayChoiceContext = {
-    totalCents,
-    form,
-    canSubmit: canOpenCheckout && serverShortCents === null,
-    hasUnavailable,
-    drawerKnownOpen,
-  };
 
   // The cashier changed something: what Rust said about the last try no longer applies.
   function forgetRefusal() {
@@ -353,7 +321,7 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
   }
 
   function openPay() {
-    if (!canOpenCheckout || inFlight.current) return;
+    if (!checkout.canOpen || inFlight.current) return;
     setCartOpen(false);
     // The panel opens as it was left: closed with Esc, or the window closed, keeps the choice and the typed values.
     // A sale being saved or cancelled empties the draft, so the next customer starts clean.
@@ -364,12 +332,11 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
   }
 
   function choosePayment(choice: PayChoice) {
-    if (!canOpenCheckout || inFlight.current) return;
-    const next = stepPayChoice(payChoice, { type: 'select', choice }, payContext);
-    setPayChoice(next.payChoice);
+    if (!checkout.canOpen || inFlight.current) return;
+    setPayChoice(choice);
     setFocusTick((n) => n + 1);
     forgetRefusal();
-    if (next.draftPatch) setDraft(next.draftPatch);
+    setDraft(choiceDraftPatch(choice, draft));
   }
 
   function setCustomerName(customerName: string) {
@@ -387,18 +354,17 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
   }
 
   async function handleFailure(err: unknown, reference: string) {
-    const changed = priceChangesOf(err);
-    if (changed !== null) {
+    const effect = refusalEffect(err);
+    if (effect?.kind === 'price_changed') {
       // Keep the cart with the new prices. The next Pay press is a new request with a new reference.
-      setLines((current) => applyPriceChanges(current, changed));
+      setLines(effect.update);
       setDraft({ checkoutOpen: false, clientReference: '' });
       showWarning(t.sales.pricesChanged);
       return;
     }
 
-    const unavailable = unavailableIdsOf(err);
-    if (unavailable !== null) {
-      setLines((current) => markUnavailable(current, unavailable));
+    if (effect?.kind === 'not_sellable') {
+      setLines(effect.update);
       setDraft({ checkoutOpen: false, clientReference: '' });
       showWarning(t.sales.notSellable);
       return;
@@ -426,27 +392,27 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
 
     // Rust said no and nothing was saved.
     setDraft({ clientReference: '' });
-    if (err instanceof DesktopInvokeError && err.failure.kind === 'backend' && err.failure.error.code === 'cash_short') {
-      setServerShortCents(wireToCents(err.failure.error.details.short_by));
+    if (effect?.kind === 'cash_short') {
+      setServerShortCents(effect.shortCents);
       return;
     }
     // The Pay panel is still open, so the refusal is said there.
     setServerError(errorMessage(err, t, money));
   }
 
-  async function savePayment(payment: SalePayment) {
-    if (!canOpenCheckout || hasUnavailable || inFlight.current || recorder === null) return;
-    if (payment.method === 'cash' && payDrawerNotice === 'open_drawer') return;
+  async function savePayment() {
+    if (inFlight.current || recorder === null) return;
+    // A new request: a new reference. The draft keeps it, so after a restart the app knows which sale was being paid.
+    const reference = crypto.randomUUID();
+    const sale = saleInput(checkoutInput, reference);
+    if (sale === null) return;
     inFlight.current = true;
     setBusy(true);
     clearError();
     setServerError(null);
-    // A new request: a new reference. The draft keeps it, so after a restart the app knows which sale was being paid.
-    const reference = crypto.randomUUID();
     setDraft({ clientReference: reference });
     try {
-      const input = buildSaleInput(lines, payment, reference);
-      finishSale(checkoutResult(await recorder.run('sale_create', input), settings, false));
+      finishSale(checkoutResult(await recorder.run('sale_create', sale), settings, false));
     } catch (err) {
       await handleFailure(err, reference);
     } finally {
@@ -494,8 +460,7 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
   // Save button or Enter in the panel. Only a payment that is complete is saved.
   function handlePaySubmit(e: FormEvent) {
     e.preventDefault();
-    const next = stepPayChoice(payChoice, { type: 'confirm' }, payContext);
-    if (next.paymentToSave) void savePayment(next.paymentToSave);
+    void savePayment();
   }
 
   function handleNewSale() {
@@ -503,8 +468,7 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
     setLastSale(null);
   }
 
-  const isChangeMessage = serverError === null && shortCents === null && cashPreview !== null && 'changeCents' in cashPreview;
-  const isPaymentError = serverError !== null || shortCents !== null || Boolean(paymentProblem);
+  const isChangeMessage = checkout.message?.kind === 'change';
 
   const priceRange = (actives: ProductVariant[], fallback: string) => {
     if (actives.length === 0) return <span className="whitespace-nowrap">{money(fallback)}</span>;
@@ -521,7 +485,7 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
   };
 
   const payButton = (
-    <Button className="btn-primary btn-lg shrink-0" loading={busy} disabled={!canOpenCheckout} aria-keyshortcuts="F2" onClick={openPay}>
+    <Button className="btn-primary btn-lg shrink-0" loading={busy} disabled={!checkout.canOpen} aria-keyshortcuts="F2" onClick={openPay}>
       {t.checkout.title}
       <KeyHint keys="F2" />
     </Button>
@@ -620,7 +584,7 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-4">
       {printing.failure && <div className="shrink-0"><PrintWarning printing={printing} openPrinterSettings={openPrinterSettings} /></div>}
-      {pageDrawerNotice === 'open_drawer' && <div className="shrink-0">{drawerAlert}</div>}
+      {checkout.pageDrawerNotice === 'open_drawer' && <div className="shrink-0">{drawerAlert}</div>}
 
       <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)] gap-6 min-[1100px]:grid-cols-[minmax(0,1fr)_360px] 2xl:grid-cols-[minmax(0,1fr)_400px]">
         <div className="flex min-h-0 min-w-0 flex-col gap-4">
@@ -815,7 +779,7 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
                   type="submit"
                   form={payFormId}
                   className="btn btn-primary btn-lg"
-                  disabled={!canOpenCheckout || hasUnavailable || !validPayment || payDrawerNotice === 'open_drawer' || busy}
+                  disabled={!checkout.canConfirm}
                 >
                   {busy && <span className="loading loading-spinner loading-xs" />}
                   {t.common.save}
@@ -868,7 +832,7 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
                         inputMode="decimal"
                         className="input input-lg w-full tabular-nums"
                         aria-label={t.checkout.amountPaid}
-                        value={form.amount}
+                        value={draft.payAmount}
                         onChange={(e) => {
                           setDraft({ payAmount: e.target.value });
                           forgetRefusal();
@@ -877,7 +841,7 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
                     </Field>
                     <Field label={t.forms.method}>
                       <Choice
-                        value={form.partMethod}
+                        value={checkout.partMethod}
                         itemClass="btn-lg"
                         onChange={(method) => {
                           setDraft({ method });
@@ -891,7 +855,7 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
                     </Field>
                   </div>
                   {/* Optional: left blank, the sale records no cash handed over and its receipt shows no change. */}
-                  {form.partMethod === 'cash' && (
+                  {checkout.partMethod === 'cash' && (
                     <Field label={t.checkout.received}>
                       <input
                         type="text"
@@ -899,7 +863,7 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
                         className="input input-lg w-full tabular-nums"
                         aria-label={t.checkout.received}
                         aria-describedby={paymentMessageId}
-                        value={form.partReceived}
+                        value={draft.partReceived}
                         onChange={(e) => {
                           setDraft({ partReceived: e.target.value });
                           forgetRefusal();
@@ -921,12 +885,14 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
             <p
               id={paymentMessageId}
               aria-live="polite"
-              className={`h-12 overflow-y-auto pt-1 ${isChangeMessage ? 'text-xl font-bold tabular-nums' : `text-sm ${isPaymentError ? 'text-error' : ''}`}`}
+              className={`h-12 overflow-y-auto pt-1 ${isChangeMessage ? 'text-xl font-bold tabular-nums' : `text-sm ${checkout.isError ? 'text-error' : ''}`}`}
             >
               {paymentMessage}
             </p>
             {/* Room is kept while the drawer is closed, so the panel does not move between choices. */}
-            {drawerOpen === false && <div className="min-h-16">{payDrawerNotice === 'open_drawer' && drawerAlert}</div>}
+            {checkout.pageDrawerNotice === 'open_drawer' && (
+              <div className="min-h-16">{checkout.payDrawerNotice === 'open_drawer' && drawerAlert}</div>
+            )}
           </form>
         </Modal>
       )}

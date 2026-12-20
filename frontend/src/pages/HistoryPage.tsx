@@ -21,8 +21,7 @@ import { formatDateTime } from '../utils/dates';
 import { formatCents, formatMoney } from '../utils/format';
 import { wireToCents } from '../utils/money';
 import { DEFAULT_PERIOD, periodParams } from '../utils/period';
-import { returnedCents, saleKind } from '../utils/saleKind';
-import { salesRequest, type SaleKind } from '../utils/salesRequest';
+import { returnedCents, saleKind, salesRequest, type SaleFilter } from '../utils/history';
 
 // What a custom range that is not finished yet asks for: nothing.
 const NO_SALES: SalesPage = { rows: [], next_offset: null, summary: null };
@@ -39,7 +38,7 @@ export default function HistoryPage({ openPrinterSettings }: PrinterSettingsLink
   const kindLabel = (sale: Sale) => t.historyPage.kind[saleKind(sale)];
 
   const [period, setPeriod] = useState(DEFAULT_PERIOD);
-  const [saleFilter, setSaleFilter] = useState<SaleKind>('all');
+  const [saleFilter, setSaleFilter] = useState<SaleFilter>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const debouncedSearch = useDebounced(searchQuery.trim());
 
@@ -143,7 +142,7 @@ export default function HistoryPage({ openPrinterSettings }: PrinterSettingsLink
         <div className="divider my-0" />
         <div className="flex flex-wrap items-end gap-4">
           <Field label={t.forms.method} className="w-full py-0 sm:w-48">
-            <select className="select select-sm w-full" value={saleFilter} onChange={(e) => setSaleFilter(e.target.value as SaleKind)}>
+            <select className="select select-sm w-full" value={saleFilter} onChange={(e) => setSaleFilter(e.target.value as SaleFilter)}>
               <option value="all">{t.historyPage.allKinds}</option>
               <option value="cash">{t.historyPage.kind.cash}</option>
               <option value="card">{t.historyPage.kind.card}</option>

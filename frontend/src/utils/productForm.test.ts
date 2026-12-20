@@ -63,6 +63,36 @@ test('saving an edited product preserves its size IDs and normalizes whole-cent 
   })
 })
 
+/** The error key a typed price gets on a form, or null when the form saves. */
+function priceError(price: string) {
+  const result = buildProductSave({
+    id: null,
+    name: 'Tea',
+    category: '',
+    is_active: true,
+    variants: [{ id: null, name: 'Small', price, is_active: true }],
+  })
+  return result.ok ? null : result.errors['variants.0.price'] ?? null
+}
+
+test('validates required, numeric, decimal precision, positivity, and maximum price', () => {
+  expect(priceError('')).toBe('price_required')
+  expect(priceError('abc')).toBe('price_not_number')
+  expect(priceError('\u200F')).toBe('price_not_number')
+  expect(priceError('1.234')).toBe('price_too_many_decimals')
+  expect(priceError('٢٥٫٥٥٥')).toBe('price_too_many_decimals')
+  expect(priceError('0')).toBe('price_not_positive')
+  expect(priceError('٠')).toBe('price_not_positive')
+  expect(priceError('-1')).toBe('price_not_positive')
+  expect(priceError('-٥')).toBe('price_not_positive')
+  expect(priceError('99999999999')).toBe('price_too_big')
+  expect(priceError('٩٩٩٩٩٩٩٩٩٩٩')).toBe('price_too_big')
+  expect(priceError('1,5')).toBe('price_not_number')
+  expect(priceError('7500.50')).toBeNull()
+  expect(priceError('٧٥٠٠٫٥٠')).toBeNull()
+  expect(priceError('١٬٢٣٤٫٥٠')).toBeNull()
+})
+
 test('turning a hidden size back on or an active size off preserves is_active in the save input', () => {
   const form = formFromProduct(reloaded)
   const toggled = buildProductSave({

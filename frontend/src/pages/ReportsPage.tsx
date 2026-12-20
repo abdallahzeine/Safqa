@@ -15,8 +15,7 @@ import { formatDateTime } from '../utils/dates';
 import { formatCents, formatMoney } from '../utils/format';
 import { wireToCents } from '../utils/money';
 import { DEFAULT_PERIOD, type Period } from '../utils/period';
-import { reportLines } from '../utils/reportLines';
-import { reportRequests } from '../utils/reportRequest';
+import { reportLines, reportRequests } from '../utils/reports';
 
 const RANK_TONE = ['badge-primary', 'badge-secondary'];
 
