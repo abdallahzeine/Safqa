@@ -321,3 +321,28 @@ test('a move to an account that is gone shows the not-found message in the dialo
 
   await vi.waitFor(() => expect(shown.editor!.error).toBe(en.errors.not_found))
 })
+
+test('adding a debt saves the note typed with it', async () => {
+  shown.admin = true
+  show(english)
+  shown.panel!.onEdit!({ kind: 'add', customer: 'Ahmad', customerId: ID })
+  shown.editor!.onSubmit({ customer_id: ID, original_amount: '20.00', notes: 'Pays on Friday' })
+
+  await vi.waitFor(() => expect(runCalls()).toHaveLength(1))
+  expect(runCalls()[0]).toEqual(['debt_create', {
+    client_reference: expect.any(String),
+    customer_id: ID,
+    original_amount: '20.00',
+    notes: 'Pays on Friday',
+  }])
+})
+
+test('adding a debt with no note sends none', async () => {
+  shown.admin = true
+  show(english)
+  shown.panel!.onEdit!({ kind: 'add', customer: 'Ahmad', customerId: ID })
+  shown.editor!.onSubmit({ customer_id: ID, original_amount: '20.00' })
+
+  await vi.waitFor(() => expect(runCalls()).toHaveLength(1))
+  expect(runCalls()[0][1]).not.toHaveProperty('notes')
+})

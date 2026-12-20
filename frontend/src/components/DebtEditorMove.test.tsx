@@ -156,3 +156,44 @@ test('adding a debt still sends the chosen account, even the one the panel start
 
   expect(onSubmit).toHaveBeenCalledWith({ customer_id: 1, original_amount: '20.00' })
 })
+
+// A debt added by hand takes a note when it is created, with the same box the edit form has.
+const typeNote = (value: string) => {
+  const box = findElement(shown.body, (element) => element.props?.['aria-label'] === en.debts.notes)!
+  ;(box.props!.onChange as (event: { target: { value: string } }) => void)({ target: { value } })
+}
+const typeAmount = (value: string) => {
+  const amount = findElement(shown.body, (element) => element.props?.['aria-label'] === en.forms.amount)!
+  ;(amount.props!.onChange as (event: { target: { value: string } }) => void)({ target: { value } })
+}
+
+test('the add-debt form has the same notes box as the edit form', () => {
+  for (const action of [{ kind: 'add', customer: 'Hala', customerId: 1 } as const, edit]) {
+    open(action)
+
+    expect(html).toContain(`aria-label="${en.debts.notes}"`)
+    expect(html).toContain('<textarea')
+  }
+})
+
+test('adding a debt with a note sends the note with it', () => {
+  const onSubmit = open({ kind: 'add', customer: 'Hala', customerId: 1 })
+
+  typeAmount('20.00')
+  typeNote('  Pays on Friday  ')
+  save()
+
+  expect(onSubmit).toHaveBeenCalledWith({ customer_id: 1, original_amount: '20.00', notes: 'Pays on Friday' })
+})
+
+test('adding a debt with no note, or only spaces, sends no note', () => {
+  const onSubmit = open({ kind: 'add', customer: 'Hala', customerId: 1 })
+
+  typeAmount('20.00')
+  typeNote('   ')
+  save()
+
+  expect(onSubmit).toHaveBeenCalledTimes(1)
+  expect(onSubmit.mock.calls[0][0]).toEqual({ customer_id: 1, original_amount: '20.00' })
+  expect(onSubmit.mock.calls[0][0]).not.toHaveProperty('notes')
+})

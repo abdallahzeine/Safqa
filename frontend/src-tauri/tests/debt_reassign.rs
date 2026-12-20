@@ -391,3 +391,135 @@ fn moving_a_debt_by_account_id_checks_the_new_accounts_credit_limit() {
     assert_eq!(moved_paid["customer_id"], ahmad_two);
     assert_eq!(balance_of(&mut shop, ahmad_two), "500.00");
 }
+
+// ---- Moving a debt payment to another customer ------------------------------------------------
+//
+// The drawer's record of a cash debt payment must read as if the cash had been taken against the
+// debt it now sits on: it names that debt's customer, and it links to a sale the same way a fresh
+// payment does.
+
+/// The drawer's "debt payment" movements: the money taken in on debts.
+fn debt_collections(shop: &mut Shop, drawer: i64) -> Vec<Value> {
+    shop.call("register_movements", json!({"session": drawer}))
+        .expect("register_movements")
+        .as_array()
+        .expect("movements")
+        .iter()
+        .filter(|movement| movement["kind"] == "debt_payment")
+        .cloned()
+        .collect()
+}
+
+fn move_payment(shop: &mut Shop, payment: &Value, debt: i64) {
+    shop.call(
+        "debt_payment_move",
+        json!({
+            "id": payment["payment"]["id"],
+            "debt": debt,
+            "reason": "Wrong account",
+            "client_reference": Uuid::new_v4().to_string(),
+        }),
+    )
+    .expect("debt_payment_move");
+}
+
+#[test]
+fn a_moved_cash_payment_is_recorded_in_the_drawer_under_the_new_customer() {
+    let mut shop = Shop::new();
+    let drawer = shop.open_drawer("0.00");
+    let ahmad = create_customer(&mut shop, "Ahmad", None);
+    let sami = create_customer(&mut shop, "Sami", None);
+    let ahmad_debt = create_manual_debt(&mut shop, ahmad, "100.00");
+    let sami_debt = create_manual_debt(&mut shop, sami, "80.00");
+
+    let payment = shop.receive(ahmad_debt, "30.00", "cash");
+    let before = debt_collections(&mut shop, drawer);
+    assert_eq!(before.len(), 1);
+    assert_eq!(before[0]["reason"], "تحصيل دين: Ahmad");
+
+    move_payment(&mut shop, &payment, sami_debt);
+
+    let moved = debt_collections(&mut shop, drawer);
+    assert_eq!(moved.len(), 1, "the move changes the record, it adds none");
+    assert_eq!(moved[0]["id"], before[0]["id"]);
+    assert_eq!(moved[0]["amount"], "30.00");
+    assert_eq!(moved[0]["debt_payment"], payment["payment"]["id"]);
+
+    // The record reads exactly like a payment taken on Sami's debt in the first place.
+    shop.receive(sami_debt, "10.00", "cash");
+    let all = debt_collections(&mut shop, drawer);
+    let fresh = all
+        .iter()
+        .find(|movement| movement["amount"] == "10.00")
+        .expect("the fresh payment's record");
+    assert_eq!(fresh["reason"], "تحصيل دين: Sami");
+    let moved = all
+        .iter()
+        .find(|movement| movement["amount"] == "30.00")
+        .expect("the moved payment's record");
+    assert_eq!(moved["reason"], fresh["reason"]);
+    assert_eq!(moved["sale"], fresh["sale"]);
+    assert_eq!(moved["method"], fresh["method"]);
+}
+
+#[test]
+fn a_moved_cash_payment_links_to_a_sale_the_way_a_fresh_payment_does() {
+    let mut shop = Shop::new();
+    let drawer = shop.open_drawer("0.00");
+    let ahmad = create_customer(&mut shop, "Ahmad", None);
+    let sami = create_customer(&mut shop, "Sami", None);
+    let tea = shop.product("Tea", &[("Box", "50.00")])[0];
+    let mut sale_request = common::sale_input(
+        &Uuid::new_v4().to_string(),
+        &[(tea, 1, "50.00")],
+        "0.00",
+        "cash",
+        None,
+    );
+    sale_request["customer_id"] = json!(sami);
+    shop.call("sale_create", sale_request).expect("sale_create");
+    let sami_debt = shop.rows("debts_list", json!({})).expect("debts_list")[0]["id"]
+        .as_i64()
+        .expect("Sami's sale debt");
+    let ahmad_debt = create_manual_debt(&mut shop, ahmad, "100.00");
+
+    let payment = shop.receive(ahmad_debt, "20.00", "cash");
+    shop.receive(sami_debt, "5.00", "cash");
+    move_payment(&mut shop, &payment, sami_debt);
+
+    let all = debt_collections(&mut shop, drawer);
+    let fresh = all
+        .iter()
+        .find(|movement| movement["amount"] == "5.00")
+        .expect("the fresh payment's record");
+    let moved = all
+        .iter()
+        .find(|movement| movement["amount"] == "20.00")
+        .expect("the moved payment's record");
+    assert_eq!(moved["reason"], "تحصيل دين: Sami");
+    assert_eq!(moved["reason"], fresh["reason"]);
+    assert_eq!(moved["sale"], fresh["sale"]);
+    assert_eq!(debt_now(&mut shop, sami_debt)["remaining_balance"], "25.00");
+}
+
+#[test]
+fn a_moved_card_payment_has_no_drawer_record_before_or_after() {
+    let mut shop = Shop::new();
+    let drawer = shop.open_drawer("0.00");
+    let ahmad = create_customer(&mut shop, "Ahmad", None);
+    let sami = create_customer(&mut shop, "Sami", None);
+    let ahmad_debt = create_manual_debt(&mut shop, ahmad, "100.00");
+    let sami_debt = create_manual_debt(&mut shop, sami, "80.00");
+
+    let payment = shop.receive(ahmad_debt, "30.00", "card");
+    let listed = |shop: &mut Shop| {
+        shop.call("register_movements", json!({"session": drawer}))
+            .expect("register_movements")
+    };
+    assert_eq!(listed(&mut shop), json!([]));
+
+    move_payment(&mut shop, &payment, sami_debt);
+
+    assert_eq!(listed(&mut shop), json!([]));
+    assert_eq!(debt_now(&mut shop, sami_debt)["remaining_balance"], "50.00");
+}

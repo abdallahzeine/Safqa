@@ -3335,3 +3335,25 @@ fn paying_one_debt_by_itself_still_works_as_before() {
     assert_eq!(debt_now(&mut shop, second)["remaining_balance"], "50.00");
     assert_eq!(debt_now(&mut shop, first)["remaining_balance"], "40.00");
 }
+
+#[test]
+fn a_hand_added_debt_keeps_the_note_it_was_created_with() {
+    let mut shop = Shop::new();
+    let created = shop
+        .call(
+            "debt_create",
+            json!({
+                "client_reference": Uuid::new_v4().to_string(),
+                "customer_name": "Ahmad",
+                "original_amount": "25.00",
+                "notes": "  Pays on Friday  ",
+            }),
+        )
+        .expect("debt_create with a note");
+    let debt = created["debt"]["id"].as_i64().expect("debt id");
+
+    assert_eq!(created["debt"]["notes"], "Pays on Friday");
+    assert_eq!(debt_now(&mut shop, debt)["notes"], "Pays on Friday");
+    let ledger = ledger_of(&mut shop, "Ahmad");
+    assert_eq!(ledger["entries"][0]["notes"], "Pays on Friday");
+}

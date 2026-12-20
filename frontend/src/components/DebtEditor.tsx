@@ -48,7 +48,8 @@ export default function DebtEditor({ action, customers, canWrite, busy, checking
     if (!canWrite || !nameOk || !amountOk) return;
     const changes: DebtChanges = {};
     if (customerId !== undefined && customerId !== currentId) changes.customer_id = customerId;
-    if (debt && notes !== debt.notes) changes.notes = notes.trim();
+    // An edit sends the note when it changed. A new debt sends one only when something was typed.
+    if (debt ? notes !== debt.notes : notes.trim() !== '') changes.notes = notes.trim();
     if (!saleLinked && cents !== null && (!debt || cents !== wireToCents(debt.amount))) {
       changes.original_amount = formatWire(cents);
     }
@@ -88,13 +89,11 @@ export default function DebtEditor({ action, customers, canWrite, busy, checking
             value={amount} disabled={busy || saleLinked} onChange={(event) => setAmount(event.target.value)}
           />
         </Field>
-        {debt && (
-          <Field label={t.debts.notes}>
-            <textarea className="textarea w-full" aria-label={t.debts.notes} value={notes} disabled={busy}
-              onChange={(event) => setNotes(event.target.value)}
-            />
-          </Field>
-        )}
+        <Field label={t.debts.notes}>
+          <textarea className="textarea w-full" aria-label={t.debts.notes} value={notes} disabled={busy}
+            onChange={(event) => setNotes(event.target.value)}
+          />
+        </Field>
         {error && <ErrorAlert message={error} />}
         {checking && <p role="status" className="text-sm">{t.debts.checking}</p>}
         <div className="modal-action">

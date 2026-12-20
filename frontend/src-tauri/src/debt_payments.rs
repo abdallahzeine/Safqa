@@ -297,17 +297,12 @@ fn collect(
         }
     }
     if let Some(session) = collection.session {
-        let language = shop_language(transaction)?;
-        let reason = system_reason(
-            ReasonKind::DebtCollection,
-            &language,
-            &collection.customer_name,
-        );
+        let reason = debt_collection_reason(transaction, &collection.customer_name)?;
         if transaction.execute(
             "INSERT INTO register_movements(session_id, kind, amount_cents, reason, debt_payment_id,
                  method, created_by, occurred_at)
              VALUES(?1, 'debt_payment', ?2, ?3, ?4, 'cash', ?5, ?6)",
-            params![session.value(), amount, reason.trim_end(), payment_id, actor, time],
+            params![session.value(), amount, reason, payment_id, actor, time],
         )? != 1
         {
             return Err(storage_error());
@@ -372,6 +367,18 @@ fn collect(
         sale,
         duplicate: false,
     })
+}
+
+/// The drawer reason for cash taken on a customer's debt, in the shop's language. A fresh payment
+/// and a payment moved to another customer's debt both write their movement's reason with this,
+/// so the two read the same.
+pub(crate) fn debt_collection_reason(
+    transaction: &Transaction<'_>,
+    customer_name: &str,
+) -> Result<String> {
+    let language = shop_language(transaction)?;
+    let reason = system_reason(ReasonKind::DebtCollection, &language, customer_name);
+    Ok(reason.trim_end().to_owned())
 }
 
 pub(crate) fn project_sale(transaction: &Transaction<'_>, id: Id) -> Result<Sale> {

@@ -1,6 +1,7 @@
 use rusqlite::{OptionalExtension, Transaction, params};
 
 use crate::{
+    debt_payments::debt_collection_reason,
     debts::project_debt,
     dto::{Debt, DebtStatus, Id, Method},
     error::{ApiError, Result},
@@ -88,10 +89,13 @@ pub(crate) fn apply(
             params![destination.id.value(), payment_id.value()],
         )?;
         if payment.cash_attached == Some(true) {
+            // The drawer record now reads as if the cash had been taken on the new debt: it
+            // names that customer and, like a fresh payment's, links to no sale.
+            let reason = debt_collection_reason(tx, &destination.customer_name)?;
             tx.execute(
-                "UPDATE register_movements SET sale_id=?1
+                "UPDATE register_movements SET reason=?1, sale_id=NULL
                  WHERE debt_payment_id=?2 AND kind='debt_payment' AND method='cash'",
-                params![destination.sale.map(Id::value), payment_id.value()],
+                params![reason, payment_id.value()],
             )?;
         }
         if !same_sale {

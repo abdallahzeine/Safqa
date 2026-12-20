@@ -193,12 +193,14 @@ export default function DebtsPage({ openPrinterSettings }: PrinterSettingsLink) 
       } else if (action.kind === 'delete') {
         await api.deleteDebt(action.entry.id);
       } else {
-        const { original_amount } = changes;
+        const { original_amount, notes } = changes;
         if (customer_id === undefined || original_amount === undefined) return;
         const input = {
           client_reference: crypto.randomUUID(),
           customer_id,
           original_amount,
+          // The editor sends a note only when one was typed.
+          ...(notes !== undefined && { notes }),
         };
         const outcome = await runWithRecovery(recorder, 'debt_create', input, () => setChecking(true));
         if (outcome.state === 'pending' || outcome.state === 'conflict') {
