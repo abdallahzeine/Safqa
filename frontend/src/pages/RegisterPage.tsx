@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useState } from 'react';
-import { api, apiErrorCode, errorMessage, type RegisterMovement, type RegisterSession } from '../api/client';
+import { api, apiErrorCode, errorMessage, type RegisterMovement, type RegisterSession, type RegisterSummary } from '../api/client';
 import type { CommandInput, DocumentRequest } from '../api/contracts';
 import { runWithRecovery } from '../api/runWithRecovery';
 import { useAuth } from '../auth/AuthContext';
@@ -25,6 +25,8 @@ type MovementKind = 'cash_in' | 'cash_out';
 
 interface RegisterData {
   session: RegisterSession | null;
+  /** The open drawer's running cash. Rust sends it to the owner only; a cashier counts blind. */
+  summary: RegisterSummary | null;
   last_counted_total: string | null;
   history: RegisterSession[];
 }
@@ -61,12 +63,14 @@ export default function RegisterPage({ openPrinterSettings }: PrinterSettingsLin
   const toneLabel: Record<Tone, string> = { up: t.register.surplus, down: t.register.shortage, flat: t.register.balanced };
   const orDash = (v: string | null) => (v !== null ? money(v) : '—');
 
+  // The owner asks for the drawer with its running cash; a cashier asks blind (and Rust answers a
+  // cashier blind whatever is asked). Every reload asks again, so the figures are the latest.
   const fetchRegister = useCallback(async (): Promise<RegisterData> => {
-    const [current, history] = await Promise.all([api.getCurrentRegister({ blind: true }), api.allRegisterSessions()]);
+    const [current, history] = await Promise.all([api.getCurrentRegister({ blind: !isAdmin }), api.allRegisterSessions()]);
     return { ...current, history };
-  }, []);
-  const { data, loading, error, reload } = useLoad<RegisterData>(fetchRegister, { session: null, last_counted_total: null, history: [] });
-  const { session, last_counted_total, history } = data;
+  }, [isAdmin]);
+  const { data, loading, error, reload } = useLoad<RegisterData>(fetchRegister, { session: null, summary: null, last_counted_total: null, history: [] });
+  const { session, summary, last_counted_total, history } = data;
   const lastSession = history[0] ?? null;
 
   // Movements of the picked session; defaults to the current (or last) one.
@@ -325,11 +329,28 @@ export default function RegisterPage({ openPrinterSettings }: PrinterSettingsLin
         ) : (
           <Panel
             title={<span>{t.register.currentSession} <bdi dir="ltr">#{session.id}</bdi></span>}
-            actions={<Badge code="open">{t.status.open}</Badge>}
+            actions={
+              <div className="flex flex-wrap items-center gap-2">
+                <Badge code="open">{t.status.open}</Badge>
+                {/* The owner's mid-shift check: the close-out page of the drawer that is still open. */}
+                {isAdmin && (
+                  <Button className="btn-sm" loading={printing.isPrinting(closeoutRequest(session.id))} disabled={busy}
+                    onClick={() => void printing.print(closeoutRequest(session.id))}>
+                    {t.register.printOpenReport}
+                  </Button>
+                )}
+              </div>
+            }
           >
             <p className="text-xs opacity-70">
               {t.register.openedAt}: <bdi dir="ltr">{formatDateTime(session.opened_at, settings.timeZone)}</bdi> · {t.register.openedBy}: {whoText(session.opened_by_username)}
             </p>
+            {/* What the drawer should hold now and what that is made of: Rust's own figures, owner only. */}
+            {isAdmin && summary && (
+              <Stats>
+                <Stat title={t.register.expectedNow} value={money(summary.expected)} />
+              </Stats>
+            )}
             <Stats>
               <Stat title={t.register.opening} value={money(session.opening_float)} />
               {session.opening_difference !== null && (
@@ -337,6 +358,14 @@ export default function RegisterPage({ openPrinterSettings }: PrinterSettingsLin
                   tone={TONE_CLASS[diffTone(session.opening_difference)]} />
               )}
             </Stats>
+            {isAdmin && summary && (
+              <Stats>
+                <Stat title={t.register.salesCash} value={money(summary.sales_cash_total)} />
+                <Stat title={t.register.debtCash} value={money(summary.debt_cash_total)} />
+                <Stat title={t.register.cashIn} value={money(summary.cash_in_total)} />
+                <Stat title={t.register.cashOut} value={money(summary.cash_out_total)} desc={t.register.cashOutNote} />
+              </Stats>
+            )}
           </Panel>
         )}
 

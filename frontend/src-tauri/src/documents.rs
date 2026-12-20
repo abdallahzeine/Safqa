@@ -257,7 +257,13 @@ pub fn closeout_doc(
     let name = |user: &Option<String>| user.clone().unwrap_or_else(|| "-".to_owned());
     let mut b = Builder::new(language, currency);
     b.head(shop);
-    b.text(t.closeout_title, Align::Center, Size::Normal, true);
+    // A drawer still open prints the owner's mid-shift check. Its title says so, so it is not
+    // taken for the closing report.
+    let title = match session.status {
+        RegisterStatus::Open => t.closeout_open_title,
+        RegisterStatus::Closed => t.closeout_title,
+    };
+    b.text(title, Align::Center, Size::Normal, true);
     b.rule();
     b.row(
         t.opened,

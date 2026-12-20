@@ -21,6 +21,8 @@ pub struct Texts {
     pub other: &'static str,
     // Close-out
     pub closeout_title: &'static str,
+    /// The title of the same page printed while the drawer is still open (the owner's mid-shift check).
+    pub closeout_open_title: &'static str,
     pub opened: &'static str,
     pub opened_by: &'static str,
     pub closed: &'static str,
@@ -130,6 +132,7 @@ static EN: Texts = Texts {
     card: "Card",
     other: "Other",
     closeout_title: "Drawer close-out",
+    closeout_open_title: "Drawer report, still open",
     opened: "Opened",
     opened_by: "Opened by",
     closed: "Closed",
@@ -215,6 +218,7 @@ static AR: Texts = Texts {
     card: "بطاقة",
     other: "أخرى",
     closeout_title: "تقرير إغلاق الصندوق",
+    closeout_open_title: "تقرير الصندوق، ما زال مفتوحاً",
     opened: "فُتحت",
     opened_by: "فُتحت بواسطة",
     closed: "أُغلقت",

@@ -508,6 +508,85 @@ fn the_close_out_shows_the_sums_the_difference_and_who_opened_and_closed_it() {
 }
 
 #[test]
+fn the_close_out_of_a_drawer_still_open_says_so_and_has_no_closing_count_or_difference() {
+    let mut shop = english_shop();
+    let cake = shop.product("Cake", &[("Whole", "21250.25")])[0];
+    let drawer = shop.open_drawer("50000.00");
+    shop.sell(&[(cake, 1, "21250.25")], "21250.25", "cash", None);
+    for (kind, amount, reason) in [
+        ("cash_in", "20000.00", "Top-up"),
+        ("cash_out", "15000.00", "Supplier"),
+    ] {
+        shop.call(
+            "cash_movement_create",
+            json!({
+                "client_reference": Uuid::new_v4().to_string(),
+                "session": drawer,
+                "kind": kind,
+                "amount": amount,
+                "reason": reason,
+            }),
+        )
+        .expect("cash_movement_create");
+    }
+    let current = shop
+        .call("register_current", json!({"blind": false}))
+        .expect("register_current");
+    let opened_at = local(&current["session"]["opened_at"]);
+
+    let open = doc(&mut shop, json!({"kind": "closeout", "id": drawer}));
+
+    // The title says the shift is still open, so the page cannot be taken for a final report.
+    assert!(
+        lines(&open).contains(&title_line("Drawer report, still open")),
+        "{}",
+        doc_text(&open)
+    );
+    assert!(!lines(&open).contains(&title_line("Drawer close-out")));
+    assert_eq!(
+        rows(&open),
+        [
+            row_tuple("Opened", &opened_at, false),
+            row_tuple("Opened by", "owner", false),
+            row_tuple("Start", syp_en!("50,000.00"), false),
+            row_tuple("Cash sales", syp_en!("21,250.25"), false),
+            row_tuple("Cash debt payments", syp_en!("0.00"), false),
+            row_tuple("Cash in", syp_en!("20,000.00"), false),
+            row_tuple("Cash out", syp_en!("15,000.00"), false),
+            row_tuple("Should have", syp_en!("76,250.25"), false),
+        ]
+    );
+
+    // Closing the drawer gives back the closing title.
+    shop.call(
+        "register_close",
+        json!({"id": drawer, "counted_total": "76250.25"}),
+    )
+    .expect("register_close");
+    let closed = doc(&mut shop, json!({"kind": "closeout", "id": drawer}));
+    assert!(lines(&closed).contains(&title_line("Drawer close-out")));
+    assert!(!lines(&closed).contains(&title_line("Drawer report, still open")));
+}
+
+#[test]
+fn an_arabic_close_out_of_a_drawer_still_open_says_so_in_arabic() {
+    let mut shop = Shop::new();
+    let drawer = shop.open_drawer("50.00");
+
+    let open = doc(&mut shop, json!({"kind": "closeout", "id": drawer}));
+
+    assert!(
+        lines(&open).contains(&title_line("تقرير الصندوق، ما زال مفتوحاً")),
+        "{}",
+        doc_text(&open)
+    );
+    assert!(!lines(&open).contains(&title_line("تقرير إغلاق الصندوق")));
+    assert_eq!(find_row(&open, "المبلغ الافتتاحي"), Some(syp_ar!("50.00")));
+    assert_eq!(find_row(&open, "المعدود"), None);
+    assert_eq!(find_row(&open, "الفرق"), None);
+}
+
+#[test]
 fn the_statement_lists_every_debt_and_payment_then_what_the_customer_owes_now() {
     let mut shop = english_shop();
     shop.open_drawer("500.00");

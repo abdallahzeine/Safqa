@@ -655,6 +655,9 @@ export const ar: Strings = {
     fixCountReason: 'السبب',
     fixCountHint: 'يُحسب الفرق الافتتاحي للصندوق التالي من جديد بناءً على المبلغ الجديد.',
     fixCountDone: 'تم تصحيح المبلغ المعدود.',
+    expectedNow: 'المفروض أن يكون في الصندوق الآن',
+    cashOutNote: 'يشمل المبالغ المردودة نقداً والدفعات المعكوسة',
+    printOpenReport: 'طباعة تقرير الصندوق',
   },
   receipt: {
     title: 'الفاتورة',

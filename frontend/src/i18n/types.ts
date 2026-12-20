@@ -653,6 +653,9 @@ export interface Strings {
     fixCountReason: string;
     fixCountHint: string;
     fixCountDone: string;
+    expectedNow: string;
+    cashOutNote: string;
+    printOpenReport: string;
   };
   receipt: {
     title: string;

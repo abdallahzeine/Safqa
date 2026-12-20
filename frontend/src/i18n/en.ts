@@ -655,6 +655,9 @@ export const en: Strings = {
     fixCountReason: 'Reason',
     fixCountHint: "The next drawer's opening difference is worked out again from the new count.",
     fixCountDone: 'Count fixed.',
+    expectedNow: 'Should be in the drawer now',
+    cashOutNote: 'Includes cash refunds and reversed payments',
+    printOpenReport: 'Print drawer report',
   },
   receipt: {
     title: 'Receipt',
