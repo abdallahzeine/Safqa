@@ -38,7 +38,7 @@ const [entry] = ledger.entries
 if (entry.kind !== 'debt') throw new Error('The sample entry is a debt.')
 
 const add: DebtEditAction = { kind: 'add', customer: 'Hala', customerId: 1 }
-const edit: DebtEditAction = { kind: 'edit', customer: 'Hala', entry }
+const edit: DebtEditAction = { kind: 'edit', customer: 'Hala', customerId: 1, entry }
 
 // The form, after the page turned the refusal into its message the way DebtsPage does.
 function form(action: DebtEditAction, language: LanguageContextValue): string {
@@ -55,6 +55,34 @@ function form(action: DebtEditAction, language: LanguageContextValue): string {
 
 // What a person reads: the markup removed and the spaces squeezed.
 const words = (html: string) => html.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ')
+
+// Two accounts share the name Hala. The debt is on the first one (id 1).
+const accounts = parseCommandOutput('customers_list', [
+  { id: 1, name: 'Hala', phone: '0911', note: null, credit_limit: null, balance: '450.00' },
+  { id: 2, name: 'Hala', phone: '0922', note: null, credit_limit: null, balance: '30.00' },
+])
+
+function editForm(language: LanguageContextValue): string {
+  return renderToStaticMarkup(
+    <LanguageContext.Provider value={language}>
+      <DebtEditor
+        action={edit} customers={accounts} canWrite busy={false} checking={false} error={null}
+        onSubmit={() => {}} onClose={() => {}}
+      />
+    </LanguageContext.Provider>,
+  )
+}
+
+test('editing a debt shows the customer picker with the debt\'s own account selected, in both languages', () => {
+  for (const language of [english, arabic]) {
+    const html = editForm(language)
+    expect(html).toContain('type="search"')
+    expect(html).toContain('value="Hala"')
+    expect(words(html)).toContain(`Hala · 0911 · ${formatMoney('450.00', language.lang, language.currency)}`)
+    // The other Hala is not offered until the owner starts a new search.
+    expect(words(html)).not.toContain('0922')
+  }
+})
 
 test('the add-debt form says the customer would go over the credit limit, with the limit and the balance', () => {
   const html = form(add, english)

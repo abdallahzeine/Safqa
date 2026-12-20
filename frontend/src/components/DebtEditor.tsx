@@ -12,7 +12,8 @@ type DebtChanges = Omit<CommandInput<'debt_update'>, 'id'> & { customer_id?: num
 
 export type DebtEditAction =
   | { kind: 'add'; customer: string; customerId?: number }
-  | { kind: 'edit' | 'delete'; customer: string; entry: DebtEntry };
+  | { kind: 'edit'; customer: string; customerId?: number; entry: DebtEntry }
+  | { kind: 'delete'; customer: string; entry: DebtEntry };
 
 type DebtEditorProps = {
   action: DebtEditAction;
@@ -29,12 +30,16 @@ export default function DebtEditor({ action, customers, canWrite, busy, checking
   const { t, lang, currency } = useLanguage();
   const debt = action.kind === 'edit' ? action.entry : null;
   const [name, setName] = useState(action.customer);
-  const [customerId, setCustomerId] = useState(action.kind === 'add' ? action.customerId : undefined);
+  // The account the debt is on now, when editing. Only a different account is sent, so a save that
+  // leaves the account alone changes nothing about who owes it.
+  const currentId = action.kind === 'edit' ? action.customerId : undefined;
+  const [customerId, setCustomerId] = useState(action.kind === 'delete' ? undefined : action.customerId);
   const [created, setCreated] = useState<CustomerAccount | null>(null);
   const [amount, setAmount] = useState(debt?.amount ?? '');
   const [notes, setNotes] = useState(debt?.notes ?? '');
   const saleLinked = debt !== null && debt.sale_id !== null;
-  const nameOk = action.kind !== 'add' || customerId !== undefined;
+  // A debt needs an account chosen, except an old one that arrived without an account to start from.
+  const nameOk = customerId !== undefined || (debt !== null && currentId === undefined);
   const cents = parseMoney(amount);
   const amountOk = saleLinked || (cents !== null && cents > 0);
 
@@ -42,7 +47,7 @@ export default function DebtEditor({ action, customers, canWrite, busy, checking
     event.preventDefault();
     if (!canWrite || !nameOk || !amountOk) return;
     const changes: DebtChanges = {};
-    if (!debt && customerId !== undefined) changes.customer_id = customerId;
+    if (customerId !== undefined && customerId !== currentId) changes.customer_id = customerId;
     if (debt && notes !== debt.notes) changes.notes = notes.trim();
     if (!saleLinked && cents !== null && (!debt || cents !== wireToCents(debt.amount))) {
       changes.original_amount = formatWire(cents);
@@ -70,14 +75,12 @@ export default function DebtEditor({ action, customers, canWrite, busy, checking
   return (
     <Modal title={debt ? t.debts.editDebt : t.debts.addDebt} onClose={onClose} className="max-w-sm">
       <form noValidate onSubmit={submit}>
-        {action.kind === 'add' && (
-          <CustomerPicker accounts={created ? [...customers, created] : customers} query={name} selected={customerId}
-            disabled={busy} onSearch={value => { setName(value); setCustomerId(undefined); }} onSelect={account => {
-              setName(account.name);
-              setCustomerId(account.id);
-              if (!customers.some(row => row.id === account.id)) setCreated(account);
-            }} />
-        )}
+        <CustomerPicker accounts={created ? [...customers, created] : customers} query={name} selected={customerId}
+          disabled={busy} onSearch={value => { setName(value); setCustomerId(undefined); }} onSelect={account => {
+            setName(account.name);
+            setCustomerId(account.id);
+            if (!customers.some(row => row.id === account.id)) setCreated(account);
+          }} />
         <Field label={t.forms.amount} hint={saleLinked ? t.debts.saleLinkedAmount
           : amount.trim() !== '' && !amountOk && <span className="text-error">{t.debts.invalidAmount}</span>}
         >

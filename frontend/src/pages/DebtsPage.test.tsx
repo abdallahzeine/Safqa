@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { beforeEach, expect, test, vi } from 'vitest'
-import { parseCommandOutput } from '../api/contracts'
+import { apiErrorSchema, parseCommandOutput } from '../api/contracts'
 import { DesktopInvokeError } from '../api/desktopInvoke'
 import { ar } from '../i18n/ar'
 import { LanguageContext, type LanguageContextValue } from '../i18n/context'
@@ -17,7 +17,10 @@ import DebtsPage from './DebtsPage'
 const shown = vi.hoisted(() => ({
   autoPrint: false,
   list: null as unknown,
-  panel: null as null | { onReceive: () => void; onPrintReceipt: (receipt: unknown) => void; notices: unknown; payment: unknown },
+  panel: null as null | { onReceive: () => void; onPrintReceipt: (receipt: unknown) => void; onEdit?: (action: unknown) => void; notices: unknown; payment: unknown },
+  editor: null as null | { error: string | null; onSubmit: (changes: Record<string, unknown>) => void },
+  admin: false,
+  updateDebt: undefined as unknown as (id: number, changes: unknown) => Promise<unknown>,
   form: null as null | { onSubmit: (cents: number, method: 'cash' | 'card') => Promise<string | null> },
   run: undefined as unknown as (command: string, input: unknown) => Promise<unknown>,
   lookup: undefined as unknown as () => Promise<unknown>,
@@ -33,7 +36,7 @@ vi.mock('react', async (importOriginal) => {
   return { ...(await importOriginal<typeof import('react')>()), ...hooks.hooks }
 })
 vi.mock('../auth/AuthContext', () => ({
-  useAuth: () => ({ isAdmin: false, recorder: { run: (c: string, i: unknown) => shown.run(c, i), lookup: () => shown.lookup() } }),
+  useAuth: () => ({ isAdmin: shown.admin, recorder: { run: (c: string, i: unknown) => shown.run(c, i), lookup: () => shown.lookup() } }),
 }))
 vi.mock('../components/PendingBanner', () => ({
   usePending: () => ({ ready: true, waiting: [], check: async () => [] }),
@@ -62,6 +65,13 @@ vi.mock('../components/CustomerDebtPanel', () => ({
     return <section>{props.notices}{props.payment}</section>
   },
 }))
+vi.mock('../components/DebtEditor', () => ({
+  default: (props: NonNullable<typeof shown.editor>) => { shown.editor = props; return <form /> },
+}))
+vi.mock('../api/client', async (importOriginal) => {
+  const original = await importOriginal<typeof import('../api/client')>()
+  return { ...original, api: { ...original.api, updateDebt: (id: number, changes: unknown) => shown.updateDebt(id, changes) } }
+})
 vi.mock('../components/DebtPaymentForm', () => ({
   default: (props: NonNullable<typeof shown.form>) => { shown.form = props; return <form /> },
 }))
@@ -86,7 +96,8 @@ const english: LanguageContextValue = {
 const arabic: LanguageContextValue = { ...english, lang: 'ar', t: ar, dir: 'rtl', currency: 'SAR' }
 
 let html = ''
-function open(language: LanguageContextValue) {
+// Shows the page and presses the customer in the list, which opens their panel.
+function show(language: LanguageContextValue) {
   const draw = () => {
     live.begin()
     html = renderToStaticMarkup(
@@ -97,9 +108,12 @@ function open(language: LanguageContextValue) {
   }
   live.onChange(draw)
   draw()
-  // Press the customer in the list, then "Receive payment" in their panel.
   const row = findElement(shown.list, (element) => element.type === 'button')
   ;(row!.props!.onClick as () => void)()
+}
+// Then "Receive payment" in the customer's panel.
+function open(language: LanguageContextValue) {
+  show(language)
   shown.panel!.onReceive()
   expect(shown.form).not.toBeNull()
 }
@@ -110,6 +124,9 @@ beforeEach(() => {
   shown.list = null
   shown.panel = null
   shown.form = null
+  shown.editor = null
+  shown.admin = false
+  shown.updateDebt = vi.fn(async () => ({}))
   shown.run = vi.fn(async () => savedPayment())
   shown.lookup = vi.fn(async () => ({ state: 'absent' }))
   shown.print = vi.fn(async () => {})
@@ -241,4 +258,66 @@ test('when the answer is lost and nothing confirms the payment, no receipt is of
   expect(fieldError).toBeNull()
   expect(runCalls()).toHaveLength(1)
   expect(html).not.toContain('Print receipt')
+})
+
+// The owner edits a manual debt: the panel's Edit button opens the editor, the editor hands its changes
+// to the page, and the page saves them. The editor is stubbed, so these tests are about what the page does
+// with what the editor sends and shows.
+const DEBT = OWES_FORTY_THEN_SIXTY.history.entries[0]
+function editDebt() {
+  shown.admin = true
+  show(english)
+  shown.panel!.onEdit!({ kind: 'edit', customer: 'Ahmad', customerId: ID, entry: DEBT })
+  expect(shown.editor).not.toBeNull()
+}
+
+test('moving a debt to another account sends that account with the edit', async () => {
+  editDebt()
+  shown.editor!.onSubmit({ customer_id: 8 })
+
+  expect(shown.updateDebt).toHaveBeenCalledTimes(1)
+  expect(shown.updateDebt).toHaveBeenCalledWith(DEBT.id, { customer_id: 8 })
+  await vi.waitFor(() => expect(html).not.toContain('<form'))
+  expect(shown.reloadList).toHaveBeenCalled()
+})
+
+test('an edit that keeps the account sends no account', () => {
+  editDebt()
+  shown.editor!.onSubmit({ notes: 'Paid half' })
+
+  expect(shown.updateDebt).toHaveBeenCalledTimes(1)
+  const [, changes] = vi.mocked(shown.updateDebt).mock.calls[0]
+  expect(changes).toEqual({ notes: 'Paid half' })
+  expect(changes).not.toHaveProperty('customer_id')
+})
+
+test('a move past the new account\'s credit limit shows its message in the dialog and keeps it open', async () => {
+  shown.updateDebt = vi.fn(async () => {
+    throw new DesktopInvokeError({
+      kind: 'backend',
+      error: apiErrorSchema.parse({
+        code: 'credit_limit',
+        message: 'This debt would exceed the customer credit limit.',
+        details: { limit: '500.00', balance: '450.00' },
+      }),
+    })
+  })
+  editDebt()
+  shown.editor!.onSubmit({ customer_id: 8 })
+
+  await vi.waitFor(() => expect(shown.editor!.error).not.toBeNull())
+  expect(shown.editor!.error).toBe(
+    'The customer would go over their credit limit. Limit 500.00 USD, current balance 450.00 USD.',
+  )
+  expect(html).toContain('<form')
+})
+
+test('a move to an account that is gone shows the not-found message in the dialog', async () => {
+  shown.updateDebt = vi.fn(async () => {
+    throw new DesktopInvokeError({ kind: 'backend', error: { code: 'not_found', message: 'Customer was not found.' } })
+  })
+  editDebt()
+  shown.editor!.onSubmit({ customer_id: 99 })
+
+  await vi.waitFor(() => expect(shown.editor!.error).toBe(en.errors.not_found))
 })

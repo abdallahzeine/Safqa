@@ -114,7 +114,7 @@ export default function CustomerDebtPanel({
                         {entry.notes.trim() && <p className="mt-2 break-words text-sm">{entry.notes}</p>}
                         {onEdit && (
                           <div className="mt-2 flex flex-wrap gap-2">
-                            <Button className="btn-outline btn-xs" disabled={!canWrite} onClick={() => onEdit({ kind: 'edit', customer, entry })}>
+                            <Button className="btn-outline btn-xs" disabled={!canWrite} onClick={() => onEdit({ kind: 'edit', customer: history.customer_name, customerId: history.customer_id ?? undefined, entry })}>
                               {t.common.edit}
                             </Button>
                             <Button className="btn-ghost btn-xs text-error" disabled={!canWrite} onClick={() => onEdit({ kind: 'delete', customer, entry })}>

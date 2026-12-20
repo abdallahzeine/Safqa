@@ -1099,6 +1099,8 @@ pub struct DebtCreate {
 pub struct DebtUpdate {
     pub id: Id,
     #[serde(default, deserialize_with = "present")]
+    pub customer_id: Option<Id>,
+    #[serde(default, deserialize_with = "present")]
     pub customer_name: Option<String>,
     #[serde(default, deserialize_with = "present")]
     pub original_amount: Option<Money>,

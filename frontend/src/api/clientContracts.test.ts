@@ -148,6 +148,19 @@ test('client contract: the debt screen sends the Arabic customer and exact amoun
   expectOwnerRequest('debt_delete', { id: 8 })
 })
 
+test('client contract: debt_update sends customer_id when reassigning a debt', async () => {
+  setSession(sessionId)
+  const changed = {
+    id: 8, customer_id: 2, customer_name: 'Ahmad', sale: null, original_amount: '50.00',
+    remaining_balance: '50.00', status: 'open', notes: '', created_by: 1,
+    created_at: time, updated_at: time, payments: [],
+  }
+  fake.reply('debt_update', changed)
+
+  await expect(api.updateDebt(8, { customer_id: 2 })).resolves.toEqual(changed)
+  expectOwnerRequest('debt_update', { id: 8, customer_id: 2 })
+})
+
 test('client contract: settings, receipt preview and printing send the owner session', async () => {
   setSession(sessionId)
   const printer = { name: 'Till 80 mm', is_default: true }

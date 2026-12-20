@@ -188,7 +188,8 @@ export default function DebtsPage({ openPrinterSettings }: PrinterSettingsLink) 
     const action = editor;
     void run(async () => {
       if (action.kind === 'edit') {
-        await api.updateDebt(action.entry.id, changes);
+        // The editor sends customer_id only when the owner picked another account.
+        await api.updateDebt(action.entry.id, customer_id === undefined ? changes : { ...changes, customer_id });
       } else if (action.kind === 'delete') {
         await api.deleteDebt(action.entry.id);
       } else {

@@ -764,6 +764,7 @@ const debtCreate = z.strictObject({
   notes: text.optional(),
 })
 const debtUpdate = byId.extend({
+  customer_id: idSchema.optional(),
   customer_name: text.optional(),
   original_amount: positiveMoneyInput.optional(),
   notes: text.optional(),

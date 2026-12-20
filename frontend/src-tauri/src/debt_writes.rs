@@ -162,6 +162,7 @@ pub fn debt_update(
         store.authorized_transaction(session_id, TransactionBehavior::Deferred, Gate::Admin)?;
     let current = read_editable_debt(&preflight, input.id)?;
     let edit = DebtEdit::against(input, &current)?;
+    edit.validate_customer(&preflight)?;
     preflight.commit()?;
     if edit.is_empty() {
         return Ok(current);
@@ -270,8 +271,13 @@ fn read_editable_debt(transaction: &Transaction<'_>, id: Id) -> Result<Debt> {
     Ok(debt)
 }
 
+enum CustomerChange<'a> {
+    ById(Id, Option<&'a str>),
+    ByName(&'a str),
+}
+
 struct DebtEdit<'a> {
-    customer_name: Option<&'a str>,
+    customer: Option<CustomerChange<'a>>,
     notes: Option<&'a str>,
     balance: Option<(Money, Money)>,
 }
@@ -282,8 +288,20 @@ impl<'a> DebtEdit<'a> {
             .customer_name
             .as_deref()
             .map(validate_customer_name)
-            .transpose()?
-            .filter(|name| *name != current.customer_name);
+            .transpose()?;
+        let customer = match (input.customer_id, customer_name) {
+            (Some(id), name)
+                if Some(id) == current.customer_id
+                    && name.is_none_or(|name| name == current.customer_name) =>
+            {
+                None
+            }
+            (Some(id), name) => Some(CustomerChange::ById(id, name)),
+            (None, Some(name)) if name != current.customer_name => {
+                Some(CustomerChange::ByName(name))
+            }
+            (None, _) => None,
+        };
         let notes = input
             .notes
             .as_deref()
@@ -298,27 +316,60 @@ impl<'a> DebtEdit<'a> {
             .map(|amount| edited_balance(current, amount).map(|remaining| (amount, remaining)))
             .transpose()?;
         Ok(Self {
-            customer_name,
+            customer,
             notes,
             balance,
         })
     }
 
     fn is_empty(&self) -> bool {
-        self.customer_name.is_none() && self.notes.is_none() && self.balance.is_none()
+        self.customer.is_none() && self.notes.is_none() && self.balance.is_none()
+    }
+
+    fn validate_customer(&self, transaction: &Transaction<'_>) -> Result<()> {
+        match self.customer {
+            Some(CustomerChange::ById(id, expected_name)) => {
+                let (account_name, _) = crate::customers::identity(transaction, id)?;
+                check_account_name(expected_name, &account_name)?;
+            }
+            Some(CustomerChange::ByName(name)) => {
+                crate::customers::legacy_customer(transaction, name)?;
+            }
+            None => {}
+        }
+        Ok(())
     }
 
     fn apply(&self, transaction: &Transaction<'_>, current: &Debt, actor_id: Id) -> Result<()> {
         let mut details = Map::new();
         let mut assignments = vec!["updated_at = ?6", "customer_id=COALESCE(?8,customer_id)"];
         let mut new_owner = None;
-        if let Some(name) = self.customer_name {
-            new_owner = Some(crate::customers::resolve(transaction, actor_id, None, name)?);
+        let mut new_name = None;
+        if let Some(change) = &self.customer {
+            let (owner, name) = match *change {
+                CustomerChange::ById(id, expected_name) => {
+                    let owner = crate::customers::resolve(transaction, actor_id, Some(id), "")?;
+                    let (account_name, _) = crate::customers::identity(transaction, owner)?;
+                    check_account_name(expected_name, &account_name)?;
+                    (owner, account_name)
+                }
+                CustomerChange::ByName(name) => {
+                    let owner = crate::customers::resolve(transaction, actor_id, None, name)?;
+                    let (account_name, _) = crate::customers::identity(transaction, owner)?;
+                    (owner, account_name)
+                }
+            };
             assignments.push("customer_name = ?1");
+            details.insert(
+                "customer_id".into(),
+                json!({"from": current.customer_id, "to": owner}),
+            );
             details.insert(
                 "customer_name".into(),
                 json!({"from": current.customer_name, "to": name}),
             );
+            new_owner = Some(owner);
+            new_name = Some(name);
         }
         if let Some(notes) = self.notes {
             assignments.push("notes = ?2");
@@ -353,7 +404,7 @@ impl<'a> DebtEdit<'a> {
         if transaction.execute(
             &format!("UPDATE debts SET {} WHERE id = ?7", assignments.join(", ")),
             params![
-                self.customer_name,
+                new_name.as_deref(),
                 self.notes,
                 original,
                 remaining,
@@ -429,6 +480,16 @@ fn edited_balance(current: &Debt, original: Money) -> Result<Money> {
         .checked_sub(paid_to_date.cents())
         .and_then(|cents| Money::from_cents(cents).ok())
         .ok_or_else(storage_error)
+}
+
+fn check_account_name(expected_name: Option<&str>, account_name: &str) -> Result<()> {
+    if expected_name.is_some_and(|name| name != account_name) {
+        return Err(ApiError::validation(
+            "customer_id",
+            "Customer name does not match the selected account.",
+        ));
+    }
+    Ok(())
 }
 
 fn validate_customer_name(value: &str) -> Result<&str> {
