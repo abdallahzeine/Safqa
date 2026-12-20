@@ -16,9 +16,10 @@ use crate::{
     operations::{self, SALE_CANCEL, SALE_RETURN},
     register::{
         ReasonKind, RegisterBackupWarning, daily_backup_warning, ensure_drawer_cash,
-        open_shift_id, require_open_drawer, shop_language, system_reason, validate_reference,
+        open_shift_id, require_open_drawer, system_reason, validate_reference,
     },
     sales::read_sale,
+    settings,
     state::{Gate, Store},
     time::UtcMicros,
 };
@@ -394,7 +395,7 @@ fn write(
             } else {
                 ReasonKind::ReturnRefund
             },
-            &shop_language(transaction)?,
+            settings::load(transaction)?.language,
             sale.order_number,
         );
         transaction.execute(

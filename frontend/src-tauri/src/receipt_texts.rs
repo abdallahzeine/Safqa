@@ -5,7 +5,7 @@
 
 use rusqlite::{OptionalExtension, Transaction, params};
 
-use crate::{error::Result, register::receipt_settings_quiet};
+use crate::{error::Result, settings};
 
 /// The texts saved with one sale or return.
 pub struct SavedTexts {
@@ -25,7 +25,7 @@ fn save(
     actor: i64,
     customer: Option<i64>,
 ) -> Result<()> {
-    let [shop, header, footer] = receipt_settings_quiet(transaction)?;
+    let shop = settings::load(transaction)?;
     transaction.execute(
         &format!(
             "INSERT INTO {table}({key}, shop_name, receipt_header, receipt_footer, cashier_name,
@@ -33,7 +33,14 @@ fn save(
              VALUES(?1, ?2, ?3, ?4, (SELECT username FROM users WHERE id=?5),
                  (SELECT name FROM customers WHERE id=?6), (SELECT phone FROM customers WHERE id=?6))"
         ),
-        params![id, shop, header, footer, actor, customer],
+        params![
+            id,
+            shop.shop_name,
+            shop.receipt_header,
+            shop.receipt_footer,
+            actor,
+            customer
+        ],
     )?;
     Ok(())
 }

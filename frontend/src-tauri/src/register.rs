@@ -12,16 +12,15 @@ use crate::{
     daily_backup::{self, CopyKind, Pruning, PruningWarnings},
     db::Paths,
     dto::{
-        CashKind, CashMovementCreate, CashMovementCreated, Id, MAX_SAFE_ID, MovementFilter,
-        MovementKind, OperationResult, PosUser, RegisterClose, RegisterClosed, RegisterCountFix,
-        RegisterCountFixed, RegisterCurrent, RegisterMovement, RegisterOpen, RegisterOpened,
-        RegisterSession, RegisterStatus, RegisterSummary,
+        CashKind, CashMovementCreate, CashMovementCreated, Id, Language, MAX_SAFE_ID,
+        MovementFilter, MovementKind, OperationResult, PosUser, RegisterClose, RegisterClosed,
+        RegisterCountFix, RegisterCountFixed, RegisterCurrent, RegisterMovement, RegisterOpen,
+        RegisterOpened, RegisterSession, RegisterStatus, RegisterSummary,
     },
     error::{ApiError, Result},
     failure_log,
     money::{MAX_CENTS, Money, format_cents},
     operations::{self, CASH_MOVEMENT_CREATE, REGISTER_OPEN},
-    settings,
     state::{Gate, Store},
     time::UtcMicros,
 };
@@ -172,26 +171,20 @@ pub(crate) enum ReasonKind {
     DebtCollection,
 }
 
-/// The reason text in the shop's language: "en" is English, anything else is Arabic.
+/// The reason text in the shop's language.
 pub(crate) fn system_reason(
     kind: ReasonKind,
-    language: &str,
+    language: Language,
     arg: impl std::fmt::Display,
 ) -> String {
     match (kind, language) {
-        (ReasonKind::CancelRefund, "en") => format!("Cancelled sale #{arg}"),
-        (ReasonKind::CancelRefund, _) => format!("إلغاء البيع #{arg}"),
-        (ReasonKind::ReturnRefund, "en") => format!("Returned items from sale #{arg}"),
-        (ReasonKind::ReturnRefund, _) => format!("مرتجع من البيع #{arg}"),
-        (ReasonKind::DebtCollection, "en") => format!("Debt collection: {arg}"),
-        (ReasonKind::DebtCollection, _) => format!("تحصيل دين: {arg}"),
+        (ReasonKind::CancelRefund, Language::En) => format!("Cancelled sale #{arg}"),
+        (ReasonKind::CancelRefund, Language::Ar) => format!("إلغاء البيع #{arg}"),
+        (ReasonKind::ReturnRefund, Language::En) => format!("Returned items from sale #{arg}"),
+        (ReasonKind::ReturnRefund, Language::Ar) => format!("مرتجع من البيع #{arg}"),
+        (ReasonKind::DebtCollection, Language::En) => format!("Debt collection: {arg}"),
+        (ReasonKind::DebtCollection, Language::Ar) => format!("تحصيل دين: {arg}"),
     }
-}
-
-/// The shop's language setting ("ar" or "en"), read inside the transaction that writes the
-/// movement. A missing setting means the default shop language, Arabic.
-pub(crate) fn shop_language(transaction: &Transaction<'_>) -> Result<String> {
-    Ok(settings::saved_language(transaction)?.unwrap_or_else(|| "ar".into()))
 }
 
 pub(crate) fn validate_reference(reference: &str) -> Result<()> {
@@ -819,64 +812,6 @@ pub(crate) fn session_with_summary(
         }
     }
     Ok(Some((session, summary)))
-}
-
-/// Shop name, receipt header and footer. A missing or invalid one prints its default, and the
-/// keys that did are written to the failure log.
-pub(crate) fn receipt_settings(
-    transaction: &Transaction<'_>,
-    paths: &Paths,
-) -> Result<[String; 3]> {
-    let mut fallback_keys = Vec::new();
-    let shop = receipt_setting(transaction, "shop_name", "صفقة", &mut fallback_keys)?;
-    let header = receipt_setting(transaction, "receipt_header", "صفقة", &mut fallback_keys)?;
-    let footer = receipt_setting(
-        transaction,
-        "receipt_footer",
-        "شكراً لكم",
-        &mut fallback_keys,
-    )?;
-    if !fallback_keys.is_empty() {
-        failure_log::record(
-            paths,
-            UtcMicros::now(),
-            "receipt_settings",
-            "default_used",
-            &fallback_keys.join(","),
-        );
-    }
-    Ok([shop, header, footer])
-}
-
-/// The same three texts without writing to the failure log, for saving with a sale.
-pub(crate) fn receipt_settings_quiet(transaction: &Transaction<'_>) -> Result<[String; 3]> {
-    let mut ignored = Vec::new();
-    Ok([
-        receipt_setting(transaction, "shop_name", "صفقة", &mut ignored)?,
-        receipt_setting(transaction, "receipt_header", "صفقة", &mut ignored)?,
-        receipt_setting(transaction, "receipt_footer", "شكراً لكم", &mut ignored)?,
-    ])
-}
-
-fn receipt_setting(
-    transaction: &Transaction<'_>,
-    key: &'static str,
-    default: &'static str,
-    fallback_keys: &mut Vec<&'static str>,
-) -> Result<String> {
-    let value: Option<String> = transaction
-        .query_row("SELECT value FROM settings WHERE key = ?1", [key], |row| {
-            row.get(0)
-        })
-        .optional()
-        .map_err(|_| storage_error())?;
-    if let Some(value) = value
-        && let Ok(validated) = settings::validated_value(key, &value)
-    {
-        return Ok(validated);
-    }
-    fallback_keys.push(key);
-    Ok(default.into())
 }
 
 // Newest first by shift number, not by the PC clock: shifts run one at a time, so the highest id is

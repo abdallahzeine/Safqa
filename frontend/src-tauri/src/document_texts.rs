@@ -100,15 +100,6 @@ pub struct Texts {
     pub millimeters: &'static str,
 }
 
-/// "en" is English; anything else is the default shop language, Arabic.
-pub fn language_of(setting: &str) -> Language {
-    if setting == "en" {
-        Language::En
-    } else {
-        Language::Ar
-    }
-}
-
 pub fn texts(language: Language) -> &'static Texts {
     match language {
         Language::En => &EN,

@@ -46,9 +46,12 @@ fn backup_selection(store: &Store, session_id: &str) -> Result<BackupSelection> 
     if database.identity.dataset_epoch != generation.dataset_epoch {
         return Err(ApiError::new("stale_session", "Sign in again."));
     }
-    let shop_time = UtcMicros::now()
-        .datetime()?
-        .with_timezone(&settings::shop_zone(&database.connection));
+    let shop_time = UtcMicros::now().datetime()?.with_timezone(
+        &settings::load(&database.connection)
+            .unwrap_or_default()
+            .clock
+            .zone,
+    );
     Ok(BackupSelection {
         generation,
         actor: actor.id,

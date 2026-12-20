@@ -79,7 +79,7 @@ pub fn payments_history(
             to_date: input.to_date.clone(),
         },
         now,
-        settings::shop_clock(&transaction)?,
+        settings::load(&transaction)?.clock,
     )?;
     let payments = {
         let mut statement = transaction.prepare(&payments_page_sql())?;
@@ -151,7 +151,7 @@ pub fn sales_report(
 ) -> Result<SalesReport> {
     let (transaction, _) =
         store.authorized_transaction(session_id, TransactionBehavior::Deferred, Gate::Admin)?;
-    let clock = settings::shop_clock(&transaction)?;
+    let clock = settings::load(&transaction)?.clock;
     let report = report_for(&transaction, input, now, clock)?;
     transaction.commit()?;
     Ok(report)

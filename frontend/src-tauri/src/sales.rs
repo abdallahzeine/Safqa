@@ -145,7 +145,7 @@ pub fn sales_list(
             to_date: input.to_date.clone(),
         },
         now,
-        crate::settings::shop_clock(&transaction)?,
+        crate::settings::load(&transaction)?.clock,
     )?;
     // The first page also says what the whole list adds up to. It runs first: a list with no
     // sale at all needs no page query. Only the owner gets the totals: a cashier who picked

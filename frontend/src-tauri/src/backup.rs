@@ -334,9 +334,12 @@ mod windows {
             if source.identity != self.identity {
                 return Err(invalid());
             }
-            let local = at
-                .datetime()?
-                .with_timezone(&crate::settings::shop_zone(&source.connection));
+            let local = at.datetime()?.with_timezone(
+                &crate::settings::load(&source.connection)
+                    .unwrap_or_default()
+                    .clock
+                    .zone,
+            );
             let name = format!(
                 "auto-{}-{}.sqlite3",
                 local.format("%Y%m%d-%H%M%S"),

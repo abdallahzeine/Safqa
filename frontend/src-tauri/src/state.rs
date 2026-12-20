@@ -45,23 +45,6 @@ impl Session {
     }
 }
 
-pub(crate) const DEFAULT_IDLE_LOCK_MINUTES: i64 = 10;
-
-/// The owner's idle time in minutes. A missing or invalid setting means the default.
-pub(crate) fn idle_lock_minutes(connection: &rusqlite::Connection) -> Result<i64> {
-    let value: Option<String> = connection
-        .query_row(
-            "SELECT value FROM settings WHERE key='idle_lock_minutes'",
-            [],
-            |row| row.get(0),
-        )
-        .optional()?;
-    Ok(value
-        .and_then(|value| value.parse::<i64>().ok())
-        .filter(|minutes| (1..=60).contains(minutes))
-        .unwrap_or(DEFAULT_IDLE_LOCK_MINUTES))
-}
-
 pub(crate) fn session_locked() -> ApiError {
     ApiError::new(
         "session_locked",
@@ -347,7 +330,7 @@ impl Store {
             .as_ref()
             .ok_or_else(ApiError::internal)?
             .connection;
-        let limit = idle_lock_minutes(connection)? * 60 * 1_000_000;
+        let limit = crate::settings::load(connection)?.idle_lock_minutes * 60 * 1_000_000;
         if UtcMicros::now().value().saturating_sub(session.last_active) >= limit {
             self.session.set(Some(Session {
                 locked: true,

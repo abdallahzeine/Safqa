@@ -20,9 +20,10 @@ use crate::{
     operations::{self, DEBT_PAYMENT_CREATE},
     register::{
         ReasonKind, RegisterBackupWarning, daily_backup_warning, ensure_drawer_capacity,
-        open_shift_id, require_open_drawer, shop_language, system_reason, validate_reference,
+        open_shift_id, require_open_drawer, system_reason, validate_reference,
     },
     sales::{SALE_HEADERS, SaleProjector},
+    settings,
     state::{Gate, Store},
     time::UtcMicros,
 };
@@ -376,8 +377,8 @@ pub(crate) fn debt_collection_reason(
     transaction: &Transaction<'_>,
     customer_name: &str,
 ) -> Result<String> {
-    let language = shop_language(transaction)?;
-    let reason = system_reason(ReasonKind::DebtCollection, &language, customer_name);
+    let language = settings::load(transaction)?.language;
+    let reason = system_reason(ReasonKind::DebtCollection, language, customer_name);
     Ok(reason.trim_end().to_owned())
 }
 

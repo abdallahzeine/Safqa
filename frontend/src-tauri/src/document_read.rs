@@ -6,7 +6,6 @@ use rusqlite::{OptionalExtension, Transaction, TransactionBehavior};
 use crate::{
     customer_payments,
     debts::project_customer_ledger,
-    document_texts::language_of,
     documents::{
         self, Doc, PaidDebt, PaymentReceipt, ReceiptBalance, ReceiptSale, ReturnReceipt, ShopText,
     },
@@ -17,11 +16,11 @@ use crate::{
     error::{ApiError, Result},
     money::Money,
     operations, receipt_texts,
-    register::{receipt_settings, session_with_summary, shop_language, validate_reference},
+    register::{session_with_summary, validate_reference},
     render::Paper,
     reports::report_for,
     sales::read_sale,
-    settings,
+    settings::{self, ShopSettings},
     state::{Gate, Store},
     time::UtcMicros,
 };
@@ -45,6 +44,8 @@ pub struct RenderableDocument {
     pub doc: Doc,
     pub paper: Paper,
     pub rtl: bool,
+    /// The shop's printer; `None` is the Windows default printer.
+    pub printer: Option<String>,
 }
 
 pub fn document_for_render_with<T>(
@@ -54,44 +55,52 @@ pub fn document_for_render_with<T>(
     now: UtcMicros,
     also: impl FnOnce(&Transaction<'_>) -> Result<T>,
 ) -> Result<(RenderableDocument, T)> {
-    let (doc, (paper, rtl, extra)) =
-        document_with(store, session_id, input, now, |transaction, language| {
-            let paper = match settings::paper_width(transaction)? {
+    let (doc, (paper, rtl, printer, extra)) =
+        document_with(store, session_id, input, now, |transaction, shop| {
+            let paper = match shop.paper_width {
                 "58" => Paper::Mm58,
                 _ => Paper::Mm80,
             };
-            let rtl = matches!(language, Language::Ar);
+            let rtl = matches!(shop.language, Language::Ar);
             let extra = also(transaction)?;
-            Ok((paper, rtl, extra))
+            Ok((paper, rtl, shop.printer_name.clone(), extra))
         })?;
-    Ok((RenderableDocument { doc, paper, rtl }, extra))
+    Ok((
+        RenderableDocument {
+            doc,
+            paper,
+            rtl,
+            printer,
+        },
+        extra,
+    ))
 }
 
 /// The document `input` names, plus whatever `also` reads in the same snapshot, given the shop's
-/// language. Printing uses it to read the printer settings with the document.
+/// settings. Printing uses it to read the printer and the paper with the document.
 pub fn document_with<T>(
     store: &Store,
     session_id: &str,
     input: &DocumentRequest,
     now: UtcMicros,
-    also: impl FnOnce(&Transaction<'_>, Language) -> Result<T>,
+    also: impl FnOnce(&Transaction<'_>, &ShopSettings) -> Result<T>,
 ) -> Result<(Doc, T)> {
     let (transaction, actor) = store.authorized_transaction_with_actor(
         session_id,
         TransactionBehavior::Deferred,
         gate(input.kind),
     )?;
-    let language = language_of(&shop_language(&transaction)?);
-    let clock = settings::shop_clock(&transaction)?;
+    let shop_settings = settings::load_logged(&transaction, &store.paths)?;
+    let language = shop_settings.language;
+    let clock = shop_settings.clock;
     let zone = clock.zone;
     // The currency as it is now. A saved receipt text keeps the shop's words, not the currency,
     // so a reprint names the currency of the day it is printed.
-    let currency = settings::shop_currency(&transaction)?;
-    let [name, header, footer] = receipt_settings(&transaction, &store.paths)?;
+    let currency = shop_settings.currency.as_str();
     let today = ShopText {
-        name,
-        header,
-        footer,
+        name: shop_settings.shop_name.clone(),
+        header: shop_settings.receipt_header.clone(),
+        footer: shop_settings.receipt_footer.clone(),
     };
     // A receipt reads the texts saved when it was made, when there are any.
     let saved_shop = |saved: &receipt_texts::SavedTexts| ShopText {
@@ -117,7 +126,7 @@ pub fn document_with<T>(
                 customer: customer.as_deref(),
                 paid,
             };
-            documents::receipt_doc(&receipt, &shop, language, &currency, zone)?
+            documents::receipt_doc(&receipt, &shop, language, currency, zone)?
         }
         DocumentKind::ReturnReceipt => {
             let id = required_id(input)?;
@@ -151,7 +160,7 @@ pub fn document_with<T>(
                 cashier: cashier.as_deref(),
                 customer: customer.as_deref(),
             };
-            documents::return_doc(&receipt, &shop, language, &currency, zone)?
+            documents::return_doc(&receipt, &shop, language, currency, zone)?
         }
         DocumentKind::PaymentReceipt => {
             // The receipt is read back from the payment as it was saved, so it needs no table of
@@ -161,7 +170,7 @@ pub fn document_with<T>(
                 Some(user) => username(&transaction, user)?,
                 None => None,
             };
-            documents::payment_receipt_doc(&receipt, &today, language, &currency, zone)?
+            documents::payment_receipt_doc(&receipt, &today, language, currency, zone)?
         }
         DocumentKind::Closeout => {
             let (session, summary) =
@@ -170,7 +179,7 @@ pub fn document_with<T>(
             if matches!(session.status, RegisterStatus::Open) && !actor.is_admin {
                 return Err(ApiError::new("forbidden", "Owner permission is required."));
             }
-            documents::closeout_doc(&session, &summary, &today, language, &currency, zone)?
+            documents::closeout_doc(&session, &summary, &today, language, currency, zone)?
         }
         DocumentKind::Statement => {
             let ledger = project_customer_ledger(
@@ -178,7 +187,7 @@ pub fn document_with<T>(
                 input.customer_id,
                 input.customer.as_deref().unwrap_or_default(),
             )?;
-            documents::statement_doc(&ledger, &today, language, &currency, zone)?
+            documents::statement_doc(&ledger, &today, language, currency, zone)?
         }
         DocumentKind::Report => {
             let scope = ReportInput {
@@ -189,17 +198,13 @@ pub fn document_with<T>(
                 shift_id: input.shift_id,
             };
             let report = report_for(&transaction, &scope, now, clock)?;
-            documents::report_doc(&report, &today, language, &currency, zone, now)?
+            documents::report_doc(&report, &today, language, currency, zone, now)?
         }
-        DocumentKind::Test => documents::test_doc(
-            &today.name,
-            language,
-            now,
-            zone,
-            settings::paper_width(&transaction)?,
-        )?,
+        DocumentKind::Test => {
+            documents::test_doc(&today.name, language, now, zone, shop_settings.paper_width)?
+        }
     };
-    let extra = also(&transaction, language)?;
+    let extra = also(&transaction, &shop_settings)?;
     transaction.commit()?;
     Ok((doc, extra))
 }

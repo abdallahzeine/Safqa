@@ -12,7 +12,6 @@ use std::{
     thread,
 };
 
-use rusqlite::{OptionalExtension, Transaction};
 use serde_json::Value;
 
 use crate::{
@@ -24,7 +23,6 @@ use crate::{
     failure_log,
     printer::{PrintLimits, PrintRun, PrinterPort, print_failed, printer_timeout},
     render::{self, Paper},
-    settings,
     state::{Gate, Store},
     time::UtcMicros,
 };
@@ -84,30 +82,20 @@ pub fn printers_list(store: &Store, body: Value) -> Result<Vec<PrinterInfo>> {
 /// printer, the paper and the shop's reading direction with it.
 pub fn print_prepare(store: &Store, body: Value) -> Result<PrintJob> {
     let request = dto::decode::<AuthEnvelope<DocumentRequest>>(body)?.request;
-    let (renderable, printer) = document_read::document_for_render_with(
+    let (renderable, ()) = document_read::document_for_render_with(
         store,
         &request.session_id,
         &request.input,
         UtcMicros::now(),
-        |transaction| Ok(setting(transaction, "printer_name")?.filter(|name| !name.is_empty())),
+        |_| Ok(()),
     )?;
     Ok(PrintJob {
         paths: store.paths.clone(),
         port: Arc::clone(&store.printer),
-        printer,
+        printer: renderable.printer,
         doc: renderable.doc,
         paper: renderable.paper,
         rtl: renderable.rtl,
         limits: store.print_limits,
     })
-}
-
-// A saved setting, or `None` when it is missing or no longer valid (the caller's default wins).
-fn setting(transaction: &Transaction<'_>, key: &str) -> Result<Option<String>> {
-    let value: Option<String> = transaction
-        .query_row("SELECT value FROM settings WHERE key = ?1", [key], |row| {
-            row.get(0)
-        })
-        .optional()?;
-    Ok(value.and_then(|value| settings::validated_value(key, &value).ok()))
 }

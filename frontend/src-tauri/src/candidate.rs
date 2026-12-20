@@ -647,21 +647,17 @@ pub fn complete_restore_selection(
     prepare_restore_candidate(store, &selected, session_id.as_deref()).map(Some)
 }
 
-/// What the owner checks before replacing the shop: the backup's shop name and four
-/// counts, read from the closed, read-only backup image.
+/// What the owner checks before replacing the shop: the backup's settings and four counts,
+/// read from the closed, read-only backup image.
 /// - products: every product.
 /// - sales: sales that are not cancelled.
 /// - open_debts: debts still owing money and not cancelled (same rule as the Debts page).
 /// - users: every user.
 #[cfg(windows)]
-fn restore_preview(connection: &Connection) -> Result<(Option<String>, BTreeMap<String, u64>)> {
-    let shop_name = connection
-        .query_row(
-            "SELECT value FROM settings WHERE key='shop_name'",
-            [],
-            |r| r.get::<_, String>(0),
-        )
-        .optional()?;
+fn restore_preview(
+    connection: &Connection,
+) -> Result<(crate::settings::ShopSettings, BTreeMap<String, u64>)> {
+    let shop = crate::settings::load(connection)?;
     let counts = connection.query_row(
         "SELECT (SELECT count(*) FROM products),
                 (SELECT count(*) FROM sales WHERE is_cancelled=0),
@@ -688,7 +684,7 @@ fn restore_preview(connection: &Connection) -> Result<(Option<String>, BTreeMap<
             u64::try_from(count).map_err(|_| ApiError::internal())?,
         );
     }
-    Ok((shop_name, named))
+    Ok((shop, named))
 }
 
 #[cfg(windows)]
@@ -808,9 +804,11 @@ pub fn prepare_restore_candidate(
     // PreparedRestore returned no guards: obtain fresh pins and validate final bytes.
     // The same read-only connection also reads the preview shown before the owner confirms.
     let (_guard, connection) = readonly(&candidate).map_err(|_| expired())?;
-    let (shop_name, counts) = restore_preview(&connection)?;
+    let (shop, counts) = restore_preview(&connection)?;
     // The backup's own zone (not this shop's), so the restore note shows its time on the right clock.
-    let time_zone = crate::settings::shop_zone(&connection).name().to_owned();
+    let time_zone = shop.clock.zone.name().to_owned();
+    // A backup with no valid shop name shows none, not the default.
+    let shop_name = shop.is_saved("shop_name").then_some(shop.shop_name);
     let staff_changes = restore_staff_changes(store, &connection)?;
     connection.close().map_err(|_| expired())?;
     image_unchanged(&candidate).map_err(|_| expired())?;
