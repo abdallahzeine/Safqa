@@ -3,7 +3,7 @@ use crate::{
     db::{self, Identity},
     dto::MAX_SAFE_ID,
     error::{ApiError, Result},
-    migrations::{APPLICATION_ID, MIGRATIONS, SCHEMA_VERSION},
+    migrations::{APPLICATION_ID, MIGRATIONS, SCHEMA_VERSION, shift_link_backfill},
     password,
     time::UtcMicros,
 };
@@ -545,9 +545,12 @@ fn columns(
         .collect::<rusqlite::Result<Vec<_>>>()?
         .into_iter()
         .filter(|(name, _, _, _)| {
+            // The old shop has no such columns: the shift links come after the copy (see `run`).
             !matches!(
                 (to, name.as_str()),
-                ("debts", "customer_id") | ("debt_payments", "reversed_at")
+                ("debts", "customer_id" | "hand_added_shift_id")
+                    | ("debt_payments", "reversed_at" | "shift_id" | "reversed_shift_id")
+                    | ("sales", "shift_id")
             )
         })
         .map(|(name, kind, required, pk)| {
@@ -1193,6 +1196,9 @@ fn run(
     )?;
     history(&transaction, report)?;
     compare(&transaction, &copied, report)?;
+    // The old shop knew no shift links. Link every copied row to the shift whose hours held it, so an
+    // imported shift's Sales Report still shows its sales.
+    transaction.execute_batch(shift_link_backfill())?;
     defaults(&transaction, report)?;
     for (table, inventory) in &mut report.tables {
         inventory.destination_count =

@@ -44,9 +44,29 @@ pub fn cancel_input(id: &Value) -> Value {
     json!({"id": id, "reason": "Wrong order", "client_reference": Uuid::new_v4().to_string()})
 }
 
+/// Take the shop one step back from migration 12: no shift links on sales, returns, debt payments
+/// and debts, and none of their indexes. Edit a shop that is stopped.
+pub fn remove_shift_links(connection: &rusqlite::Connection) {
+    connection
+        .execute_batch(
+            "DROP INDEX sales_shift;
+             DROP INDEX sale_returns_shift;
+             DROP INDEX debt_payments_shift;
+             DROP INDEX debt_payments_reversed_shift;
+             DROP INDEX debts_hand_added_shift;
+             ALTER TABLE sales DROP COLUMN shift_id;
+             ALTER TABLE sale_returns DROP COLUMN shift_id;
+             ALTER TABLE debt_payments DROP COLUMN shift_id;
+             ALTER TABLE debt_payments DROP COLUMN reversed_shift_id;
+             ALTER TABLE debts DROP COLUMN hand_added_shift_id;",
+        )
+        .expect("remove the shift links of version 12");
+}
+
 /// Take the shop one step back from migration 11: the table of saved operations is the one that
 /// migration 5 left, which does not know `customer_payment_create`. Edit a shop that is stopped.
 pub fn remove_customer_payment_schema(connection: &rusqlite::Connection) {
+    remove_shift_links(connection);
     let migration = safqa::migrations::MIGRATIONS[4].sql;
     let start = migration.find("CREATE TABLE operation_receipts").unwrap();
     let table = migration[start..].split_once("STRICT;").unwrap().0;
@@ -61,6 +81,7 @@ pub fn remove_customer_payment_schema(connection: &rusqlite::Connection) {
 }
 
 pub fn remove_return_schema(connection: &rusqlite::Connection) {
+    remove_shift_links(connection);
     let migration = safqa::migrations::MIGRATIONS[0].sql;
     let start = migration.find("CREATE TABLE operation_receipts").unwrap();
     let table = migration[start..].split_once("STRICT;").unwrap().0;

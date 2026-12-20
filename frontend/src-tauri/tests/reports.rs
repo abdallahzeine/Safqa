@@ -2693,8 +2693,9 @@ fn the_report_of_a_shift_saved_with_its_close_before_its_open_still_opens() {
     assert_eq!(report["shift"]["opened_at"], "2026-06-15T09:00:00.000000Z");
     assert_eq!(report["shift"]["closed_at"], "2026-06-15T07:00:00.000000Z");
     assert_eq!(report["period_label"], "shift");
-    // The sale at 09:30 is after the saved close, so a shift ending at its start leaves it out.
-    assert_eq!(report["summary"]["order_count"], 0);
+    // The sale was saved while the shift was open, so the report holds it whatever the saved
+    // close says.
+    assert_eq!(report["summary"]["order_count"], 1);
     shop.call("document_get", json!({"kind": "report", "shift_id": drawer}))
         .expect("the printed report opens too");
 }
@@ -2716,4 +2717,270 @@ fn a_report_period_picked_with_its_end_before_its_start_is_still_refused() {
     // A single day, and a shift of the same day, are not refused.
     shop.call("sales_report", json!({"from_date": "2026-06-15", "to_date": "2026-06-15"}))
         .expect("one day");
+}
+
+// ------------------------------------------------------------ a shift's report holds what was saved in that shift
+
+fn shift_report(shop: &mut Shop, shift: i64) -> Value {
+    shop.call("sales_report", json!({"shift_id": shift}))
+        .expect("the shift's report")
+}
+
+fn close_shift(shop: &mut Shop, shift: i64, counted: &str) -> Value {
+    shop.call("register_close", json!({"id": shift, "counted_total": counted}))
+        .expect("register_close")
+}
+
+#[test]
+fn when_the_clock_goes_back_between_two_shifts_each_report_holds_only_its_own_sales() {
+    let mut shop = Shop::new();
+    shop.call("settings_save", json!({"values": {"language": "en"}}))
+        .expect("english");
+    shop.freeze_clock("2026-06-15T09:00:00.000000Z");
+    let tea = shop.product("Tea", &[("Cup", "10.00")])[0];
+    let first = shop.open_drawer("100.00");
+    shop.freeze_clock("2026-06-15T09:30:00.000000Z");
+    shop.sell(&[(tea, 1, "10.00")], "10.00", "cash", None);
+    shop.freeze_clock("2026-06-15T10:00:00.000000Z");
+    shop.sell(&[(tea, 1, "10.00")], "10.00", "card", None);
+    shop.freeze_clock("2026-06-15T14:00:00.000000Z");
+    let first_close = close_shift(&mut shop, first, "110.00");
+
+    // The PC clock is put right, an hour back: the second shift opens before the first one ended.
+    shop.freeze_clock("2026-06-15T13:00:00.000000Z");
+    let second = shop.open_drawer("110.00");
+    shop.freeze_clock("2026-06-15T13:10:00.000000Z");
+    shop.sell(&[(tea, 2, "10.00")], "20.00", "cash", None);
+    shop.freeze_clock("2026-06-15T13:20:00.000000Z");
+    shop.sell(&[(tea, 3, "10.00")], "30.00", "card", None);
+    shop.freeze_clock("2026-06-15T13:40:00.000000Z");
+    let second_close = close_shift(&mut shop, second, "130.00");
+
+    let first_report = shift_report(&mut shop, first);
+    assert_eq!(first_report["summary"]["order_count"], 2);
+    assert_eq!(first_report["summary"]["total_sales"], "20.00");
+    assert_eq!(first_report["split"]["cash"], "10.00");
+    assert_eq!(first_report["split"]["card"], "10.00");
+    // The report and the drawer's close-out agree about the cash.
+    assert_eq!(first_report["split"]["cash"], first_close["summary"]["sales_cash_total"]);
+
+    let second_report = shift_report(&mut shop, second);
+    assert_eq!(second_report["summary"]["order_count"], 2);
+    assert_eq!(second_report["summary"]["total_sales"], "50.00");
+    assert_eq!(second_report["split"]["cash"], "20.00");
+    assert_eq!(second_report["split"]["card"], "30.00");
+    assert_eq!(second_report["split"]["cash"], second_close["summary"]["sales_cash_total"]);
+
+    // The printed report of the first shift holds the same two sales.
+    let printed = shop
+        .call("document_get", json!({"kind": "report", "shift_id": first}))
+        .expect("the printed report");
+    assert_eq!(find_row(&printed, "Total sales"), Some("20.00 SYP"), "{}", doc_text(&printed));
+}
+
+#[test]
+fn a_sale_stamped_before_its_shift_opened_still_shows_in_that_shifts_report() {
+    let mut shop = Shop::new();
+    shop.freeze_clock("2026-06-15T09:00:00.000000Z");
+    let tea = shop.product("Tea", &[("Cup", "10.00")])[0];
+    let shift = shop.open_drawer("100.00");
+    shop.freeze_clock("2026-06-15T09:10:00.000000Z");
+    shop.sell(&[(tea, 1, "10.00")], "10.00", "cash", None);
+
+    // The PC clock goes back an hour while the shift is open.
+    shop.freeze_clock("2026-06-15T08:10:00.000000Z");
+    shop.sell(&[(tea, 2, "10.00")], "20.00", "cash", None);
+    shop.sell(&[(tea, 1, "10.00")], "10.00", "card", None);
+    let open = shift_report(&mut shop, shift);
+    assert_eq!(open["summary"]["order_count"], 3);
+    assert_eq!(open["summary"]["total_sales"], "40.00");
+
+    shop.freeze_clock("2026-06-15T09:40:00.000000Z");
+    close_shift(&mut shop, shift, "130.00");
+    let closed = shift_report(&mut shop, shift);
+    assert_eq!(closed["summary"]["order_count"], 3);
+    assert_eq!(closed["split"]["cash"], "30.00");
+    assert_eq!(closed["split"]["card"], "10.00");
+}
+
+#[test]
+fn a_payment_taken_in_one_shift_and_reversed_in_the_next_is_counted_then_taken_off() {
+    let mut shop = Shop::new();
+    shop.freeze_clock("2026-06-15T09:00:00.000000Z");
+    let cup = shop.product("Cup", &[("Standard", "10.00")])[0];
+    let first = shop.open_drawer("0.00");
+    // A hand-added debt paid 20.00 in cash, and a credit sale paid 15.00 by card on its debt.
+    let hand_debt = shop.debt("Ahmad", "50.00")["debt"]["id"].as_i64().expect("debt id");
+    let cash_payment = shop.receive(hand_debt, "20.00", "cash")["payment"]["id"]
+        .as_i64()
+        .expect("payment id");
+    let sold = shop.sell(&[(cup, 4, "10.00")], "10.00", "cash", Some("Ali"));
+    let sale_debt = debt_of_sale(&mut shop, &sold["sale"]["id"]);
+    let card_payment = shop.receive(sale_debt, "15.00", "card")["payment"]["id"]
+        .as_i64()
+        .expect("payment id");
+    shop.freeze_clock("2026-06-15T14:00:00.000000Z");
+    close_shift(&mut shop, first, "30.00");
+
+    // The clock is put an hour back, so the second shift opens before the first one ended and
+    // reverses both payments at 13:10.
+    shop.freeze_clock("2026-06-15T13:00:00.000000Z");
+    let second = shop.open_drawer("30.00");
+    shop.freeze_clock("2026-06-15T13:10:00.000000Z");
+    reverse_payment(&mut shop, cash_payment);
+    reverse_payment(&mut shop, card_payment);
+
+    let first_report = shift_report(&mut shop, first);
+    assert_eq!(first_report["collections"], collections_of("20.00", "15.00", "35.00"));
+    let owner = the_cashier_line(&first_report, OWNER);
+    assert_eq!(owner["cash_taken"], "30.00");
+    assert_eq!(owner["card_taken"], "15.00");
+
+    let second_report = shift_report(&mut shop, second);
+    assert_eq!(second_report["collections"], collections_of("-20.00", "-15.00", "-35.00"));
+    assert_eq!(second_report["summary"]["order_count"], 0);
+    let owner = the_cashier_line(&second_report, OWNER);
+    assert_eq!(owner["cash_taken"], "-20.00");
+    assert_eq!(owner["card_taken"], "-15.00");
+}
+
+#[test]
+fn a_payment_made_and_reversed_in_one_shift_is_left_out_of_it() {
+    let mut shop = Shop::new();
+    shop.freeze_clock("2026-06-15T09:00:00.000000Z");
+    let shift = shop.open_drawer("0.00");
+    let hand_debt = shop.debt("Ahmad", "50.00")["debt"]["id"].as_i64().expect("debt id");
+    let mistaken = shop.receive(hand_debt, "5.00", "cash")["payment"]["id"]
+        .as_i64()
+        .expect("payment id");
+    shop.receive(hand_debt, "20.00", "cash");
+    // The clock is a minute behind when the mistake is reversed.
+    shop.freeze_clock("2026-06-15T08:59:00.000000Z");
+    reverse_payment(&mut shop, mistaken);
+
+    assert_eq!(
+        shift_report(&mut shop, shift)["collections"],
+        collections_of("20.00", "0.00", "20.00")
+    );
+}
+
+#[test]
+fn a_cancel_in_the_next_shift_of_a_sale_from_the_one_before_is_a_deduction_in_the_next_shift() {
+    let mut shop = Shop::new();
+    shop.freeze_clock("2026-06-15T09:00:00.000000Z");
+    let tea = shop.product("Tea", &[("Cup", "10.00")])[0];
+    let first = shop.open_drawer("100.00");
+    shop.freeze_clock("2026-06-15T09:30:00.000000Z");
+    let kept = shop.sell(&[(tea, 2, "10.00")], "20.00", "cash", None);
+    // A sale made and cancelled inside the first shift is only a cancelled order there.
+    let mistaken = shop.sell(&[(tea, 1, "10.00")], "10.00", "card", None);
+    shop.cancel(&mistaken["sale"]["id"]).expect("cancel the mistake");
+    shop.freeze_clock("2026-06-15T14:00:00.000000Z");
+    close_shift(&mut shop, first, "120.00");
+
+    // The clock is put an hour back: the second shift cancels the first shift's sale at 13:10,
+    // inside the first shift's own hours.
+    shop.freeze_clock("2026-06-15T13:00:00.000000Z");
+    let second = shop.open_drawer("120.00");
+    shop.freeze_clock("2026-06-15T13:10:00.000000Z");
+    shop.cancel(&kept["sale"]["id"]).expect("cancel the first shift's sale");
+
+    let first_report = shift_report(&mut shop, first);
+    assert_eq!(first_report["summary"]["order_count"], 1);
+    assert_eq!(first_report["summary"]["total_sales"], "20.00");
+    assert_eq!(first_report["cancelled"], json!({"count": 1, "total": "10.00"}));
+    assert_eq!(first_report["returns"]["count"], 0);
+    assert_eq!(first_report["net_sales"], "20.00");
+
+    let second_report = shift_report(&mut shop, second);
+    assert_eq!(second_report["summary"]["order_count"], 0);
+    assert_eq!(second_report["cancelled"], json!({"count": 0, "total": "0.00"}));
+    assert_eq!(second_report["returns"], returns_of(1, "20.00", "0.00", "20.00", "0.00"));
+    assert_eq!(second_report["net_sales"], "-20.00");
+}
+
+#[test]
+fn a_sale_rung_up_with_no_shift_open_is_in_no_shifts_report() {
+    let mut shop = Shop::new();
+    shop.freeze_clock("2026-06-15T09:00:00.000000Z");
+    let tea = shop.product("Tea", &[("Cup", "10.00")])[0];
+    let first = shop.open_drawer("100.00");
+    shop.freeze_clock("2026-06-15T10:00:00.000000Z");
+    close_shift(&mut shop, first, "100.00");
+    // A card sale needs no open drawer.
+    shop.freeze_clock("2026-06-15T10:30:00.000000Z");
+    shop.sell(&[(tea, 1, "10.00")], "10.00", "card", None);
+    shop.freeze_clock("2026-06-15T11:00:00.000000Z");
+    let second = shop.open_drawer("100.00");
+
+    assert_eq!(shift_report(&mut shop, first)["summary"]["order_count"], 0);
+    assert_eq!(shift_report(&mut shop, second)["summary"]["order_count"], 0);
+    assert_eq!(day_report(&mut shop, "2026-06-15")["summary"]["order_count"], 1);
+}
+
+// The shift links are new: a shop that has sales from before them gets them linked to the shift
+// whose hours held them (the migration), so every shift's report reads as it did.
+#[test]
+fn a_shop_from_before_the_shift_links_gets_its_rows_linked_to_the_shift_that_held_them() {
+    let mut shop = Shop::new();
+    shop.freeze_clock("2026-06-15T09:00:00.000000Z");
+    let tea = shop.product("Tea", &[("Cup", "10.00")])[0];
+    let first = shop.open_drawer("100.00");
+    shop.freeze_clock("2026-06-15T09:10:00.000000Z");
+    let kept = shop.sell(&[(tea, 1, "10.00")], "10.00", "cash", None);
+    shop.freeze_clock("2026-06-15T09:20:00.000000Z");
+    let mistaken = shop.sell(&[(tea, 1, "10.00")], "10.00", "card", None);
+    shop.freeze_clock("2026-06-15T09:25:00.000000Z");
+    shop.cancel(&mistaken["sale"]["id"]).expect("cancel the mistake");
+    shop.freeze_clock("2026-06-15T09:30:00.000000Z");
+    let hand_debt = shop.debt("Ahmad", "50.00")["debt"]["id"].as_i64().expect("debt id");
+    shop.freeze_clock("2026-06-15T09:35:00.000000Z");
+    let cash_payment = shop.receive(hand_debt, "20.00", "cash")["payment"]["id"]
+        .as_i64()
+        .expect("payment id");
+    shop.freeze_clock("2026-06-15T09:40:00.000000Z");
+    let credit = shop.sell(&[(tea, 4, "10.00")], "10.00", "cash", Some("Ali"));
+    let credit_debt = debt_of_sale(&mut shop, &credit["sale"]["id"]);
+    shop.freeze_clock("2026-06-15T09:45:00.000000Z");
+    let card_payment = shop.receive(credit_debt, "15.00", "card")["payment"]["id"]
+        .as_i64()
+        .expect("payment id");
+    shop.freeze_clock("2026-06-15T10:00:00.000000Z");
+    close_shift(&mut shop, first, "140.00");
+    // No shift is open at 10:30.
+    shop.freeze_clock("2026-06-15T10:30:00.000000Z");
+    shop.sell(&[(tea, 1, "10.00")], "10.00", "card", None);
+    shop.freeze_clock("2026-06-15T11:00:00.000000Z");
+    let second = shop.open_drawer("140.00");
+    shop.freeze_clock("2026-06-15T11:20:00.000000Z");
+    shop.cancel(&kept["sale"]["id"]).expect("cancel the first shift's sale");
+    shop.freeze_clock("2026-06-15T11:30:00.000000Z");
+    reverse_payment(&mut shop, cash_payment);
+    reverse_payment(&mut shop, card_payment);
+    shop.freeze_clock("2026-06-15T11:40:00.000000Z");
+    shop.sell(&[(tea, 1, "10.00")], "10.00", "cash", None);
+    shop.freeze_clock("2026-06-15T12:00:00.000000Z");
+    close_shift(&mut shop, second, "120.00");
+    let first_before = shift_report(&mut shop, first);
+    let second_before = shift_report(&mut shop, second);
+    assert_eq!(first_before["summary"]["order_count"], 2);
+    assert_eq!(second_before["summary"]["order_count"], 1);
+
+    // Take the shop back to the step before the links: no link columns, none of their indexes.
+    shop.stop();
+    let connection = Connection::open(&shop.paths.database).expect("open the test shop");
+    common::remove_shift_links(&connection);
+    connection
+        .execute_batch(
+            "DELETE FROM schema_migrations WHERE version > 11;
+             PRAGMA user_version = 11;",
+        )
+        .expect("recreate the version 11 schema");
+    drop(connection);
+    std::fs::remove_dir_all(&shop.paths.recovery).expect("remove setup records");
+    shop.start();
+    shop.login(OWNER, OWNER_PASSWORD);
+
+    assert_eq!(shift_report(&mut shop, first), first_before);
+    assert_eq!(shift_report(&mut shop, second), second_before);
 }

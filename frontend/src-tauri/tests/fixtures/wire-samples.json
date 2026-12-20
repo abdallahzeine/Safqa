@@ -31,7 +31,7 @@
     "app_status": {
       "dataset_epoch": "0b6f1d2e-3c4a-4b5d-8e9f-a1b2c3d4e5f6",
       "reason": null,
-      "schema_version": 11,
+      "schema_version": 12,
       "state": "ready"
     },
     "audit_list": {
@@ -430,7 +430,7 @@
       "kind": "backup_restore",
       "report_path": "",
       "requires_owner_login": false,
-      "schema_version": 11,
+      "schema_version": 12,
       "shop_name": "Test",
       "source_filename": "shop-backup.sqlite3",
       "staff_changes": [
@@ -845,7 +845,7 @@
       "dataset_epoch": "0b6f1d2e-3c4a-4b5d-8e9f-a1b2c3d4e5f6",
       "reason": null,
       "recovery_code": "7K3M-0QX9-B2RT-H8VW",
-      "schema_version": 11,
+      "schema_version": 12,
       "state": "ready"
     }
   }

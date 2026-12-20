@@ -392,6 +392,41 @@ fn ambiguous_imported_sale_collections_stay_unlinked_and_warn() {
 }
 
 #[test]
+fn an_imported_shift_still_reports_the_sales_and_collections_of_its_hours() {
+    let folder = tempfile::tempdir().unwrap();
+    let source = old_shop_database(folder.path());
+    let connection = Connection::open(&source).unwrap();
+    connection
+        .execute_batch(
+            "INSERT INTO pos_registersession (id, status, opened_at, closed_at, opening_float, closing_count,
+                 expected_total, difference, opening_note, closing_note, closed_by_id, opened_by_id) VALUES
+             (1, 'closed', '2026-11-01 06:00:00.000000', '2026-11-01 12:00:00.000000', 0, 0, 0, 0, '', '', 1, 1),
+             (2, 'closed', '2026-11-03 07:30:00.000000', '2026-11-03 10:00:00.000000', 0, 0, 0, 0, '', '', 1, 1);",
+        )
+        .unwrap();
+    connection.close().unwrap();
+
+    let mut shop = Shop::empty();
+    let candidate = shop.import_prepare_from(&source).unwrap();
+    shop.call("import_apply", apply(&candidate, OWNER, OWNER_PASSWORD))
+        .unwrap();
+    shop.login(OWNER, OWNER_PASSWORD);
+
+    // The old data has no link to a shift, so the import links each row to the shift whose hours
+    // held it: the two sales of 1 November, and the two collections of 3 November.
+    let first = shop.call("sales_report", json!({"shift_id": 1})).unwrap();
+    assert_eq!(first["summary"]["order_count"], 2);
+    assert_eq!(first["summary"]["total_sales"], "17.50");
+    assert_eq!(first["collections"]["total"], "0.00");
+    let second = shop.call("sales_report", json!({"shift_id": 2})).unwrap();
+    assert_eq!(second["summary"]["order_count"], 0);
+    assert_eq!(
+        second["collections"],
+        json!({"sale_payments": "2.00", "debt_payments": "5.00", "total": "7.00"})
+    );
+}
+
+#[test]
 fn first_open_refuses_an_incompatible_old_database_and_can_still_start_a_new_shop() {
     let folder = tempfile::tempdir().unwrap();
     let file = folder.path().join("older-till.sqlite3");

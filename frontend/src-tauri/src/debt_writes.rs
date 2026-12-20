@@ -14,7 +14,7 @@ use crate::{
     error::{ApiError, Result},
     money::Money,
     operations::{self, DEBT_CREATE},
-    register::{RegisterBackupWarning, daily_backup_warning, validate_reference},
+    register::{RegisterBackupWarning, daily_backup_warning, open_shift_id, validate_reference},
     state::{Gate, Store},
     time::UtcMicros,
 };
@@ -108,17 +108,21 @@ pub fn debt_create(
     let (customer_name, _) = crate::customers::identity(&transaction, customer_id)?;
     crate::customers::check_debt_credit(&transaction, customer_id, original_amount)?;
     let now = UtcMicros::now();
+    // A debt added by hand belongs to the shift open now, if any: it needs no open drawer.
+    let shift = open_shift_id(&transaction)?.map(Id::value);
     let id: i64 = transaction.query_row(
         "INSERT INTO debts (customer_name, customer_id, sale_id, original_amount_cents,
-            remaining_balance_cents, status, notes, created_by, created_at, updated_at)
-         VALUES (?1, ?6, NULL, ?2, ?2, 'open', ?3, ?4, ?5, ?5) RETURNING id",
+            remaining_balance_cents, status, notes, created_by, created_at, updated_at,
+            hand_added_shift_id)
+         VALUES (?1, ?6, NULL, ?2, ?2, 'open', ?3, ?4, ?5, ?5, ?7) RETURNING id",
         params![
             customer_name,
             original_amount.cents(),
             notes,
             actor.id.value(),
             now.value(),
-            customer_id.value()
+            customer_id.value(),
+            shift
         ],
         |row| row.get(0),
     )?;

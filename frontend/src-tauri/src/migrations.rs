@@ -73,7 +73,36 @@ pub const MIGRATIONS: &[Migration] = &[
         sha256: "d345855a7d0687d70d2d4f99a6206dc0344b14078d8edde04bc2c9ba3a1944eb",
         sql: include_str!("../migrations/0011_customer_payments.sql"),
     },
+    Migration {
+        version: 12,
+        name: "0012_shift_links.sql",
+        sha256: "070edad828e16d823c4dc9bef04e46b2a7375c516270be0e179f24a951eba6b9",
+        sql: include_str!("../migrations/0012_shift_links.sql"),
+    },
 ];
 
-pub const SCHEMA_VERSION: u32 = 11;
+pub const SCHEMA_VERSION: u32 = 12;
 pub const APPLICATION_ID: i64 = 0x53465141;
+
+/// The statements of migration 12 that link existing rows to the shift whose hours hold them. The
+/// legacy import runs them again after it copies its rows, which come with no shift link.
+pub(crate) fn shift_link_backfill() -> &'static str {
+    MIGRATIONS[11]
+        .sql
+        .split_once("-- BACKFILL")
+        .map_or("", |(_, statements)| statements)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // The legacy import relies on the marker: without it nothing would be linked.
+    #[test]
+    fn the_shift_link_backfill_is_the_updates_after_the_marker_of_migration_12() {
+        let statements = shift_link_backfill();
+        assert!(statements.contains("UPDATE sales SET shift_id"));
+        assert!(!statements.contains("ALTER TABLE"));
+        assert_eq!(MIGRATIONS[11].name, "0012_shift_links.sql");
+    }
+}

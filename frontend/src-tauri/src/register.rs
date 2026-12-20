@@ -388,10 +388,11 @@ pub fn close(
     })
 }
 
-/// When a shift ends: now, but never before the shift began or before the last thing saved in it.
-/// The PC clock can be moved back while a shift is open, and the shift's report reads the time
-/// from its open to its close, so an earlier close would leave a report that cannot open. A
-/// replayed close does not come here: it returns the time saved the first time.
+/// When a shift ends: now, but never before the shift began or before the last cash saved in it.
+/// The PC clock can be moved back while a shift is open, and an earlier close would show a shift
+/// that ends before it began or before its own last cash. (The shift's report does not read this
+/// time: it holds the rows linked to the shift.) A replayed close does not come here: it returns
+/// the time saved the first time.
 fn close_time(
     transaction: &Transaction<'_>,
     session: &RegisterSession,
@@ -1037,11 +1038,13 @@ pub fn movements(
     Ok(movements)
 }
 
+// The count of the shift before the next one. Shifts run one at a time, so the last closed shift is
+// the one with the highest id, whatever the PC clock said when it closed.
 fn last_counted_total(transaction: &Transaction<'_>) -> Result<Option<Money>> {
     let count: Option<i64> = transaction
         .query_row(
             "SELECT closing_count_cents FROM register_sessions
-             WHERE status = 'closed' ORDER BY closed_at DESC, id DESC LIMIT 1",
+             WHERE status = 'closed' ORDER BY id DESC LIMIT 1",
             [],
             |row| row.get(0),
         )
@@ -1204,16 +1207,25 @@ fn drawer_required() -> ApiError {
     ApiError::new("register_required", "Open the drawer first.")
 }
 
-pub(crate) fn require_open_drawer(transaction: &Transaction<'_>) -> Result<Id> {
-    let id: i64 = transaction
+/// The shift that is open now, or none. A sale, return, cancel, debt payment, payment reversal or
+/// hand-added debt saved now is linked to it (`shift_id` and its kin), and a shift's Sales Report
+/// reads those links, so the PC clock does not decide which shift a row belongs to. Written with
+/// the row, in the same transaction.
+pub(crate) fn open_shift_id(transaction: &Transaction<'_>) -> Result<Option<Id>> {
+    let id: Option<i64> = transaction
         .query_row(
             "SELECT id FROM register_sessions WHERE status = 'open'",
             [],
             |row| row.get(0),
         )
-        .optional()?
-        .ok_or_else(drawer_required)?;
-    Id::new(id).map_err(|_| storage_error())
+        .optional()?;
+    id.map(Id::new)
+        .transpose()
+        .map_err(|_| storage_error())
+}
+
+pub(crate) fn require_open_drawer(transaction: &Transaction<'_>) -> Result<Id> {
+    open_shift_id(transaction)?.ok_or_else(drawer_required)
 }
 
 fn expected_cash(transaction: &Transaction<'_>, id: Id) -> Result<i128> {

@@ -13,7 +13,7 @@ use crate::{
     },
     error::{ApiError, Result},
     money::{Money, average_cents, format_cents},
-    period_rule::{kept_sale, voided, within},
+    period_rule::Span,
     settings,
     state::{Gate, Store},
     time::{self, DateBounds, Period, ShopClock, UtcMicros},
@@ -157,7 +157,9 @@ pub fn sales_report(
     Ok(report)
 }
 
-/// The report for a period or one drawer session, optionally for one person.
+/// The report for a period or one shift of the drawer, optionally for one person. A period holds
+/// what was saved in its hours. A shift holds what was saved while it was open, whatever the PC
+/// clock said.
 pub(crate) fn report_for(
     transaction: &Transaction<'_>,
     input: &ReportInput,
@@ -173,9 +175,10 @@ pub(crate) fn report_for(
                 ));
             }
             let shift = read_shift(transaction, id)?;
-            // The close itself belongs to the shift. A close saved before the open (the PC clock
-            // was moved back while the shift was open, before closing took that into account)
-            // ends the shift where it began, so its report still opens.
+            // The header shows the shift from its open to its close, the close included. A close
+            // saved before the open (the PC clock was moved back while the shift was open, before
+            // closing took that into account) shows the shift ending where it began. The rows of
+            // the report do not come from these times: they are the rows linked to the shift.
             let to = shift
                 .closed_at
                 .map(|at| {
@@ -254,14 +257,19 @@ pub(crate) fn project_sales_report(
     cashier: Option<ReportPerson>,
     shift: Option<ReportShift>,
 ) -> Result<SalesReport> {
-    let scope = Scope::new(&bounds, cashier.as_ref().map(|person| person.id.value()));
+    let scope = Scope::new(
+        &bounds,
+        cashier.as_ref().map(|person| person.id.value()),
+        shift.as_ref().map(|shift| shift.id.value()),
+    );
     let sales = sale_totals(transaction, &scope)?;
     let returns = return_totals(transaction, &scope)?;
     let (total_items_sold, best_sellers) = sale_items(transaction, &scope)?;
     // Only the money collected on a sale's debt. What the sale took at checkout is a sale
     // (see `checkout_split`), not a collection. A sale voided in the period has neither. A payment
     // reversed in the period it was made in is left out, and one made before the period and
-    // reversed in it is taken off (so a period can collect less than nothing).
+    // reversed in it is taken off (so a period can collect less than nothing). A shift reads
+    // the same way with "the shift" in place of "the period".
     let sale_payments = collection_cents(
         transaction,
         &scope,
@@ -328,7 +336,8 @@ pub(crate) fn project_sales_report(
     })
 }
 
-// The bounds and the person every report query is limited to, and the text of those queries.
+// What every report query is limited to, and the text of those queries. `from` and `to` are `?1` and
+// `?2`: the first instant and the end of a period, or, for a shift, the shift's id and nothing.
 struct Scope {
     from: Option<i64>,
     to: Option<i64>,
@@ -337,14 +346,24 @@ struct Scope {
 }
 
 impl Scope {
-    fn new(bounds: &DateBounds, person: Option<i64>) -> Self {
+    fn new(bounds: &DateBounds, person: Option<i64>, shift: Option<i64>) -> Self {
+        if let Some(shift) = shift {
+            return Self {
+                from: Some(shift),
+                to: None,
+                person,
+                sql: ReportSql::new(Span::Shift),
+            };
+        }
         let (from, to) = (bounds.from_inclusive, bounds.to_exclusive);
         Self {
             from,
             to,
             person,
             // A report with no bound at all is All time.
-            sql: ReportSql::new(from.is_some() || to.is_some()),
+            sql: ReportSql::new(Span::Period {
+                bounded: from.is_some() || to.is_some(),
+            }),
         }
     }
 
@@ -356,7 +375,8 @@ impl Scope {
     }
 }
 
-// Every query of the report, with `?1` the first instant, `?2` the end and `?3` the person.
+// Every query of the report, with `?1` the first instant (or the shift), `?2` the end and `?3` the
+// person.
 struct ReportSql {
     sale_totals: String,
     return_totals: String,
@@ -378,23 +398,22 @@ const REVERSED_BY: &str = "(SELECT a.user_id FROM audit_log a
                               AND a.action='debt_payment_reverse')";
 
 impl ReportSql {
-    fn new(bounded: bool) -> Self {
-        let period = |column: &str| within(column, bounded);
-        // A payment made in the period counts there, unless it was reversed in that same period.
-        // One reversed after the period was money collected in it. `column` is `reversed_at`.
-        let not_undone =
-            |column: &str| format!("NOT ({column} IS NOT NULL AND {})", period(column));
+    fn new(span: Span) -> Self {
+        // A payment on a sale's debt is the debt payment `dp`: the sale payment written with it
+        // has the same time and no shift link of its own.
         // The money collected on a sale's debt and on a hand-added debt, whatever columns are read.
-        // A sale that was voided in the period has none: the payments went with it.
+        // A payment made in the span counts there, unless it was reversed in that same span. One
+        // reversed after the span was money collected in it. A sale that was voided in the span
+        // has none: the payments went with it.
         let sale_collections = |columns: &str| {
             format!(
                 "SELECT {columns}
                  FROM sale_payments p JOIN sales s ON s.id=p.sale_id
                       JOIN debt_payments dp ON dp.id=p.debt_payment_id
                  WHERE {} AND {} AND NOT {} AND (?3 IS NULL OR p.recorded_by=?3)",
-                period("p.occurred_at"),
-                not_undone("dp.reversed_at"),
-                voided("s", bounded)
+                span.within("p.occurred_at", "dp.shift_id"),
+                span.not_undone("dp"),
+                span.voided("s")
             )
         };
         let debt_collections = |columns: &str| {
@@ -402,28 +421,26 @@ impl ReportSql {
                 "SELECT {columns}
                  FROM debt_payments p JOIN debts d ON d.id=p.debt_id
                  WHERE d.sale_id IS NULL AND {} AND {} AND (?3 IS NULL OR p.recorded_by=?3)",
-                period("p.occurred_at"),
-                not_undone("p.reversed_at")
+                span.within("p.occurred_at", "p.shift_id"),
+                span.not_undone("p")
             )
         };
-        // A payment made before the period and reversed in it is money taken back in it, by the
+        // A payment made before the span and reversed in it is money taken back in it, by the
         // person who reversed it. `dp` is the payment.
         let sale_reversals = |columns: &str| {
             format!(
                 "SELECT {columns}
                  FROM debt_payments dp JOIN sale_payments p ON p.debt_payment_id=dp.id
-                 WHERE (?1 IS NOT NULL AND dp.occurred_at < ?1)
-                   AND dp.reversed_at IS NOT NULL AND {} AND (?3 IS NULL OR {REVERSED_BY}=?3)",
-                period("dp.reversed_at")
+                 WHERE {} AND (?3 IS NULL OR {REVERSED_BY}=?3)",
+                span.taken_back("dp")
             )
         };
         let debt_reversals = |columns: &str| {
             format!(
                 "SELECT {columns}
                  FROM debt_payments dp JOIN debts d ON d.id=dp.debt_id
-                 WHERE d.sale_id IS NULL AND (?1 IS NOT NULL AND dp.occurred_at < ?1)
-                   AND dp.reversed_at IS NOT NULL AND {} AND (?3 IS NULL OR {REVERSED_BY}=?3)",
-                period("dp.reversed_at")
+                 WHERE d.sale_id IS NULL AND {} AND (?3 IS NULL OR {REVERSED_BY}=?3)",
+                span.taken_back("dp")
             )
         };
         // The person, the method, the amount and +1 for a collection or -1 for a reversal.
@@ -434,9 +451,9 @@ impl ReportSql {
             // left after taking every collection on that sale away. `remaining_cents` shrinks
             // when a debt is collected but not when a return takes money off the debt, so what is
             // still owed is what is left after the returns' `debt_reduced_cents` are taken off.
-            // The cancel (`is_cancel`) is not taken off: a sale cancelled after the period was
+            // The cancel (`is_cancel`) is not taken off: a sale cancelled after the span was
             // a sale of it, owing what it owed. The first column is 1 for a sale voided in the
-            // period, which is only counted as cancelled.
+            // span, which is only counted as cancelled.
             sale_totals: format!(
                 "SELECT {}, total_cents, amount_paid_cents,
                         remaining_cents - (SELECT COALESCE(SUM(r.debt_reduced_cents), 0) FROM sale_returns r
@@ -447,17 +464,17 @@ impl ReportSql {
                          WHERE p.sale_id=sales.id AND dp.reversed_at IS NULL)
                  FROM sales
                  WHERE {} AND (?3 IS NULL OR created_by=?3)",
-                voided("sales", bounded),
-                period("occurred_at")
+                span.voided("sales"),
+                span.within("occurred_at", "sales.shift_id")
             ),
-            // Every return of the period, and every cancel of a sale made before it: its sale was
-            // not voided in the period.
+            // Every return of the span, and every cancel of a sale made before it: its sale was
+            // not voided in the span.
             return_totals: format!(
                 "SELECT value_cents, debt_reduced_cents, cash_cents, card_cents, other_cents
                  FROM sale_returns
                  WHERE {} AND (?3 IS NULL OR actor_id=?3) AND {}",
-                period("occurred_at"),
-                kept_sale("sale_returns.sale_id", bounded)
+                span.within("occurred_at", "sale_returns.shift_id"),
+                span.kept_sale("sale_returns.sale_id")
             ),
             // The units sold, and the units taken back as negative ones (their sum is the net).
             sale_items: format!(
@@ -471,10 +488,10 @@ impl ReportSql {
                  FROM sale_return_lines l JOIN sale_returns r ON r.id=l.return_id
                       JOIN sale_items i ON i.id=l.item_id
                  WHERE {} AND (?3 IS NULL OR r.actor_id=?3) AND {}",
-                period("s.occurred_at"),
-                voided("s", bounded),
-                period("r.occurred_at"),
-                kept_sale("r.sale_id", bounded)
+                span.within("s.occurred_at", "s.shift_id"),
+                span.voided("s"),
+                span.within("r.occurred_at", "r.shift_id"),
+                span.kept_sale("r.sale_id")
             ),
             sale_collections: sale_collections("p.amount_cents"),
             debt_collections: debt_collections("p.amount_cents"),
@@ -483,7 +500,7 @@ impl ReportSql {
             manual_debts: format!(
                 "SELECT original_amount_cents FROM debts
                  WHERE sale_id IS NULL AND {} AND (?3 IS NULL OR created_by=?3)",
-                period("created_at")
+                span.within("created_at", "hand_added_shift_id")
             ),
             cashier_sales: format!(
                 "SELECT created_by, total_cents, method, amount_paid_cents -
@@ -492,8 +509,8 @@ impl ReportSql {
                          WHERE p.sale_id=sales.id AND dp.reversed_at IS NULL)
                  FROM sales
                  WHERE {} AND NOT {} AND (?3 IS NULL OR created_by=?3)",
-                period("occurred_at"),
-                voided("sales", bounded)
+                span.within("occurred_at", "sales.shift_id"),
+                span.voided("sales")
             ),
             cashier_collections: format!(
                 "{} UNION ALL {} UNION ALL {} UNION ALL {}",
@@ -505,8 +522,8 @@ impl ReportSql {
             cashier_returns: format!(
                 "SELECT actor_id, value_cents, cash_cents, card_cents FROM sale_returns
                  WHERE {} AND (?3 IS NULL OR actor_id=?3) AND {}",
-                period("occurred_at"),
-                kept_sale("sale_returns.sale_id", bounded)
+                span.within("occurred_at", "sale_returns.shift_id"),
+                span.kept_sale("sale_returns.sale_id")
             ),
         }
     }
@@ -931,7 +948,7 @@ mod tests {
     #[test]
     fn every_query_of_a_report_with_a_period_searches_a_date_index() {
         let connection = migrated();
-        for (name, sql) in ReportSql::new(true).named() {
+        for (name, sql) in ReportSql::new(Span::Period { bounded: true }).named() {
             let lines = report_plan(&connection, sql);
             let wanted: &[&str] = match name {
                 "sale totals" | "cashier sales" => {
@@ -981,12 +998,59 @@ mod tests {
         }
     }
 
+    // The point of the shift links: a shift's report reads its sales, returns and payments from a
+    // shift index, and no table is read from its first row.
+    #[test]
+    fn every_query_of_a_shift_report_searches_a_shift_index() {
+        let connection = migrated();
+        for (name, sql) in ReportSql::new(Span::Shift).named() {
+            let lines = report_plan(&connection, sql);
+            let wanted: &[&str] = match name {
+                "sale totals" | "cashier sales" => {
+                    &["SEARCH sales USING INDEX sales_shift (shift_id=?)"]
+                }
+                "return totals" | "cashier returns" => {
+                    &["SEARCH sale_returns USING INDEX sale_returns_shift (shift_id=?)"]
+                }
+                "sale items and returned lines" => &[
+                    "SEARCH s USING INDEX sales_shift (shift_id=?)",
+                    "SEARCH r USING INDEX sale_returns_shift (shift_id=?)",
+                ],
+                "collections on sales" => {
+                    &["SEARCH dp USING INDEX debt_payments_shift (shift_id=?)"]
+                }
+                "collections on hand-added debts" => {
+                    &["SEARCH p USING INDEX debt_payments_shift (shift_id=?)"]
+                }
+                "reversals on sales" | "reversals on hand-added debts" => {
+                    &["SEARCH dp USING INDEX debt_payments_reversed_shift (reversed_shift_id=?)"]
+                }
+                "hand-added debts" => {
+                    &["SEARCH debts USING INDEX debts_hand_added_shift (hand_added_shift_id=?)"]
+                }
+                "cashier collections" => &[
+                    "SEARCH dp USING INDEX debt_payments_shift (shift_id=?)",
+                    "SEARCH p USING INDEX debt_payments_shift (shift_id=?)",
+                    "SEARCH dp USING INDEX debt_payments_reversed_shift (reversed_shift_id=?)",
+                ],
+                other => panic!("no plan is expected for the query {other}"),
+            };
+            for line in wanted {
+                assert!(lines.iter().any(|found| found == line), "{name}: {line}: {lines:?}");
+            }
+            assert!(
+                !lines.iter().any(|line| line.starts_with("SCAN ")),
+                "{name} reads a whole table: {lines:?}"
+            );
+        }
+    }
+
     // A report with no period at all keeps the text of the old bounds: with every row to read,
     // the bounded text is slower.
     #[test]
     fn a_report_with_no_period_keeps_the_text_without_the_range_form() {
         use crate::time::bounds;
-        let open = |period: &DateBounds| Scope::new(period, None).sql.sale_totals;
+        let open = |period: &DateBounds| Scope::new(period, None, None).sql.sale_totals;
         let all_time = bounds(None, None, "allTime").expect("bounds");
         let from_only = bounds(Some(5), None, "custom").expect("bounds");
         let to_only = bounds(None, Some(5), "custom").expect("bounds");
@@ -994,7 +1058,7 @@ mod tests {
         assert!(!open(&all_time).contains("COALESCE(?1"));
         assert!(open(&from_only).contains("COALESCE(?1"));
         assert!(open(&to_only).contains("COALESCE(?1"));
-        for (name, sql) in ReportSql::new(false).named() {
+        for (name, sql) in ReportSql::new(Span::Period { bounded: false }).named() {
             assert!(!sql.contains("COALESCE(?1"), "{name}: {sql}");
         }
     }

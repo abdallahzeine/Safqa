@@ -1959,3 +1959,46 @@ fn a_shift_closed_in_the_normal_way_still_ends_when_it_was_closed() {
 
     assert_eq!(closed["session"]["closed_at"], "2026-06-15T17:00:00.000000Z");
 }
+
+// ---------------------------------------------------------------- the previous shift is the one before it in id order
+
+#[test]
+fn the_next_shift_is_measured_against_the_shift_before_it_even_when_the_clock_put_that_one_earlier() {
+    let mut shop = Shop::new();
+    shop.freeze_clock("2026-06-15T09:00:00.000000Z");
+    let tea = shop.product("Tea", &[("Cup", "10.00")])[0];
+    let first = shop.open_drawer("100.00");
+    shop.freeze_clock("2026-06-15T09:30:00.000000Z");
+    shop.sell(&[(tea, 1, "10.00")], "10.00", "cash", None);
+    shop.freeze_clock("2026-06-15T14:00:00.000000Z");
+    shop.call("register_close", json!({"id": first, "counted_total": "110.00"}))
+        .expect("close the first shift");
+
+    // The PC clock is put right, an hour back: the second shift closes at 13:40, before the
+    // first one closed (14:00).
+    shop.freeze_clock("2026-06-15T13:00:00.000000Z");
+    let second = shop.open_drawer("110.00");
+    shop.freeze_clock("2026-06-15T13:10:00.000000Z");
+    shop.sell(&[(tea, 2, "10.00")], "20.00", "cash", None);
+    shop.freeze_clock("2026-06-15T13:40:00.000000Z");
+    shop.call("register_close", json!({"id": second, "counted_total": "130.00"}))
+        .expect("close the second shift");
+
+    // What the drawer held when it was last counted is the second shift's count.
+    let between = shop.call("register_current", json!({})).expect("between shifts");
+    assert_eq!(between["session"], Value::Null);
+    assert_eq!(between["last_counted_total"], "130.00");
+
+    shop.freeze_clock("2026-06-15T13:50:00.000000Z");
+    let third = shop.open_drawer("125.00");
+    assert_eq!(session_row(&mut shop, third)["opening_difference"], "-5.00");
+
+    // Fixing the second shift's count moves the third shift's opening difference with it.
+    shop.call(
+        "register_count_fix",
+        json!({"id": second, "counted_total": "131.00", "reason": "miscounted a note"}),
+    )
+    .expect("fix the second shift's count");
+    assert_eq!(session_row(&mut shop, third)["opening_difference"], "-6.00");
+    assert_eq!(session_row(&mut shop, first)["closing_count"], "110.00");
+}

@@ -11,8 +11,8 @@ use crate::{
     money::Money,
     operations::{self, SALE_CREATE},
     register::{
-        RegisterBackupWarning, daily_backup_warning, ensure_drawer_capacity, require_open_drawer,
-        validate_reference,
+        RegisterBackupWarning, daily_backup_warning, ensure_drawer_capacity, open_shift_id,
+        require_open_drawer, validate_reference,
     },
     sales::{SALE_HEADERS, SaleProjector},
     state::{Gate, Store},
@@ -379,12 +379,16 @@ fn write_sale(
         Method::Card => "card",
         Method::Other => "other",
     };
+    // The shift this sale belongs to is the one open now, if any: a card sale needs no open drawer.
+    let shift = open_shift_id(transaction)?.map(Id::value);
     let sale_id: i64 = transaction.query_row(
         "INSERT INTO sales(order_number, occurred_at, total_cents, status, method, amount_paid_cents,
-             remaining_cents, created_by, is_cancelled, client_reference, notes, cash_received_cents)
-         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, ?9, ?10, ?11) RETURNING id",
+             remaining_cents, created_by, is_cancelled, client_reference, notes, cash_received_cents,
+             shift_id)
+         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, ?9, ?10, ?11, ?12) RETURNING id",
         params![prepared.order_number, time, prepared.total.cents(), status, method, paid,
-                remaining, actor, reference, request.notes, request.cash_received.map(Money::cents)],
+                remaining, actor, reference, request.notes, request.cash_received.map(Money::cents),
+                shift],
         |row| row.get(0),
     )?;
     {

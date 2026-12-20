@@ -16,7 +16,7 @@ use crate::{
     operations::{self, SALE_CANCEL, SALE_RETURN},
     register::{
         ReasonKind, RegisterBackupWarning, daily_backup_warning, ensure_drawer_cash,
-        require_open_drawer, shop_language, system_reason, validate_reference,
+        open_shift_id, require_open_drawer, shop_language, system_reason, validate_reference,
     },
     sales::read_sale,
     state::{Gate, Store},
@@ -322,11 +322,14 @@ fn write(
     let cancel = input.quantities.is_none();
     let sale_id = sale.id.value();
     let time = now.value();
+    // The return or cancel belongs to the shift open now, if any: a card refund needs no open drawer.
+    let shift = open_shift_id(transaction)?.map(Id::value);
     let id: i64 = transaction.query_row(
-        "INSERT INTO sale_returns(sale_id, is_cancel, value_cents, debt_reduced_cents, cash_cents, card_cents, other_cents, drawer_cash_cents, reason, actor_id, occurred_at, client_reference)
-         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12) RETURNING id",
+        "INSERT INTO sale_returns(sale_id, is_cancel, value_cents, debt_reduced_cents, cash_cents, card_cents, other_cents, drawer_cash_cents, reason, actor_id, occurred_at, client_reference, shift_id)
+         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13) RETURNING id",
         params![sale_id, cancel, settlement.total.cents(), settlement.debt, settlement.cash, settlement.card,
-            settlement.other, settlement.drawer_cash.cents(), input.reason, actor.value(), time, input.reference],
+            settlement.other, settlement.drawer_cash.cents(), input.reason, actor.value(), time, input.reference,
+            shift],
         |row| row.get(0),
     )?;
     crate::receipt_texts::save_for_return(transaction, id, sale_id, actor.value())?;

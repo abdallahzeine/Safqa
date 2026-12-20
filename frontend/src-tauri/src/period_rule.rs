@@ -1,7 +1,7 @@
-//! The one rule that says which period a sale, a return and a cancel belong to. The sales report and
-//! the summary above History both write their SQL from it, so for the same period they count the same
-//! way. Every function returns text for a query where `?1` is the first instant of the period and `?2`
-//! the end (either may be NULL).
+//! The one rule that says which period, or which shift, a sale, a return and a cancel belong to. The
+//! sales report and the summary above History both write their SQL from it, so for the same period
+//! they count the same way. Every function returns text for a query where `?1` is the first
+//! instant of the period and `?2` the end (either may be NULL).
 //!
 //! - A sale belongs to the period it was made in.
 //! - A sale made AND cancelled inside the period is no sale of it (see [`voided`]): it is only counted
@@ -9,6 +9,10 @@
 //! - A sale cancelled after the period was a sale of it.
 //! - A return, or the cancel of a sale made before the period, belongs to the period it happened in
 //!   (see [`kept_sale`]).
+//!
+//! A shift's report (see [`Span::Shift`]) follows the same rule with "the shift" in place of "the
+//! period", but a row belongs to the shift it was linked to when it was saved, not to the shift
+//! whose hours its time falls in.
 #![cfg(windows)]
 
 use crate::time;
@@ -57,4 +61,84 @@ pub(crate) fn kept_sale(sale_id: &str, bounded: bool) -> String {
         "NOT EXISTS(SELECT 1 FROM sales k WHERE k.id={sale_id} AND {})",
         voided("k", bounded)
     )
+}
+
+/// What a report is limited to: a period of time, or one shift of the drawer.
+#[derive(Clone, Copy)]
+pub(crate) enum Span {
+    /// The rows saved in a period of time. `bounded` is false when it has neither a start nor an
+    /// end (All time). `?1` and `?2` are its first instant and its end.
+    Period { bounded: bool },
+    /// The rows saved while one shift was open: the ones linked to it (`sales.shift_id` and the
+    /// like). The PC clock does not matter. `?1` is the shift's id and `?2` is not used.
+    Shift,
+}
+
+impl Span {
+    /// The row belongs to the span. `time` is its date column and `shift` the column that links it
+    /// to the shift it was saved in.
+    pub(crate) fn within(self, time: &str, shift: &str) -> String {
+        match self {
+            Span::Period { bounded } => within(time, bounded),
+            Span::Shift => format!("{shift}=?1"),
+        }
+    }
+
+    /// The sale was made and cancelled inside the span (see [`voided`]). A sale cancelled in a
+    /// later shift, or with no shift open, is a sale of its own shift. An old cancelled sale has no
+    /// cancel record and is taken as cancelled in the shift it was made in. `sale` is the sale's
+    /// table name or alias.
+    pub(crate) fn voided(self, sale: &str) -> String {
+        match self {
+            Span::Period { bounded } => voided(sale, bounded),
+            Span::Shift => format!(
+                "({sale}.is_cancelled=1 AND {sale}.shift_id=?1 AND NOT EXISTS(
+                     SELECT 1 FROM sale_returns x
+                     WHERE x.sale_id={sale}.id AND x.is_cancel=1 AND x.shift_id IS NOT ?1))"
+            ),
+        }
+    }
+
+    /// The sale a return was made on was not voided in the span (see [`kept_sale`]). `sale_id` is
+    /// the return's column.
+    pub(crate) fn kept_sale(self, sale_id: &str) -> String {
+        match self {
+            Span::Period { bounded } => kept_sale(sale_id, bounded),
+            Span::Shift => format!(
+                "NOT EXISTS(SELECT 1 FROM sales k WHERE k.id={sale_id} AND {})",
+                self.voided("k")
+            ),
+        }
+    }
+
+    /// The payment was not reversed inside the span: one made in the span counts there unless it was
+    /// reversed in that same span. `payment` is the debt payment's table name or alias.
+    pub(crate) fn not_undone(self, payment: &str) -> String {
+        match self {
+            Span::Period { bounded } => {
+                let column = format!("{payment}.reversed_at");
+                format!(
+                    "NOT ({column} IS NOT NULL AND {})",
+                    within(&column, bounded)
+                )
+            }
+            Span::Shift => format!("{payment}.reversed_shift_id IS NOT ?1"),
+        }
+    }
+
+    /// The payment was made outside the span, before it or in another shift (one made with no shift
+    /// open is in none), and reversed inside it: its money is taken back in the span. `payment` is
+    /// the debt payment's table name or alias.
+    pub(crate) fn taken_back(self, payment: &str) -> String {
+        match self {
+            Span::Period { bounded } => format!(
+                "(?1 IS NOT NULL AND {payment}.occurred_at < ?1)
+                   AND {payment}.reversed_at IS NOT NULL AND {}",
+                within(&format!("{payment}.reversed_at"), bounded)
+            ),
+            Span::Shift => format!(
+                "{payment}.reversed_shift_id=?1 AND {payment}.shift_id IS NOT ?1"
+            ),
+        }
+    }
 }

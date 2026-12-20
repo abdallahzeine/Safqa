@@ -5,7 +5,7 @@ use crate::{
     dto::{Debt, DebtStatus, Id, Method},
     error::{ApiError, Result},
     money::Money,
-    register::{ensure_drawer_cash, require_open_drawer},
+    register::{ensure_drawer_cash, open_shift_id, require_open_drawer},
     time::UtcMicros,
 };
 
@@ -119,9 +119,15 @@ pub(crate) fn apply(
                 params![drawer.value(), amount, reason, payment_id.value(), actor.value(), now.value()],
             )?;
         }
+        // The reversal belongs to the shift open now, if any: a card payment can be reversed
+        // with the drawer closed.
         tx.execute(
-            "UPDATE debt_payments SET reversed_at=?1 WHERE id=?2",
-            params![now.value(), payment_id.value()],
+            "UPDATE debt_payments SET reversed_at=?1, reversed_shift_id=?2 WHERE id=?3",
+            params![
+                now.value(),
+                open_shift_id(tx)?.map(Id::value),
+                payment_id.value()
+            ],
         )?;
     }
     Ok(source.id)

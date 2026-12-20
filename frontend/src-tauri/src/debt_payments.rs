@@ -20,7 +20,7 @@ use crate::{
     operations::{self, DEBT_PAYMENT_CREATE},
     register::{
         ReasonKind, RegisterBackupWarning, daily_backup_warning, ensure_drawer_capacity,
-        require_open_drawer, shop_language, system_reason, validate_reference,
+        open_shift_id, require_open_drawer, shop_language, system_reason, validate_reference,
     },
     sales::{SALE_HEADERS, SaleProjector},
     state::{Gate, Store},
@@ -256,10 +256,13 @@ fn collect(
     if let Some(session) = collection.session {
         ensure_drawer_capacity(transaction, session, amount, "amount")?;
     }
+    // The payment belongs to the shift open now, if any: a card payment needs no open drawer. The
+    // sale payment written with it (below) is the same money and takes its shift from this row.
+    let shift = open_shift_id(transaction)?.map(Id::value);
     let payment_id: i64 = transaction.query_row(
-        "INSERT INTO debt_payments(debt_id, amount_cents, method, occurred_at, recorded_by, client_reference)
-         VALUES(?1, ?2, ?3, ?4, ?5, ?6) RETURNING id",
-        params![debt_id, amount, method, time, actor, payment.reference],
+        "INSERT INTO debt_payments(debt_id, amount_cents, method, occurred_at, recorded_by, client_reference, shift_id)
+         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7) RETURNING id",
+        params![debt_id, amount, method, time, actor, payment.reference, shift],
         |row| row.get(0),
     )?;
     let remaining = collection.remaining;
