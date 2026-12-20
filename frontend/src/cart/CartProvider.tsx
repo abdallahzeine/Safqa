@@ -18,6 +18,7 @@ const EMPTY_DRAFT: CheckoutDraft = {
   checkoutStatus: 'paid',
   payAmount: '',
   received: '',
+  partReceived: '',
   customerName: '',
   clientReference: '',
   note: '',

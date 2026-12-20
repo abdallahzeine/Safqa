@@ -23,6 +23,8 @@ const checkoutDraftSchema = z.strictObject({
   payAmount: z.string(),
   // The cash typed in the Pay panel. A cart saved before this was kept has none: that reads as "".
   received: z.string().default(''),
+  // The cash typed for Part now + Cash, kept apart from `received`. Older saved carts have none.
+  partReceived: z.string().default(''),
   customerName: z.string(),
   customerId: z.number().int().positive().optional(),
   clientReference: z.literal('').or(saleInput.client_reference),

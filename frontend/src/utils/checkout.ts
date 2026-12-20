@@ -10,8 +10,11 @@ import type { SalePayment } from './payInput.ts'
  */
 export type CartLine = CartDraftInput['lines'][number] & { unavailable?: boolean }
 
-/** What the cashier has typed in the checkout dialog (`received` is '' when nothing is typed). */
-export type CheckoutDraft = CartDraftInput['checkout'] & { received: string }
+/**
+ * What the cashier has typed in the checkout dialog. `received` is the cash for the full-cash choice and
+ * `partReceived` the cash for Part now + Cash; each is '' when nothing is typed, and neither fills the other.
+ */
+export type CheckoutDraft = CartDraftInput['checkout'] & { received: string; partReceived: string }
 
 export type SaleInput = CommandInput<'sale_create'>
 

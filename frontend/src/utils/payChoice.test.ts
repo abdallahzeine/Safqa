@@ -3,7 +3,7 @@ import { choiceForKey, choiceFromDraft, stepPayChoice, type PayChoiceContext } f
 
 const baseCtx: PayChoiceContext = {
   totalCents: 2500,
-  form: { received: '', amount: '', partMethod: 'cash' },
+  form: { received: '', partReceived: '', amount: '', partMethod: 'cash' },
   canSubmit: true,
   hasUnavailable: false,
   drawerKnownOpen: true,

@@ -14,6 +14,7 @@ const state = vi.hoisted(() => ({
     checkoutStatus: 'paid',
     payAmount: '',
     received: '',
+    partReceived: '',
     customerName: '',
     customerId: undefined,
     clientReference: '',
@@ -102,6 +103,7 @@ beforeEach(() => {
     checkoutStatus: 'paid',
     payAmount: '',
     received: '',
+    partReceived: '',
     customerName: '',
     customerId: undefined,
     clientReference: '',
@@ -153,6 +155,118 @@ test('Arabic cash payment with Arabic digits shows the right change and keeps ty
   expect(modal).toContain('value="١٠٠"')
   expect(modal).toContain('٧٥٫٠٠')
   expect(saveBtn).not.toContain('disabled=""')
+})
+
+// The cart above totals 25.00. Part now: 10.00 now, the other 15.00 on Sara's account.
+const partNow: Partial<CheckoutDraft> = {
+  method: 'cash',
+  checkoutStatus: 'partial',
+  payAmount: '10.00',
+  customerName: 'Sara',
+  customerId: 8,
+}
+
+function receivedBoxes(markup: string): string[] {
+  return markup.match(/<input\b[^>]*aria-label="(?:Received|المبلغ المستلم)"[^>]*>/g) ?? []
+}
+
+// The panel's one message line, where change or "short" is said.
+function messageLine(markup: string): string {
+  const match = markup.match(/<p\b[^>]*aria-live="polite"[^>]*>(.*?)<\/p>/)
+  expect(match, 'the payment message line').not.toBeNull()
+  return match![1]
+}
+
+test('part now in cash shows a Cash received box after Amount paid and before the customer', () => {
+  state.draft = { ...state.draft, ...partNow }
+  const modal = payDialog(renderSales(english))
+
+  const boxes = receivedBoxes(modal)
+  expect(boxes).toHaveLength(1)
+  expect(boxes[0]).toContain('inputMode="decimal"')
+  expect(boxes[0]).toContain('value=""')
+  expect(modal.indexOf('aria-label="Amount paid now"')).toBeGreaterThan(-1)
+  expect(modal.indexOf('aria-label="Received"')).toBeGreaterThan(modal.indexOf('aria-label="Amount paid now"'))
+  expect(modal.indexOf('aria-label="Received"')).toBeLessThan(modal.indexOf('type="search"'))
+})
+
+test('part now in cash with no cash typed says nothing about change and can be saved', () => {
+  state.draft = { ...state.draft, ...partNow }
+  const modal = payDialog(renderSales(english))
+
+  expect(messageLine(modal)).toBe('')
+  expect(findButton(modal, 'Save')).not.toContain('disabled=""')
+})
+
+test('part now in cash shows the change live against the part, not the whole sale', () => {
+  state.draft = { ...state.draft, ...partNow, partReceived: '20.00' }
+  const modal = payDialog(renderSales(english))
+
+  expect(receivedBoxes(modal)[0]).toContain('value="20.00"')
+  // 20.00 handed over for 10.00 now: change 10.00 (not "short" against the 25.00 total).
+  expect(messageLine(modal)).toMatch(/^Change\s.*10\.00/)
+  expect(messageLine(modal)).not.toContain('short')
+  expect(findButton(modal, 'Save')).not.toContain('disabled=""')
+})
+
+test('part now in cash with too little cash says how much is short and cannot be saved', () => {
+  state.draft = { ...state.draft, ...partNow, partReceived: '4.00' }
+  const modal = payDialog(renderSales(english))
+
+  expect(messageLine(modal)).toMatch(/6\.00.*short/)
+  expect(findButton(modal, 'Save')).toContain('disabled=""')
+})
+
+test('part now in cash with an unreadable cash amount gives the same invalid amount message', () => {
+  state.draft = { ...state.draft, ...partNow, partReceived: 'abc' }
+  const modal = payDialog(renderSales(english))
+
+  expect(messageLine(modal)).toBe(en.debts.invalidAmount)
+  expect(findButton(modal, 'Save')).toContain('disabled=""')
+})
+
+test('part now in Arabic shows the change with Arabic digits', () => {
+  state.draft = { ...state.draft, ...partNow, payAmount: '١٠', partReceived: '٢٠' }
+  const modal = payDialog(renderSales(arabic))
+
+  expect(receivedBoxes(modal)).toHaveLength(1)
+  expect(receivedBoxes(modal)[0]).toContain('value="٢٠"')
+  expect(messageLine(modal)).toContain('الباقي')
+  expect(messageLine(modal)).toContain('١٠٫٠٠')
+})
+
+test('part now by card hides the Cash received box and says nothing about cash', () => {
+  state.draft = { ...state.draft, ...partNow, method: 'card', partReceived: '20.00' }
+  const modal = payDialog(renderSales(english))
+
+  expect(receivedBoxes(modal)).toHaveLength(0)
+  expect(modal).toContain('aria-label="Amount paid now"')
+  expect(messageLine(modal)).toBe('')
+})
+
+test('Pay later and Card show no Cash received box even if part cash was typed before', () => {
+  state.draft = { ...state.draft, ...partNow, checkoutStatus: 'debt', partReceived: '20.00' }
+  expect(receivedBoxes(payDialog(renderSales(english)))).toHaveLength(0)
+
+  state.draft = { ...state.draft, ...partNow, checkoutStatus: 'paid', method: 'card', partReceived: '20.00' }
+  expect(receivedBoxes(payDialog(renderSales(english)))).toHaveLength(0)
+})
+
+test('cash typed for the full-cash choice does not show in the part cash box, and the other way round', () => {
+  state.draft = { ...state.draft, ...partNow, received: '999', partReceived: '' }
+  const part = payDialog(renderSales(english))
+  expect(receivedBoxes(part)[0]).toContain('value=""')
+  expect(part).not.toContain('999')
+  expect(messageLine(part)).toBe('')
+
+  state.draft = {
+    ...state.draft, method: 'cash', checkoutStatus: 'paid', payAmount: '', received: '30.00', partReceived: '777',
+  }
+  const full = payDialog(renderSales(english))
+  expect(receivedBoxes(full)).toHaveLength(1)
+  expect(receivedBoxes(full)[0]).toContain('value="30.00"')
+  expect(full).not.toContain('777')
+  expect(messageLine(full)).toMatch(/^Change\s.*5\.00/)
 })
 
 test('cart quantity input accepts Arabic text with a numeric keypad', () => {

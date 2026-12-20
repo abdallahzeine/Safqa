@@ -82,6 +82,43 @@ test('a cart saved before the typed cash was kept still loads, with nothing type
   }
 })
 
+test('the cash typed for a part payment is kept apart from the full-cash value and comes back with the cart', () => {
+  const storage = memoryStorage()
+  const draft: CartDraftInput = {
+    ...twoLines,
+    checkout: { ...twoLines.checkout, received: '5000', partReceived: '120.50' },
+  }
+  expect(createCartPersistence(ownerA, () => storage).save(draft)).toEqual({ kind: 'saved' })
+
+  const loaded = createCartPersistence(ownerA, () => storage).load()
+
+  expect(loaded.kind).toBe('loaded')
+  if (loaded.kind === 'loaded') {
+    expect(loaded.draft.checkout.received).toBe('5000')
+    expect(loaded.draft.checkout.partReceived).toBe('120.50')
+  }
+})
+
+test('a cart saved before the part payment cash was kept still loads, with nothing typed there', () => {
+  const storage = memoryStorage()
+  createCartPersistence(ownerA, () => storage).save({
+    ...twoLines,
+    checkout: { ...twoLines.checkout, received: '5000', partReceived: '9' },
+  })
+  const key = storage.key(0)!
+  const old = JSON.parse(storage.getItem(key)!)
+  delete old.checkout.partReceived
+  storage.setItem(key, JSON.stringify(old))
+
+  const loaded = createCartPersistence(ownerA, () => storage).load()
+
+  expect(loaded.kind).toBe('loaded')
+  if (loaded.kind === 'loaded') {
+    expect(loaded.draft.checkout.received).toBe('5000')
+    expect(loaded.draft.checkout.partReceived).toBe('')
+  }
+})
+
 function seedRawCart(storage: ReturnType<typeof memoryStorage>, lines: CartDraftInput['lines']) {
   const key = `safqa.cart.v2:${EPOCH}:${ownerA.user_id}`
   storage.setItem(key, JSON.stringify({ owner: ownerA, lines, checkout: twoLines.checkout }))

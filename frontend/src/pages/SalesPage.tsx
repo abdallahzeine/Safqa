@@ -34,7 +34,7 @@ import { drawerNotice } from '../utils/drawerNotice';
 import { parseWholeNumber } from '../utils/digits';
 import { formatCents, formatMoney } from '../utils/format';
 import { lineTotal, wireToCents } from '../utils/money';
-import { changeOrShort, payInput, type PayChoice, type PayForm, type SalePayment } from '../utils/payInput';
+import { payInput, tenderPreview, type PayChoice, type PayForm, type SalePayment } from '../utils/payInput';
 import { choiceForKey, choiceFromDraft, stepPayChoice, type PayChoiceContext } from '../utils/payChoice';
 
 const GRID_LIMIT = 8;
@@ -242,15 +242,18 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
   const qtyByProduct = new Map<number, number>();
   for (const line of lines) qtyByProduct.set(line.product, (qtyByProduct.get(line.product) ?? 0) + line.quantity);
 
+  // Each cash box has its own saved value. One stays in the draft while the other choice is shown, but
+  // only the box on screen is read: Card and the other choices never send it, and neither fills the other.
   const form: PayForm = {
     received,
+    partReceived: draft.partReceived,
     amount: draft.payAmount,
     customerId: draft.customerId,
     partMethod: draft.method === 'card' ? 'card' : 'cash',
   };
   const payment = payChoice === null ? null : payInput(payChoice, totalCents, form);
   const paymentProblem = payment && 'error' in payment ? payment.error : null;
-  const cashPreview = payChoice === 'cash' ? changeOrShort(totalCents, received) : null;
+  const cashPreview = payChoice === null ? null : tenderPreview(payChoice, totalCents, form);
   const shortCents = serverShortCents ?? (cashPreview && 'shortCents' in cashPreview ? cashPreview.shortCents : null);
   let paymentMessage = '';
   if (serverError !== null) {
@@ -855,36 +858,55 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
                 </Field>
               )}
               {payChoice === 'part' && (
-                <div className="grid grid-cols-[minmax(0,1fr)_auto] items-end gap-3">
-                  <Field label={t.checkout.amountPaid}>
-                    <input
-                      ref={amountRef}
-                      type="text"
-                      inputMode="decimal"
-                      className="input input-lg w-full tabular-nums"
-                      aria-label={t.checkout.amountPaid}
-                      value={form.amount}
-                      onChange={(e) => {
-                        setDraft({ payAmount: e.target.value });
-                        forgetRefusal();
-                      }}
-                    />
-                  </Field>
-                  <Field label={t.forms.method}>
-                    <Choice
-                      value={form.partMethod}
-                      itemClass="btn-lg"
-                      onChange={(method) => {
-                        setDraft({ method });
-                        forgetRefusal();
-                      }}
-                      options={[
-                        { id: 'cash', label: t.status.cash },
-                        { id: 'card', label: t.status.card },
-                      ]}
-                    />
-                  </Field>
-                </div>
+                <>
+                  <div className="grid grid-cols-[minmax(0,1fr)_auto] items-end gap-3">
+                    <Field label={t.checkout.amountPaid}>
+                      <input
+                        ref={amountRef}
+                        type="text"
+                        inputMode="decimal"
+                        className="input input-lg w-full tabular-nums"
+                        aria-label={t.checkout.amountPaid}
+                        value={form.amount}
+                        onChange={(e) => {
+                          setDraft({ payAmount: e.target.value });
+                          forgetRefusal();
+                        }}
+                      />
+                    </Field>
+                    <Field label={t.forms.method}>
+                      <Choice
+                        value={form.partMethod}
+                        itemClass="btn-lg"
+                        onChange={(method) => {
+                          setDraft({ method });
+                          forgetRefusal();
+                        }}
+                        options={[
+                          { id: 'cash', label: t.status.cash },
+                          { id: 'card', label: t.status.card },
+                        ]}
+                      />
+                    </Field>
+                  </div>
+                  {/* Optional: left blank, the sale records no cash handed over and its receipt shows no change. */}
+                  {form.partMethod === 'cash' && (
+                    <Field label={t.checkout.received}>
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        className="input input-lg w-full tabular-nums"
+                        aria-label={t.checkout.received}
+                        aria-describedby={paymentMessageId}
+                        value={form.partReceived}
+                        onChange={(e) => {
+                          setDraft({ partReceived: e.target.value });
+                          forgetRefusal();
+                        }}
+                      />
+                    </Field>
+                  )}
+                </>
               )}
               {showCustomer && (
                 <CustomerPicker accounts={customers} query={draft.customerName} selected={draft.customerId}

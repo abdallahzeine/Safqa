@@ -292,6 +292,35 @@ fn the_payment_part_names_the_method_cash_received_change_and_what_is_owed() {
     );
 }
 
+// A part payment in cash where the cashier typed no cash handed over (exact money): nothing is made up.
+#[test]
+fn a_part_cash_sale_with_no_cash_received_prints_no_cash_received_or_change() {
+    let mut shop = english_shop();
+    let soap = shop.product("Soap", &[("Bar", "4.00")])[0];
+    shop.open_drawer("10.00");
+
+    let deposit = shop.sell(&[(soap, 1, "4.00")], "1.00", "cash", Some("Sara"));
+
+    assert_eq!(deposit["sale"]["change"], Value::Null);
+    let receipt = lines(&doc(&mut shop, json!({"kind": "receipt", "id": deposit["sale"]["id"]})));
+    let total = receipt
+        .iter()
+        .position(|line| line["label"] == "Total")
+        .expect("total");
+    assert_eq!(
+        receipt[total + 1..receipt.len() - 2].to_vec(),
+        [
+            row_line("Paid in cash", syp_en!("1.00")),
+            row_line("Owed by Sara", syp_en!("3.00")),
+        ]
+    );
+    // The drawer counts the 1.00 kept, as it does when cash was handed over.
+    assert_eq!(
+        shop.call("register_current", json!({})).expect("drawer")["summary"]["expected"],
+        "11.00"
+    );
+}
+
 #[test]
 fn reprints_and_return_receipts_keep_the_texts_saved_when_they_were_made() {
     let mut shop = english_shop();
