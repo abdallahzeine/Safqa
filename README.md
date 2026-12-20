@@ -89,11 +89,10 @@ cargo test
 | `frontend/src-tauri/migrations` | Database changes, applied in order |
 | `frontend/src-tauri/tests` | App core tests, one file per feature area |
 | `frontend/src-tauri/src/bin/maintenance.rs` | A developer tool for setting up, inspecting and exporting a shop database (`npm run desktop:maintenance`) |
-| `ESSENTIALS-PLAN.md` | The build plan, phase by phase, with the exact behavior each phase must deliver |
 
 ## Status
 
-All 10 phases of `ESSENTIALS-PLAN.md` are done:
+All 10 build phases are done:
 
 1. Cash drawer
 2. Returns
