@@ -17,9 +17,12 @@ import UsersPage from './UsersPage'
 const shown = vi.hoisted(() => ({
   users: [] as unknown[],
   lists: [] as unknown[],
+  // The content of each panel: the add-user form is in the first one.
+  panels: [] as unknown[],
   modal: null as null | { title: unknown; children?: unknown; actions?: unknown },
   banner: null as string | null,
   updateUser: undefined as unknown as (id: number, changes: unknown) => Promise<unknown>,
+  createUser: undefined as unknown as (input: unknown) => Promise<unknown>,
   reloadUsers: undefined as unknown as () => Promise<void>,
   reloadAudit: undefined as unknown as () => Promise<void>,
 }))
@@ -53,6 +56,10 @@ vi.mock('../components/ui', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../components/ui')>()),
   // The page has two of these: the user table first, then the activity log.
   Async: ({ children }: { children: ReactNode }) => { shown.lists.push(children); return children },
+  Panel: ({ title, children }: { title: ReactNode; children: ReactNode }) => {
+    shown.panels.push(children)
+    return <section><h2>{title}</h2>{children}</section>
+  },
   Modal: (props: NonNullable<typeof shown.modal> & { title: ReactNode; children?: ReactNode; actions?: ReactNode }) => {
     shown.modal = props
     return <dialog><h3>{props.title}</h3>{props.children}{props.actions}</dialog>
@@ -60,7 +67,14 @@ vi.mock('../components/ui', async (importOriginal) => ({
 }))
 vi.mock('../api/client', async (importOriginal) => {
   const original = await importOriginal<typeof import('../api/client')>()
-  return { ...original, api: { ...original.api, updatePosUser: (id: number, changes: unknown) => shown.updateUser(id, changes) } }
+  return {
+    ...original,
+    api: {
+      ...original.api,
+      updatePosUser: (id: number, changes: unknown) => shown.updateUser(id, changes),
+      createPosUser: (input: unknown) => shown.createUser(input),
+    },
+  }
 })
 
 const ME = 1
@@ -82,6 +96,7 @@ function show(language: LanguageContextValue) {
   const draw = () => {
     live.begin()
     shown.lists = []
+    shown.panels = []
     shown.modal = null
     html = renderToStaticMarkup(
       <LanguageContext.Provider value={language}>
@@ -96,9 +111,11 @@ function show(language: LanguageContextValue) {
 beforeEach(() => {
   live.reset()
   shown.lists = []
+  shown.panels = []
   shown.modal = null
   shown.banner = null
   shown.updateUser = vi.fn(async () => ({}))
+  shown.createUser = vi.fn(async () => ({}))
   shown.reloadUsers = vi.fn(async () => {})
   shown.reloadAudit = vi.fn(async () => {})
   shown.users = parseCommandOutput('users_list', [
@@ -216,6 +233,77 @@ test('any other refusal shows the usual message for it', async () => {
   press(dialogButton('Make owner'))
 
   await vi.waitFor(() => expect(shown.banner).toBe(en.errors.not_found))
+})
+
+// The add-user form: type a name and a password the way the owner does, then press Add user.
+type Field = ReturnType<typeof findElement>
+const formInput = (label: string): Field =>
+  findElement(shown.panels[0], (element) => element.type === 'input' && element.props?.['aria-label'] === label)
+const typeInto = (field: Field, value: string) => {
+  expect(field).not.toBeNull()
+  ;(field!.props!.onChange as (event: unknown) => void)({ target: { value } })
+}
+const submitAddUser = () => {
+  const form = findElement(shown.panels[0], (element) => element.type === 'form')
+  expect(form).not.toBeNull()
+  ;(form!.props!.onSubmit as (event: unknown) => void)({ preventDefault: () => {} })
+}
+const showsError = (field: Field) => String(field?.props?.className).includes('input-error')
+
+function refuseAdd(code: 'validation' | 'username_taken', fields?: Record<string, string[]>) {
+  shown.createUser = vi.fn(async () => {
+    throw new DesktopInvokeError({
+      kind: 'backend',
+      error: apiErrorSchema.parse({ code, message: 'Refused.', ...(fields ? { fields } : {}) }),
+    })
+  })
+}
+
+function addUser(username: string, password: string) {
+  show(english)
+  typeInto(formInput(en.usersPage.username), username)
+  typeInto(formInput(en.usersPage.password), password)
+  submitAddUser()
+}
+
+test('a username Rust refuses is flagged at the username box, not the password box', async () => {
+  refuseAdd('validation', { username: ['Use 1 to 150 letters, numbers or @ . + - _.'] })
+  addUser('ali ahmed', 'a-good-password')
+
+  await vi.waitFor(() => expect(html).toContain('id="new-user-error"'))
+  expect(showsError(formInput(en.usersPage.username))).toBe(true)
+  expect(formInput(en.usersPage.username)?.props?.['aria-describedby']).toBe('new-user-error')
+  expect(showsError(formInput(en.usersPage.password))).toBe(false)
+  expect(formInput(en.usersPage.password)?.props?.['aria-describedby']).toBeUndefined()
+  expect(html).toContain(en.errors.validation)
+})
+
+test('a password Rust refuses is still flagged at the password box', async () => {
+  refuseAdd('validation', { password: ['Password must contain at least eight characters.'] })
+  addUser('ali', 'a-good-password')
+
+  await vi.waitFor(() => expect(html).toContain('id="new-user-error"'))
+  expect(showsError(formInput(en.usersPage.password))).toBe(true)
+  expect(showsError(formInput(en.usersPage.username))).toBe(false)
+})
+
+test('a refusal that names a field the form does not show keeps its place at the password box', async () => {
+  refuseAdd('validation', { shop_name: ['Shop name must contain 1 to 255 characters.'] })
+  addUser('ali', 'a-good-password')
+
+  await vi.waitFor(() => expect(html).toContain('id="new-user-error"'))
+  expect(showsError(formInput(en.usersPage.password))).toBe(true)
+  expect(showsError(formInput(en.usersPage.username))).toBe(false)
+})
+
+test('a name that is already taken is flagged at the username box', async () => {
+  refuseAdd('username_taken')
+  addUser('Omar', 'a-good-password')
+
+  await vi.waitFor(() => expect(html).toContain('id="new-user-error"'))
+  expect(showsError(formInput(en.usersPage.username))).toBe(true)
+  expect(showsError(formInput(en.usersPage.password))).toBe(false)
+  expect(html).toContain(en.errors.username_taken)
 })
 
 test('the actions, the confirm step and the refusals read in Arabic too', async () => {

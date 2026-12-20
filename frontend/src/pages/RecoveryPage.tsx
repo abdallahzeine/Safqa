@@ -64,7 +64,7 @@ export default function RecoveryPage() {
     clearError();
     try {
       await api.restoreApply({ candidate_id: picked.candidate_id, ...login });
-      if (picked.backup_created_at !== null) rememberRestored(picked.backup_created_at);
+      if (picked.backup_created_at !== null) rememberRestored(picked.backup_created_at, picked.time_zone);
     } catch (err) {
       const code = apiErrorCode(err);
       if (code === 'invalid_credentials' || code === 'validation') return code;

@@ -488,6 +488,8 @@ const candidate = z.strictObject({
   backup_created_at: utcMicrosSchema.nullable(),
   // A backup always has the shop's name; an old-database import has none (null).
   shop_name: text.nullable(),
+  // The backup's own time zone (an IANA name), for the "Restored to" note; an old-database import has none (null).
+  time_zone: text.nullable(),
   counts: z.record(text, count),
   anomalies: z.strictObject({ code: text, entity: text, id: nullableId }).array(),
   report_path: text,

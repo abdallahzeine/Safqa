@@ -7,11 +7,9 @@ import { useBanner } from '../components/useBanner';
 import RecoveryCodeNotice from '../components/RecoveryCodeNotice';
 import { Button, Field } from '../components/ui';
 import { useLanguage } from '../i18n/useLanguage';
-import { DEFAULT_TIME_ZONE } from '../settings/shopSettings';
-import { formatDateTime } from '../utils/dates';
 import { loginProblem, passwordErrorMessage } from '../utils/loginProblem';
 import { newPasswordProblem, recoveryFormProblem } from '../utils/passwordRules';
-import { takeRestored } from '../utils/restoredNotice';
+import { restoredTime, takeRestored } from '../utils/restoredNotice';
 
 function AuthCard({
   title,
@@ -175,8 +173,8 @@ export default function LoginPage({ forceChange = false }: { forceChange?: boole
   const { t } = useLanguage();
   const { login, changePassword } = useAuth();
   const { showError, clearError } = useBanner();
-  // The date of the backup the shop was just restored to. Read once here (reading clears it), kept until signing in.
-  const [restoredDate] = useState(takeRestored);
+  // The backup the shop was just restored to (its date and the restored shop's time zone). Read once here (reading clears it), kept until signing in.
+  const [restored] = useState(takeRestored);
   const [recovering, setRecovering] = useState(false);
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -298,7 +296,7 @@ export default function LoginPage({ forceChange = false }: { forceChange?: boole
   return (
     <AuthCard
       title={t.auth.login}
-      notice={restoredDate === null ? null : t.auth.restoredTo.replace('{date}', () => formatDateTime(restoredDate, DEFAULT_TIME_ZONE))}
+      notice={restored === null ? null : t.auth.restoredTo.replace('{date}', () => restoredTime(restored))}
       onSubmit={handleLogin}
       busy={busy}
       footer={

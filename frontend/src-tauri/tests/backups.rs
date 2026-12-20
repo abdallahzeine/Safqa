@@ -1080,6 +1080,51 @@ fn restore_preview_shows_the_same_date_name_and_counts_from_settings_first_open_
     );
 }
 
+fn backup_with_zone(zone: Option<&str>) -> (tempfile::TempDir, std::path::PathBuf) {
+    let mut shop = Shop::new();
+    if let Some(zone) = zone {
+        shop.call("settings_save", json!({"values": {"time_zone": zone}}))
+            .expect("settings_save");
+    }
+    let folder = tempfile::tempdir().expect("temp folder for the backup");
+    let file = folder.path().join("zone-backup.sqlite3");
+    shop.backup_to(&file).expect("backup_create");
+    (folder, file)
+}
+
+#[test]
+fn restore_preview_carries_the_time_zone_of_the_backup_not_of_the_shop_that_restores_it() {
+    let (_riyadh_folder, riyadh) = backup_with_zone(Some("Asia/Riyadh"));
+    let (_default_folder, default) = backup_with_zone(None);
+
+    // 1. Settings: a signed-in shop on another zone restores a Riyadh backup.
+    let mut london_shop = Shop::new();
+    london_shop
+        .call(
+            "settings_save",
+            json!({"values": {"time_zone": "Europe/London"}}),
+        )
+        .expect("settings_save");
+    let candidate = london_shop
+        .restore_prepare_from(&riyadh)
+        .expect("restore_prepare from settings");
+    assert_eq!(candidate["time_zone"], "Asia/Riyadh");
+
+    // 2. First open (no shop yet, so no settings at all to read a zone from).
+    let mut first_open_shop = Shop::empty();
+    assert_eq!(state(&mut first_open_shop), "first_run");
+    let candidate = first_open_shop
+        .restore_prepare_from(&riyadh)
+        .expect("restore_prepare from first open");
+    assert_eq!(candidate["time_zone"], "Asia/Riyadh");
+
+    // A backup whose shop never picked a zone restores to the default one.
+    let candidate = first_open_shop
+        .restore_prepare_from(&default)
+        .expect("restore_prepare of a backup with no zone");
+    assert_eq!(candidate["time_zone"], "Asia/Damascus");
+}
+
 #[test]
 fn restore_preview_does_not_count_a_cancelled_sales_debt_as_open() {
     let mut shop = Shop::new();

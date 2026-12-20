@@ -44,8 +44,8 @@ export default function UsersPage() {
 
   /**
    * Run a change, then refresh the user list and the log: the new row or the new state is the
-   * confirmation. A refusal of the add-user form's name or password (`atForm`) shows at that field,
-   * any other refusal in the red banner.
+   * confirmation. A refusal of the add-user form's name or password (`atForm`) shows at the field
+   * Rust named, any other refusal in the red banner.
    */
   async function run(action: () => Promise<unknown>, atForm = false) {
     setBusy(true);
@@ -58,12 +58,22 @@ export default function UsersPage() {
     } catch (err) {
       const code = apiErrorCode(err);
       if (atForm && code === 'username_taken') setCreateError({ field: 'username', message: errorMessage(err, t) });
-      else if (atForm && code === 'validation') setCreateError({ field: 'password', message: errorMessage(err, t) });
+      else if (atForm && code === 'validation') setCreateError({ field: refusedField(err), message: errorMessage(err, t) });
       else showError(refusalMessage(err));
       return false;
     } finally {
       setBusy(false);
     }
+  }
+
+  /**
+   * Which add-user box a `validation` refusal belongs to: the one Rust named in its `fields`. A refusal
+   * that names neither the username nor the password (a field the form does not show) stays at the
+   * password box.
+   */
+  function refusedField(err: unknown): 'username' | 'password' {
+    const fields = err instanceof DesktopInvokeError && err.failure.kind === 'backend' ? err.failure.error.fields : undefined;
+    return fields?.username !== undefined ? 'username' : 'password';
   }
 
   /**

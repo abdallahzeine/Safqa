@@ -90,8 +90,8 @@ export default function BackupPanel() {
       setWorking(null);
       return;
     }
-    // The login screen shows "Restored to …" once, with this backup's date.
-    if (picked.backup_created_at !== null) rememberRestored(picked.backup_created_at);
+    // The login screen shows "Restored to …" once, with this backup's date on the restored shop's clock.
+    if (picked.backup_created_at !== null) rememberRestored(picked.backup_created_at, picked.time_zone);
     setCandidate(null);
     setWorking(null);
     // The data set is new and every session is gone: this lands on the login screen.

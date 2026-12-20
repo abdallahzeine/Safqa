@@ -9,8 +9,8 @@ test('restored backup date appears once while the selected page persists until s
   vi.stubGlobal('sessionStorage', memoryStorage())
   const date = '2026-11-27T15:31:42.123000Z'
   savePage('history')
-  rememberRestored(date)
-  expect(takeRestored()).toBe(date)
+  rememberRestored(date, 'Asia/Riyadh')
+  expect(takeRestored()).toEqual({ date, timeZone: 'Asia/Riyadh' })
   expect(takeRestored()).toBeNull()
   expect(readSavedPage()).toBe('history')
   clearSavedPage()
@@ -20,7 +20,7 @@ test('restored backup date appears once while the selected page persists until s
 test('blocked session storage leaves no old page or restore notice to show', () => {
   vi.stubGlobal('sessionStorage', undefined)
   savePage('history')
-  rememberRestored('2026-11-27T15:31:42.123000Z')
+  rememberRestored('2026-11-27T15:31:42.123000Z', 'Asia/Riyadh')
   clearSavedPage()
   expect(readSavedPage()).toBeNull()
   expect(takeRestored()).toBeNull()

@@ -441,7 +441,8 @@
           ],
           "username": "sara"
         }
-      ]
+      ],
+      "time_zone": "Asia/Damascus"
     },
     "sale_cancel": {
       "duplicate": false,

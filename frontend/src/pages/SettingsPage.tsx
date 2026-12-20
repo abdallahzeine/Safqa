@@ -18,6 +18,9 @@ import { countSales } from '../settings/countSales';
 // The Save button sits in the bar at the bottom of the page, outside the form element, and points at it by this id.
 const FORM_ID = 'settings-form';
 
+// The most characters Rust saves for the receipt header or footer.
+const RECEIPT_TEXT_MAX = 2000;
+
 // Outer spaces never count. (Only fields the owner edited are cleaned, so an untouched form is never "changed".)
 function cleanEdits(edits: Partial<ShopSettings>): Partial<ShopSettings> {
   const clean = { ...edits };
@@ -154,11 +157,26 @@ export default function SettingsPage({ openPrinterSettings }: PrinterSettingsLin
 
           <Panel title={t.receipt.title}>
             <div className="grid gap-4 sm:grid-cols-2">
+              {/* A few lines (address, phone, return policy): Rust keeps the line breaks, up to 2000 characters, and the receipt prints each line. */}
               <Field label={t.forms.receiptHeader}>
-                <input type="text" className="input w-full" value={form.receiptHeader} onChange={(e) => edit({ receiptHeader: e.target.value })} maxLength={200} />
+                <textarea
+                  className="textarea w-full"
+                  aria-label={t.forms.receiptHeader}
+                  rows={3}
+                  value={form.receiptHeader}
+                  onChange={(e) => edit({ receiptHeader: e.target.value })}
+                  maxLength={RECEIPT_TEXT_MAX}
+                />
               </Field>
               <Field label={t.forms.receiptFooter}>
-                <input type="text" className="input w-full" value={form.receiptFooter} onChange={(e) => edit({ receiptFooter: e.target.value })} maxLength={200} />
+                <textarea
+                  className="textarea w-full"
+                  aria-label={t.forms.receiptFooter}
+                  rows={3}
+                  value={form.receiptFooter}
+                  onChange={(e) => edit({ receiptFooter: e.target.value })}
+                  maxLength={RECEIPT_TEXT_MAX}
+                />
               </Field>
             </div>
           </Panel>

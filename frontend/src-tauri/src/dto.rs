@@ -845,6 +845,10 @@ pub struct Candidate {
     pub backup_created_at: Option<UtcMicros>,
     /// The shop's name stored in the backup. A legacy import has none yet (null).
     pub shop_name: Option<String>,
+    /// The shop's time zone stored in the backup, as an IANA name ("Asia/Riyadh"), or the default
+    /// zone when the backup never picked one. The restore note shows the backup's time on that
+    /// clock. A legacy import has none (null).
+    pub time_zone: Option<String>,
     pub counts: BTreeMap<String, u64>,
     pub anomalies: Vec<Anomaly>,
     pub report_path: String,

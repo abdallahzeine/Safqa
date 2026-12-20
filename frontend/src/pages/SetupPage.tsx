@@ -186,7 +186,7 @@ export default function SetupPage() {
       if (kind === 'import') await api.importApply(input);
       else {
         await api.restoreApply(input);
-        if (picked.backup_created_at !== null) rememberRestored(picked.backup_created_at);
+        if (picked.backup_created_at !== null) rememberRestored(picked.backup_created_at, picked.time_zone);
       }
     } catch (err) {
       const code = apiErrorCode(err);

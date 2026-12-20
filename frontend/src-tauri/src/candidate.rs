@@ -532,6 +532,7 @@ fn build_legacy_import(
         schema_version: candidate.identity.schema_version,
         backup_created_at: None,
         shop_name: None,
+        time_zone: None,
         counts: imported
             .counts
             .into_iter()
@@ -808,6 +809,8 @@ pub fn prepare_restore_candidate(
     // The same read-only connection also reads the preview shown before the owner confirms.
     let (_guard, connection) = readonly(&candidate).map_err(|_| expired())?;
     let (shop_name, counts) = restore_preview(&connection)?;
+    // The backup's own zone (not this shop's), so the restore note shows its time on the right clock.
+    let time_zone = crate::settings::shop_zone(&connection).name().to_owned();
     let staff_changes = restore_staff_changes(store, &connection)?;
     connection.close().map_err(|_| expired())?;
     image_unchanged(&candidate).map_err(|_| expired())?;
@@ -829,6 +832,7 @@ pub fn prepare_restore_candidate(
         schema_version: candidate.identity.schema_version,
         backup_created_at: prepared.backup_created_at().copied(),
         shop_name,
+        time_zone: Some(time_zone),
         counts,
         anomalies: Vec::new(),
         report_path: String::new(),
