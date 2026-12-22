@@ -14,6 +14,7 @@ import { useLanguage } from '../i18n/useLanguage';
 import { useShopSettings } from '../settings/ShopSettingsProvider';
 import { formatDateTime } from '../utils/dates';
 import { wireToCents } from '../utils/money';
+import { netSalesParts } from '../utils/netSales';
 import { DEFAULT_PERIOD, type Period } from '../utils/period';
 import { reportLines, reportRequests } from '../utils/reports';
 
@@ -67,6 +68,8 @@ function ReportBody({ report }: { report: SalesReport }) {
     later: t.reports.payLater,
     collected: t.reports.collectedFromDebts,
   };
+  const reached = netSalesParts(report);
+  const partLabels = { sales: t.reports.totalRevenue, returns: t.reports.lessReturns };
   return (
     <div className="flex flex-col gap-6">
       {limits.length > 0 && (
@@ -76,10 +79,24 @@ function ReportBody({ report }: { report: SalesReport }) {
       )}
       <Stats>
         <Stat
+          title={t.returns.netSales}
+          value={<bdi>{money(report.net_sales)}</bdi>}
+          desc={reached.length > 0 && (
+            <span className="flex flex-wrap gap-x-2 whitespace-normal">
+              {reached.map(({ key, cents }) => (
+                <span key={key}>{partLabels[key]} <bdi>{moneyCents(cents)}</bdi></span>
+              ))}
+            </span>
+          )}
+          tone="text-primary"
+        />
+      </Stats>
+
+      <Stats>
+        <Stat
           title={t.reports.totalRevenue}
           value={money(report.summary.total_sales)}
           desc={report.period_label === 'shift' ? t.reports.shift : t.presets[report.period_label]}
-          tone="text-primary"
         />
         <Stat title={t.reports.totalOrders} value={report.summary.order_count} desc={`${t.reports.itemsSold}: ${report.summary.total_items_sold}`} />
         <Stat title={t.reports.averageOrder} value={money(report.summary.average_order)} tone="text-secondary" />
@@ -100,7 +117,6 @@ function ReportBody({ report }: { report: SalesReport }) {
           <Row label={t.returns.cash}>{money(report.returns.cash)}</Row>
           <Row label={t.returns.card}>{money(report.returns.card)}</Row>
           {wireToCents(report.returns.other) > 0 && <Row label={t.returns.other}>{money(report.returns.other)}</Row>}
-          <Row label={t.returns.netSales}>{money(report.net_sales)}</Row>
         </Panel>
       </div>
 

@@ -14,7 +14,7 @@ export interface ShopSettings {
   printerName: string
   paperWidth: '58' | '80'
   autoPrint: boolean
-  /** Minutes without activity before the till locks: 1 to 60. */
+  /** Minutes without activity before the till locks: 1 to 60, or 0 for never. */
   idleLockMinutes: number
   /** The one IANA zone every screen, receipt and report uses, such as "Asia/Damascus". */
   timeZone: string
@@ -31,9 +31,17 @@ function isLanguage(value: string | null | undefined): value is Language {
   return value === 'ar' || value === 'en'
 }
 
-// The same rule as Rust: whole minutes from 1 to 60 without a leading zero, else 10.
+const DEFAULT_IDLE_MINUTES = 10
+
+// The same rule as Rust: whole minutes from 0 (off) to 60 without a leading zero, else 10.
 function readIdleMinutes(value: string | undefined): number {
-  return value !== undefined && /^(?:[1-9]|[1-5]\d|60)$/.test(value) ? Number(value) : 10
+  return value !== undefined && /^(?:[1-5]?\d|60)$/.test(value) ? Number(value) : DEFAULT_IDLE_MINUTES
+}
+
+/** The minutes to offer when the owner turns the automatic lock on again. */
+export function minutesWhenOn(before: number | null, saved: number): number {
+  const usable = [before, saved].find(minutes => minutes !== null && Number.isInteger(minutes) && minutes >= 1 && minutes <= 60)
+  return usable ?? DEFAULT_IDLE_MINUTES
 }
 
 // A zone name this browser can format with. Rust has already checked it against its own list.

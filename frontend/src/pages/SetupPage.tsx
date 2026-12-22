@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { api, apiErrorCode } from '../api/client';
+import { api, apiErrorCode, backendError } from '../api/client';
 import { useAuth } from '../auth/AuthContext';
 import BootCard from '../components/BootCard';
 import CandidateConfirm from '../components/CandidateConfirm';
@@ -10,7 +10,7 @@ import { Button, Choice, Field } from '../components/ui';
 import { useFormat } from '../i18n/useFormat';
 import { useLanguage } from '../i18n/useLanguage';
 import { rememberRestored } from '../utils/restoredNotice';
-import { validateNewShop } from '../utils/setupForm';
+import { refusedSetupFields, validateNewShop } from '../utils/setupForm';
 import type { NewShopErrors } from '../utils/setupForm';
 
 type NewShopFields = { shopName: string; currency: string; username: string; password: string; confirm: string };
@@ -61,7 +61,9 @@ function NewShopForm({ onBack }: { onBack: () => void }) {
       const created = await api.setupCreate(result.input);
       setRecoveryCode(created.recovery_code);
     } catch (err) {
-      showError(formatError(err));
+      const refused = apiErrorCode(err) === 'validation' ? refusedSetupFields(backendError(err)?.fields) : {};
+      if (Object.keys(refused).length > 0) setErrors(refused);
+      else showError(formatError(err));
       // Someone already set the shop up: show where the app really is.
       if (apiErrorCode(err) === 'setup_already_completed') await refreshStatus();
     } finally {
@@ -124,7 +126,7 @@ function NewShopForm({ onBack }: { onBack: () => void }) {
             onChange={(e) => change({ password: e.target.value })}
             autoComplete="new-password"
           />
-          {errorText('password')}
+          {errorText('password') ?? <p className="text-sm opacity-70">{t.auth.passwordRule}</p>}
         </Field>
         <Field label={t.auth.confirmPassword}>
           <input

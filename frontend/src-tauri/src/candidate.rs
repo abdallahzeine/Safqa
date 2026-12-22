@@ -1262,6 +1262,8 @@ fn owner_decision(
     password: Option<&str>,
 ) -> Result<OwnerAuthorization> {
     let (username, password) = username.zip(password).ok_or_else(invalid_credentials)?;
+    // Typed as at sign-in, so it is tidied the same way.
+    let username = crate::auth::normalized_username(username);
     let owner = connection.query_row(
         "SELECT u.id,u.password_hash,u.is_active,u.is_superuser,p.role FROM users u JOIN user_profiles p ON p.user_id=u.id WHERE u.username=?1 COLLATE BINARY",
         [username], |row| Ok((row.get::<_,i64>(0)?,row.get::<_,String>(1)?,row.get::<_,bool>(2)?,row.get::<_,bool>(3)?,row.get::<_,String>(4)?)),

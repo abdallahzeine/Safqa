@@ -7,6 +7,7 @@ const ACTIVITY_EVENTS = ['pointerdown', 'pointermove', 'keydown', 'wheel', 'touc
 /**
  * While `active`, a key, click or touch at the till keeps it open; the shop's idle time with
  * none of them calls `lock`. Rust is told about the activity, because it locks on its own too.
+ * With an idle time of 0 the automatic lock is off.
  */
 export function useIdleLock(idleMinutes: number, active: boolean, lock: () => void): void {
   useEffect(() => {

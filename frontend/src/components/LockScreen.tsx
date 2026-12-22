@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { apiErrorCode } from '../api/client';
 import { useAuth } from '../auth/AuthContext';
 import { useFormat } from '../i18n/useFormat';
 import { useLanguage } from '../i18n/useLanguage';
@@ -24,7 +25,8 @@ export default function LockScreen() {
     try {
       await unlock(password);
     } catch (err) {
-      setError(formatError(err));
+      // The name is already on the screen, so only the password can be wrong.
+      setError(apiErrorCode(err) === 'invalid_credentials' ? t.auth.wrongPassword : formatError(err));
       setPassword('');
     } finally {
       setBusy(false);

@@ -207,7 +207,18 @@ fn samples() -> Value {
         None,
     );
     credit_sale["customer_id"] = target["debt"]["customer_id"].clone();
-    shop.call("sale_create", credit_sale).unwrap();
+    let credit_sale = shop.call("sale_create", credit_sale).unwrap();
+    // One of the three comes back, so the sample ledger has a partly returned sale.
+    shop.call(
+        "sale_return",
+        json!({
+            "id": credit_sale["sale"]["id"],
+            "lines": [{"item_id": credit_sale["sale"]["items"][0]["id"], "quantity": 1}],
+            "reason": "One too many",
+            "client_reference": "e3d91f7a-2c64-4b08-9a15-7f0c4d8b6e29"
+        }),
+    )
+    .unwrap();
     let ledger = shop
         .call(
             "customer_ledger",
@@ -242,6 +253,9 @@ fn samples() -> Value {
         .map(|entry| entry["items"].as_array().unwrap().len())
         .collect();
     assert_eq!(debt_items, [0, 1]);
+    assert!(ledger["entries"].as_array().unwrap().iter().any(|entry| {
+        entry["items"][0]["quantity"] == 3 && entry["items"][0]["returned_quantity"] == 1
+    }));
     let customers_list = shop
         .call("customers_list", json!({"search":"079"}))
         .unwrap();
@@ -365,6 +379,20 @@ fn samples() -> Value {
     let pending_operations_others = till.call("pending_operations_others", json!({})).unwrap();
     assert_eq!(pending_operations_others, true);
 
+    // A cashier who closes the drawer: their shift list and their close-out.
+    till.login("sara", "password2");
+    let drawer = register_open["session"]["id"].clone();
+    till.call(
+        "register_close",
+        json!({"id": drawer, "counted_total": "73.00"}),
+    )
+    .unwrap();
+    let register_sessions = till.call("register_sessions", json!({})).unwrap();
+    assert_eq!(register_sessions.as_array().unwrap().len(), 1);
+    let cashier_closeout = till
+        .call("document_image", json!({"kind": "closeout", "id": drawer}))
+        .unwrap();
+
     let mut fresh = Shop::empty();
     let mut setup_create = fresh.call("setup_create", common::setup_input()).unwrap();
     setup_create["dataset_epoch"] = json!(DATASET_EPOCH);
@@ -385,6 +413,7 @@ fn samples() -> Value {
             "debt_create": debt_create,
             "debt_payment_create": debt_payment_create,
             "cash_movement_create": cash_movement_create,
+            "register_sessions": register_sessions,
             "backup_location_get": backup_location_get,
             "backup_location_set": backup_location_set,
             "restore_prepare": restore_prepare,
@@ -410,6 +439,8 @@ fn samples() -> Value {
             "customer_ledger": ledger,
         },
         "errors": [cash_short, credit_limit, session_locked, too_many_attempts],
+        // `outputs` holds one sample a command, under its name. A second one goes here.
+        "as_cashier": {"document_image": cashier_closeout},
     })
 }
 

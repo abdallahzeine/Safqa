@@ -54,6 +54,12 @@ impl Default for ShopSettings {
 }
 
 impl ShopSettings {
+    /// How long the till may sit idle before it locks, in microseconds. `None` when the owner
+    /// turned the automatic lock off.
+    pub(crate) fn idle_limit_micros(&self) -> Option<i64> {
+        (self.idle_lock_minutes > 0).then(|| self.idle_lock_minutes * 60 * 1_000_000)
+    }
+
     /// Whether a valid value for `key` is saved, rather than its default standing in.
     pub(crate) fn is_saved(&self, key: &str) -> bool {
         self.saved.iter().any(|saved| saved == key)
@@ -264,13 +270,14 @@ fn validated_value(key: &str, value: &str) -> Result<String> {
         }
         // The roll's width in millimetres.
         "paper_width" if matches!(value, "58" | "80") => Ok(value.to_owned()),
-        // Whole minutes without a leading zero, 1 to 60.
+        // Whole minutes without a leading zero, 1 to 60. "0" turns the automatic lock off.
         "idle_lock_minutes"
-            if !value.starts_with('0')
-                && value.bytes().all(|b| b.is_ascii_digit())
-                && value
-                    .parse::<u8>()
-                    .is_ok_and(|minutes| (1..=60).contains(&minutes)) =>
+            if value == "0"
+                || !value.starts_with('0')
+                    && value.bytes().all(|b| b.is_ascii_digit())
+                    && value
+                        .parse::<u8>()
+                        .is_ok_and(|minutes| (1..=60).contains(&minutes)) =>
         {
             Ok(value.to_owned())
         }
@@ -395,7 +402,8 @@ mod tests {
             ("printer_name", "bell\u{7}".to_owned()),
             ("printer_name", long(256)),
             ("paper_width", "70".to_owned()),
-            ("idle_lock_minutes", "0".to_owned()),
+            ("idle_lock_minutes", "00".to_owned()),
+            ("idle_lock_minutes", "".to_owned()),
             ("idle_lock_minutes", "61".to_owned()),
             ("idle_lock_minutes", "05".to_owned()),
             ("idle_lock_minutes", "-5".to_owned()),
@@ -429,6 +437,18 @@ mod tests {
         assert_eq!(settings.paper_width, "58");
         assert!(settings.is_saved("language"));
         assert!(!settings.is_saved("idle_lock_minutes"));
+    }
+
+    #[test]
+    fn zero_idle_minutes_means_no_idle_limit() {
+        let settings = load(&shop_with(&[("idle_lock_minutes", "0")])).expect("load");
+
+        assert!(settings.is_saved("idle_lock_minutes"));
+        assert_eq!(settings.idle_limit_micros(), None);
+        assert_eq!(
+            ShopSettings::default().idle_limit_micros(),
+            Some(600_000_000)
+        );
     }
 
     #[test]

@@ -12,6 +12,7 @@ import { useShopSettings } from '../settings/ShopSettingsProvider';
 import { auditReason, auditSentence } from '../utils/auditSentence';
 import { auditRequest } from '../utils/auditRequest';
 import { formatDateTime } from '../utils/dates';
+import { MIN_PASSWORD_CHARACTERS } from '../utils/passwordRules';
 
 type Role = PosUser['role'];
 
@@ -59,7 +60,10 @@ export default function UsersPage() {
     } catch (err) {
       const code = apiErrorCode(err);
       if (atForm && code === 'username_taken') setCreateError({ field: 'username', message: formatError(err) });
-      else if (atForm && code === 'validation') setCreateError({ field: refusedField(err), message: formatError(err) });
+      else if (atForm && code === 'validation') {
+        const field = refusedField(err);
+        setCreateError({ field, message: field === 'username' ? t.setup.errors.bad_username : formatError(err) });
+      }
       else showError(refusalMessage(err));
       return false;
     } finally {
@@ -100,7 +104,7 @@ export default function UsersPage() {
       setCreateError({ field: 'username', message: t.auth.needUsername });
       return;
     }
-    if (form.password === '' || [...form.password].length < 8) {
+    if ([...form.password].length < MIN_PASSWORD_CHARACTERS) {
       setCreateError({ field: 'password', message: form.password === '' ? t.auth.needPassword : t.auth.passwordTooShort });
       return;
     }
@@ -140,7 +144,7 @@ export default function UsersPage() {
   async function handleReset(e: React.FormEvent) {
     e.preventDefault();
     if (!resetUser || busy) return;
-    if (resetPw === '' || [...resetPw].length < 8) {
+    if ([...resetPw].length < MIN_PASSWORD_CHARACTERS) {
       setResetError(resetPw === '' ? t.auth.needPassword : t.auth.passwordTooShort);
       return;
     }
@@ -190,9 +194,9 @@ export default function UsersPage() {
             aria-label={t.usersPage.password}
             value={form.password}
             required
-            minLength={8}
+            minLength={MIN_PASSWORD_CHARACTERS}
             aria-invalid={createError?.field === 'password'}
-            aria-describedby={createError?.field === 'password' ? 'new-user-error' : undefined}
+            aria-describedby={createError === null ? 'new-password-rule' : createError.field === 'password' ? 'new-user-error' : undefined}
             onChange={(e) => editForm({ password: e.target.value })}
           />
           <select className="select join-item w-full sm:w-44 sm:shrink-0" aria-label={t.usersPage.role} value={form.role} onChange={(e) => editForm({ role: e.target.value === 'admin' ? 'admin' : 'user' })}>
@@ -203,10 +207,12 @@ export default function UsersPage() {
             {t.usersPage.addUser}
           </Button>
         </form>
-        {createError && (
+        {createError ? (
           <p id="new-user-error" role="alert" className="text-sm text-error">
             {createError.message}
           </p>
+        ) : (
+          <p id="new-password-rule" className="text-sm opacity-70">{t.auth.passwordRule}</p>
         )}
         <Async
           loading={users.loading}
@@ -378,19 +384,21 @@ export default function UsersPage() {
               aria-label={t.usersPage.newPassword}
               value={resetPw}
               required
-              minLength={8}
+              minLength={MIN_PASSWORD_CHARACTERS}
               autoFocus
               aria-invalid={resetError !== null}
-              aria-describedby={resetError !== null ? 'reset-password-error' : undefined}
+              aria-describedby={resetError !== null ? 'reset-password-error' : 'reset-password-rule'}
               onChange={(e) => {
                 setResetPw(e.target.value);
                 setResetError(null);
               }}
             />
-            {resetError !== null && (
+            {resetError !== null ? (
               <p id="reset-password-error" role="alert" className="mt-1 text-sm text-error">
                 {resetError}
               </p>
+            ) : (
+              <p id="reset-password-rule" className="mt-1 text-sm opacity-70">{t.auth.passwordRule}</p>
             )}
             <div className="modal-action">
               <button type="button" className="btn" onClick={() => setResetUser(null)}>

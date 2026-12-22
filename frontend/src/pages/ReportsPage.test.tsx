@@ -163,3 +163,41 @@ test('a day with nothing in it still says there is nothing', () => {
 
   expect(page(english, empty)).toContain(en.reports.noData)
 })
+
+// What a person reads: the markup removed and the spaces squeezed.
+const words = (html: string) => html.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ')
+const busy = {
+  ...tuesday,
+  summary: { ...tuesday.summary, total_sales: '500.00', order_count: 4, average_order: '125.00', total_items_sold: 6 },
+  cancelled: { count: 1, total: '80.00' },
+  returns: { ...tuesday.returns, total: '120.00', cash: '120.00' },
+  net_sales: '380.00',
+  by_cashier: [],
+}
+
+test('net sales comes first, with how it is reached under it', () => {
+  const text = words(page(english, busy))
+
+  // The cancelled orders are not in total sales, so they are not taken off a second time.
+  expect(text).toContain('Net sales 380.00 USD Total sales revenue 500.00 USD less returns and cancellations 120.00 USD')
+  expect(text.indexOf('Net sales')).toBeLessThan(text.indexOf(en.reports.totalRevenue))
+  // Said once, not again in the returns panel.
+  expect(text.split('Net sales')).toHaveLength(2)
+  expect(text).toContain('Total orders 4')
+})
+
+test('with nothing taken off there is no sum under net sales', () => {
+  const clean = { ...busy, returns: { ...tuesday.returns, count: 0, total: '0.00', cash: '0.00' }, net_sales: '500.00' }
+
+  expect(words(page(english, clean))).not.toContain('less returns')
+})
+
+test('net sales below zero keeps its sign, isolated from the Arabic around it', () => {
+  expect(page(english)).toContain('<bdi>-100.00 USD</bdi>')
+
+  const text = words(page(arabic))
+  expect(text).toContain('صافي المبيعات')
+  // Nothing was sold that day, so only what was taken off is listed.
+  expect(text).toContain('ناقص المرتجعات والإلغاءات')
+  expect(text).not.toMatch(/إجمالي المبيعات [^ ]+ USD ناقص/)
+})

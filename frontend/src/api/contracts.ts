@@ -258,6 +258,16 @@ const outstanding = z.strictObject({
   total_outstanding: wireMoneySchema,
   count,
 })
+// One line of the sale behind a debt. `line_total` is before returns.
+const ledgerItem = z.strictObject({
+  id: idSchema,
+  product_name: text,
+  variant_name: text,
+  unit_price: storedMoney,
+  quantity,
+  returned_quantity: z.int().nonnegative(),
+  line_total: storedMoney,
+}).refine(item => item.returned_quantity <= item.quantity, 'More returned than sold')
 const ledgerRow = z.strictObject({ id: idSchema, amount: storedMoney, occurred_at: utcMicrosSchema })
 const ledgerEntry = z.discriminatedUnion('kind', [
   ledgerRow.extend({
@@ -268,7 +278,7 @@ const ledgerEntry = z.discriminatedUnion('kind', [
     order_number: orderNumber.nullable(),
     notes: text,
     // The items of the sale this debt came from, in item order. Empty for a debt with no sale.
-    items: saleItem.array(),
+    items: ledgerItem.array(),
   }),
   ledgerRow.extend({
     kind: z.literal('payment'),
@@ -653,8 +663,8 @@ const settingsSave = z.strictObject({
     // Empty means the Windows default printer. The paper is 58 or 80 mm wide.
     printer_name: text.optional(),
     paper_width: z.enum(['58', '80']).optional(),
-    // Whole minutes, 1 to 60.
-    idle_lock_minutes: text.regex(/^(?:[1-9]|[1-5]\d|60)$/).optional(),
+    // Whole minutes, 1 to 60, or 0 for no automatic lock.
+    idle_lock_minutes: text.regex(/^(?:[1-5]?\d|60)$/).optional(),
     // An IANA zone name, such as "Asia/Damascus". Rust checks the name against its own list.
     time_zone: text.optional(),
     day_ends_at: text.regex(dayEndPattern).optional(),
@@ -988,6 +998,7 @@ export type Debt = z.infer<typeof debt>
 export type DebtPaymentCreated = z.infer<typeof debtPaymentCreated>
 export type CustomerPaymentCreated = z.infer<typeof customerPaymentCreated>
 export type LedgerEntry = z.infer<typeof ledgerEntry>
+export type LedgerItem = z.infer<typeof ledgerItem>
 export type CustomerLedger = z.infer<typeof customerLedger>
 export type UnifiedPayment = z.infer<typeof unifiedPayment>
 export type RegisterSession = z.infer<typeof registerSession>

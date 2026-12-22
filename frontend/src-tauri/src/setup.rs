@@ -3,6 +3,7 @@
 #![cfg(windows)]
 
 use crate::{
+    auth::normalized_username,
     db::{self, Identity, Paths},
     dto::{Language, RecoveryReason, SetupCreate, SetupCreated},
     error::{ApiError, Result},
@@ -276,18 +277,22 @@ impl Storage {
 }
 
 struct Input<'a> {
-    username: &'a str,
+    username: String,
     shop_name: &'a str,
     language: &'static str,
     currency: String,
 }
 
-pub(crate) fn validated_username(username: &str) -> Result<&str> {
-    let username = username.trim();
-    if !(1..=150).contains(&username.chars().count()) || !username.chars().all(username_character) {
+pub(crate) fn validated_username(username: &str) -> Result<String> {
+    let username = normalized_username(username);
+    if !(1..=150).contains(&username.chars().count())
+        || !username
+            .chars()
+            .all(|character| character == ' ' || username_character(character))
+    {
         return Err(ApiError::validation(
             "username",
-            "Use 1 to 150 letters, numbers or @ . + - _.",
+            "Use 1 to 150 letters, numbers, spaces or @ . + - _.",
         ));
     }
     Ok(username)

@@ -87,6 +87,7 @@ export interface Strings {
     closeSidebar: string;
     switchToEnglish: string;
     switchToArabic: string;
+    lockNow: string;
   };
   navGroups: Record<NavGroup, string>;
   dashboard: {
@@ -200,6 +201,8 @@ export interface Strings {
     quantity: string;
     revenue: string;
     totalRevenue: string;
+    /** After total sales, in the line that shows how net sales is reached. */
+    lessReturns: string;
     totalOrders: string;
     itemsSold: string;
     paymentBreakdown: string;
@@ -312,6 +315,8 @@ export interface Strings {
     forceChangeNotice: string;
     loginFailed: string;
     passwordTooShort: string;
+    /** The quiet line under every box where a new password is typed. */
+    passwordRule: string;
     passwordsMismatch: string;
     /** Shown once on the login screen after a restore. Placeholder: {date} (the backup's date). */
     restoredTo: string;
@@ -330,6 +335,7 @@ export interface Strings {
     lockedTitle: string;
     /** Placeholder: {username}. */
     lockedHint: string;
+    wrongPassword: string;
     unlock: string;
     switchUser: string;
   };
@@ -474,8 +480,10 @@ export interface Strings {
     currencyWarning: string;
     currencyConfirm: string;
     idleTitle: string;
+    idleSwitch: string;
     idleLabel: string;
     idleHint: string;
+    idleOffWarning: string;
     timeTitle: string;
     timeZoneLabel: string;
     timeZoneHint: string;
@@ -502,6 +510,8 @@ export interface Strings {
     forceDeleteConfirm: string;
     variants: string;
     addVariant: string;
+    /** Under the sizes heading of the product form. */
+    sizeHint: string;
     needsSizeToTurnOn: string;
   };
   /** The product form: field errors and the "sold before" questions. */
@@ -615,6 +625,11 @@ export interface Strings {
     printReceipt: string;
     moveSearchHint: string;
     clearedByReturn: string;
+    /** Before what is still owed on one debt, and before its original amount when the two differ. */
+    left: string;
+    ofAmount: string;
+    /** Before how many of a line of goods came back. */
+    returnedSome: string;
   };
   payments: {
     kindSale: string;
@@ -644,7 +659,6 @@ export interface Strings {
     printClose: string;
     history: string;
     movements: string;
-    openMovementsHidden: string;
     openNote: string;
     closeNote: string;
     confirmClose: string;
@@ -680,6 +694,14 @@ export interface Strings {
     expectedNow: string;
     cashOutNote: string;
     printOpenReport: string;
+    openingMissing: string;
+    openingSame: string;
+    openingShort: string;
+    openingOver: string;
+    closeSame: string;
+    closeShort: string;
+    closeOver: string;
+    cashInDone: string;
   };
   receipt: {
     title: string;
@@ -758,7 +780,17 @@ export interface Strings {
     restoreHint: string;
     restoreWarning: string;
     /** One message per problem `validateNewShop` can report. */
-    errors: { required: string; invalid: string; too_short: string; mismatch: string };
+    errors: {
+      required: string;
+      invalid: string;
+      too_short: string;
+      mismatch: string;
+      /** The next four are the core's refusals; the users page says `bad_username` too. */
+      bad_username: string;
+      shop_name_long: string;
+      currency_long: string;
+      password_long: string;
+    };
   };
   /** What a chosen old-data or backup file contains (shared by setup, recovery and the backup panel). */
   candidate: {

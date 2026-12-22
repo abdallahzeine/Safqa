@@ -282,18 +282,24 @@ pub fn close(store: &Store, session_id: &str, input: &RegisterClose) -> Result<R
     let id = input.id.value();
     let note = input.note.trim();
     let counted = input.counted_total;
-    let (preflight, _) =
-        store.authorized_transaction(session_id, TransactionBehavior::Deferred, Gate::Staff)?;
-    let target = check_close(&preflight, id, counted, note)?;
+    let (preflight, actor) = store.authorized_transaction_with_actor(
+        session_id,
+        TransactionBehavior::Deferred,
+        Gate::Staff,
+    )?;
+    let target = check_close(&preflight, &actor, id, counted, note)?;
     preflight.commit()?;
     if let CloseTarget::Replay(replay) = target {
         return Ok(replay);
     }
 
     daily_backup_warning(store)?;
-    let (transaction, actor) =
-        store.authorized_transaction(session_id, TransactionBehavior::Immediate, Gate::Staff)?;
-    let session = match check_close(&transaction, id, counted, note)? {
+    let (transaction, actor) = store.authorized_transaction_with_actor(
+        session_id,
+        TransactionBehavior::Immediate,
+        Gate::Staff,
+    )?;
+    let session = match check_close(&transaction, &actor, id, counted, note)? {
         CloseTarget::Open(session) => session,
         CloseTarget::Replay(replay) => {
             transaction.commit()?;
@@ -320,7 +326,7 @@ pub fn close(store: &Store, session_id: &str, input: &RegisterClose) -> Result<R
             counted.cents(),
             difference,
             closed_at.value(),
-            actor.value(),
+            actor.id.value(),
             note,
             id
         ],
@@ -338,7 +344,7 @@ pub fn close(store: &Store, session_id: &str, input: &RegisterClose) -> Result<R
     if transaction.execute(
         "INSERT INTO audit_log(user_id, action, entity_type, entity_id, occurred_at, details_json)
          VALUES(?1, 'update', 'register_session', ?2, ?3, ?4)",
-        params![actor.value(), id, now.value(), details],
+        params![actor.id.value(), id, now.value(), details],
     )? != 1
     {
         return Err(storage_error());
@@ -385,6 +391,7 @@ enum CloseTarget {
 
 fn check_close(
     transaction: &Transaction<'_>,
+    actor: &PosUser,
     id: i64,
     counted: Money,
     note: &str,
@@ -392,7 +399,12 @@ fn check_close(
     let session = session_by_id(transaction, id)?
         .ok_or_else(|| ApiError::new("not_found", "Cash session was not found."))?;
     if matches!(session.status, RegisterStatus::Closed) {
-        if session.closing_count != Some(counted) || session.closing_note.trim() != note {
+        // The answer holds what the drawer should have had, so only the owner and the person who
+        // closed it get it again. Anyone else is refused alike, whether or not the count matches.
+        if !(actor.is_admin || session.closed_by == Some(actor.id))
+            || session.closing_count != Some(counted)
+            || session.closing_note.trim() != note
+        {
             return Err(ApiError::new(
                 "register_closed",
                 "The cash session is closed.",
@@ -768,18 +780,40 @@ pub(crate) fn session_with_summary(
     Ok(Some((session, summary)))
 }
 
+/// The one past shift a cashier may see: the latest closed shift in the shop, and only when this
+/// cashier closed it. The shift list and the close-out document both ask here.
+pub(crate) fn cashier_session(
+    transaction: &Transaction<'_>,
+    cashier: Id,
+) -> Result<Option<RegisterSession>> {
+    let latest = transaction
+        .query_row(
+            &format!("{SESSION_SELECT} WHERE s.status = 'closed' ORDER BY s.id DESC LIMIT 1"),
+            [],
+            |row| Ok(project_session(row)),
+        )
+        .optional()?
+        .transpose()?;
+    Ok(latest.filter(|session| session.closed_by == Some(cashier)))
+}
+
 // Newest first by shift number, not by the PC clock: shifts run one at a time, so the highest id is
 // the latest shift whatever the clock said when it opened (see `last_counted_total`).
 pub fn sessions(store: &Store, session_id: &str) -> Result<Vec<RegisterSession>> {
-    let (transaction, _) =
-        store.authorized_transaction(session_id, TransactionBehavior::Deferred, Gate::Staff)?;
+    let (transaction, actor) = store.authorized_transaction_with_actor(
+        session_id,
+        TransactionBehavior::Deferred,
+        Gate::Staff,
+    )?;
     let mut sessions = Vec::new();
-    {
+    if actor.is_admin {
         let mut statement = transaction.prepare(&format!("{SESSION_SELECT} ORDER BY s.id DESC"))?;
         let mut rows = statement.query([])?;
         while let Some(row) = rows.next()? {
             sessions.push(project_session(row)?);
         }
+    } else {
+        sessions.extend(cashier_session(&transaction, actor.id)?);
     }
     transaction.commit()?;
     Ok(sessions)
@@ -790,30 +824,16 @@ pub fn movements(
     session_id: &str,
     filter: &MovementFilter,
 ) -> Result<Vec<RegisterMovement>> {
-    let (transaction, actor) = store.authorized_transaction_with_actor(
-        session_id,
-        TransactionBehavior::Deferred,
-        Gate::Staff,
-    )?;
+    // Owner only: the movements of a shift add up to what its drawer should hold.
+    let (transaction, _) =
+        store.authorized_transaction(session_id, TransactionBehavior::Deferred, Gate::Admin)?;
     let shift_id = filter.session.map(Id::value);
-    let query = match (actor.is_admin, shift_id.is_some()) {
-        (true, true) => {
-            format!(
-                "{MOVEMENT_SELECT} WHERE m.session_id = ?1 ORDER BY m.occurred_at DESC, m.id DESC"
-            )
-        }
-        (true, false) => format!("{MOVEMENT_SELECT} ORDER BY m.occurred_at DESC, m.id DESC"),
-        (false, true) => format!(
-            "{MOVEMENT_SELECT} JOIN register_sessions s ON s.id = m.session_id \
-             WHERE m.session_id = ?1 AND s.status = 'closed' \
-             ORDER BY m.occurred_at DESC, m.id DESC"
-        ),
-        (false, false) => format!(
-            "{MOVEMENT_SELECT} JOIN register_sessions s ON s.id = m.session_id \
-             WHERE s.status = 'closed' \
-             ORDER BY m.occurred_at DESC, m.id DESC"
-        ),
+    let filtered = if shift_id.is_some() {
+        "WHERE m.session_id = ?1"
+    } else {
+        ""
     };
+    let query = format!("{MOVEMENT_SELECT} {filtered} ORDER BY m.occurred_at DESC, m.id DESC");
     let mut movements = Vec::new();
     {
         let mut statement = transaction.prepare(&query)?;

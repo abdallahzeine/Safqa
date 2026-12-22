@@ -355,4 +355,15 @@ fn a_closed_drawers_closeout_whose_total_no_longer_matches_is_logged_and_keeps_t
             "detail": format!("session={drawer} saved=12.35 recomputed=13.35")
         }])
     );
+
+    // The amounts are what a drawer should have held, which a cashier is not told.
+    shop.add_cashier("sara");
+    shop.login("sara", "password2");
+    assert_eq!(
+        list(&mut shop, json!({})),
+        json!([{
+            "at_utc": NOW, "kind": "register_receipt", "code": "closed_expected_mismatch",
+            "detail": ""
+        }])
+    );
 }

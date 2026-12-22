@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { validateNewShop } from './setupForm'
+import { refusedSetupFields, validateNewShop } from './setupForm'
 
 test('an Arabic shop name is trimmed and the owner password is preserved verbatim', () => {
   const password = ' باب𐩠12 '
@@ -41,4 +41,17 @@ test('setup reports every invalid field and counts password characters without s
       confirm: 'mismatch',
     },
   })
+})
+
+test('a field the core refuses maps to the reason for that box', () => {
+  expect(refusedSetupFields({ username: ['x'] })).toEqual({ username: 'bad_username' })
+  expect(refusedSetupFields({ shop_name: ['x'] })).toEqual({ shopName: 'shop_name_long' })
+  expect(refusedSetupFields({ currency: ['x'] })).toEqual({ currency: 'currency_long' })
+  expect(refusedSetupFields({ password: ['x'] })).toEqual({ password: 'password_long' })
+  expect(refusedSetupFields({ language: ['x'] })).toEqual({ language: 'invalid' })
+})
+
+test('a refusal that names no box of the form marks nothing', () => {
+  expect(refusedSetupFields({ input: ['x'] })).toEqual({})
+  expect(refusedSetupFields(undefined)).toEqual({})
 })

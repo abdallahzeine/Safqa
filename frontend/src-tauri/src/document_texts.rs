@@ -48,6 +48,8 @@ pub struct Texts {
     /// the order number on the statement).
     pub debt_return: &'static str,
     pub debt_cancelled_sale: &'static str,
+    /// Beside an item on the statement, followed by ": " and how many of it were returned.
+    pub came_back: &'static str,
     pub total_debts: &'static str,
     pub total_paid: &'static str,
     pub total_returned: &'static str,
@@ -146,6 +148,7 @@ static EN: Texts = Texts {
     payment: "Payment",
     debt_return: "Return",
     debt_cancelled_sale: "Cancelled sale",
+    came_back: "Returned",
     total_debts: "Total debts",
     total_paid: "Total paid",
     total_returned: "Total returned",
@@ -232,6 +235,7 @@ static AR: Texts = Texts {
     payment: "دفعة",
     debt_return: "مرتجع",
     debt_cancelled_sale: "بيع ملغى",
+    came_back: "المرتجع",
     total_debts: "إجمالي الديون",
     total_paid: "إجمالي المدفوع",
     total_returned: "إجمالي المرتجع",

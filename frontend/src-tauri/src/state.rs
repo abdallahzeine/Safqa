@@ -330,7 +330,9 @@ impl Store {
             .as_ref()
             .ok_or_else(ApiError::internal)?
             .connection;
-        let limit = crate::settings::load(connection)?.idle_lock_minutes * 60 * 1_000_000;
+        let Some(limit) = crate::settings::load(connection)?.idle_limit_micros() else {
+            return Ok(false);
+        };
         if UtcMicros::now().value().saturating_sub(session.last_active) >= limit {
             self.session.set(Some(Session {
                 locked: true,

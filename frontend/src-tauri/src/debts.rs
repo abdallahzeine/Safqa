@@ -8,7 +8,7 @@ use rusqlite::{Row, Statement, Transaction, TransactionBehavior, params};
 use crate::{
     dto::{
         ById, Customer, CustomerLedger, Debt, DebtFilter, DebtPayment, DebtStatus, Empty, Id,
-        LedgerEntry, MAX_SAFE_ID, Method, Outstanding, Page, Paging, SaleItem,
+        LedgerEntry, LedgerItem, MAX_SAFE_ID, Method, Outstanding, Page, Paging,
     },
     error::{ApiError, Result},
     money::{Money, format_cents},
@@ -161,24 +161,50 @@ pub fn customer_ledger(
     Ok(ledger)
 }
 
-// Each debt that came from a sale gets that sale's items, so the customer panel needs no list
-// of every sale. One query reads the items of all the customer's sales. The statement does not
-// read the items, so it does not call this.
-fn attach_sale_items(transaction: &Transaction<'_>, ledger: &mut CustomerLedger) -> Result<()> {
+// Each debt that came from a sale gets that sale's items, for the customer panel, which then
+// needs no list of every sale, and for the statement. One query reads the items of all the
+// customer's sales and how many of each came back.
+pub(crate) fn attach_sale_items(
+    transaction: &Transaction<'_>,
+    ledger: &mut CustomerLedger,
+) -> Result<()> {
     let Some(customer) = ledger.customer_id else {
         return Ok(());
     };
-    let mut by_sale: HashMap<i64, Vec<SaleItem>> = HashMap::new();
+    let mut by_sale: HashMap<i64, Vec<LedgerItem>> = HashMap::new();
     {
+        // The old shop could cancel a sale without saving return lines, so a cancelled sale has
+        // all of it back whatever the lines say.
+        let sales = "SELECT sale_id FROM debts WHERE customer_id=?1 AND sale_id IS NOT NULL";
         let mut statement = transaction.prepare(&format!(
-            "{SALE_ITEMS}
-             WHERE sale_id IN (SELECT sale_id FROM debts WHERE customer_id=?1 AND sale_id IS NOT NULL)
-             ORDER BY sale_id, id"
+            "SELECT item.*,
+                 CASE WHEN EXISTS(SELECT 1 FROM sales s WHERE s.id=item.sale_id AND s.is_cancelled=1)
+                      THEN item.quantity ELSE COALESCE(back.quantity, 0) END
+             FROM ({SALE_ITEMS} WHERE sale_id IN ({sales})) AS item
+             LEFT JOIN (SELECT l.item_id, SUM(l.quantity) AS quantity
+                 FROM sale_returns r JOIN sale_return_lines l ON l.return_id=r.id
+                 WHERE r.sale_id IN ({sales}) GROUP BY l.item_id) AS back ON back.item_id=item.id
+             ORDER BY item.sale_id, item.id"
         ))?;
         let mut rows = statement.query([customer.value()])?;
         while let Some(row) = rows.next()? {
             let item = read_item(row)?;
-            by_sale.entry(item.sale.value()).or_default().push(item);
+            let returned_quantity: u32 = row.get(9)?;
+            if returned_quantity > item.quantity {
+                return Err(storage_error());
+            }
+            by_sale
+                .entry(item.sale.value())
+                .or_default()
+                .push(LedgerItem {
+                    id: item.id,
+                    product_name: item.product_name,
+                    variant_name: item.variant_name,
+                    unit_price: item.unit_price,
+                    quantity: item.quantity,
+                    returned_quantity,
+                    line_total: item.line_total,
+                });
         }
     }
     for entry in &mut ledger.entries {

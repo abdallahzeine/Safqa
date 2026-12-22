@@ -352,7 +352,7 @@ export default function ProductsPage() {
                 {formMessage.text}
               </Banner>
             )}
-            <Field label={t.forms.name} hint={nameMessage && <span className="text-error">{nameMessage}</span>}>
+            <Field label={t.forms.name} hint={nameMessage && <span className="whitespace-normal wrap-anywhere text-error">{nameMessage}</span>}>
               <input
                 type="text"
                 className={`input w-full ${nameMessage ? 'input-error' : ''}`}
@@ -375,6 +375,7 @@ export default function ProductsPage() {
                   + {t.products.addVariant}
                 </button>
               </div>
+              <p className="mb-1 text-xs wrap-anywhere opacity-70">{t.products.sizeHint}</p>
               <ul className="divide-y divide-base-300 rounded-box border border-base-300 bg-base-100">
                 {form.variants.map((row, index) => {
                   const nameError = errors[`variants.${index}.name`];
@@ -394,7 +395,7 @@ export default function ProductsPage() {
                         />
                         {/* A size hidden because it was sold before keeps its place, marked as turned off. */}
                         {!row.is_active && <span className="badge badge-ghost badge-sm self-start">{t.productForm.sizeOff}</span>}
-                        {nameError && <span className="text-xs text-error">{errorText(nameError)}</span>}
+                        {nameError && <span className="text-xs wrap-anywhere text-error">{errorText(nameError)}</span>}
                       </div>
                       <div className="flex w-28 shrink-0 flex-col gap-1">
                         <input
@@ -407,7 +408,7 @@ export default function ProductsPage() {
                           aria-label={t.forms.price}
                           aria-invalid={priceError !== undefined}
                         />
-                        {priceError && <span className="text-xs text-error">{errorText(priceError)}</span>}
+                        {priceError && <span className="text-xs break-words text-error">{errorText(priceError)}</span>}
                       </div>
                       <input
                         type="checkbox"

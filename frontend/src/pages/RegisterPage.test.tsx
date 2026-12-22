@@ -17,6 +17,11 @@ const shown = vi.hoisted(() => ({
   movements: [] as unknown[],
   // The functions the page gave `useLoad` for the drawer (not for the movements).
   loads: [] as Array<() => Promise<unknown>>,
+  // The ones it gave for the movements, the movement questions it asked, and the toasts it showed.
+  movementLoads: [] as Array<() => Promise<unknown>>,
+  askedMovements: undefined as unknown as (session: number) => Promise<unknown>,
+  notified: [] as string[],
+  close: undefined as unknown as (...input: unknown[]) => Promise<unknown>,
   // Every `Button` the page drew, with what it does when pressed.
   presses: [] as Array<{ label: ReactNode; onClick: (() => void) | undefined }>,
   printed: [] as unknown[],
@@ -40,7 +45,7 @@ vi.mock('../components/DocView', () => ({ DocumentPreview: () => null }))
 vi.mock('../components/OpenDrawerForm', () => ({ default: () => null }))
 vi.mock('../components/PrintWarning', () => ({ default: () => null }))
 vi.mock('../components/useBanner', () => ({ useBanner: () => ({ showError: () => {}, clearError: () => {} }) }))
-vi.mock('../components/useToast', () => ({ useToast: () => ({ notify: () => {} }) }))
+vi.mock('../components/useToast', () => ({ useToast: () => ({ notify: (text: string) => { shown.notified.push(text) } }) }))
 vi.mock('../components/useDocumentPrint', () => ({
   useDocumentPrint: () => ({
     failure: null,
@@ -60,7 +65,7 @@ vi.mock('../components/ui', async (importOriginal) => ({
 vi.mock('../settings/ShopSettingsProvider', () => ({ useShopSettings: () => ({ settings: { timeZone: 'UTC' } }) }))
 vi.mock('../hooks', () => ({
   useLoad: (load: () => Promise<unknown>, initial: unknown) => {
-    if (!Array.isArray(initial)) shown.loads.push(load)
+    ;(Array.isArray(initial) ? shown.movementLoads : shown.loads).push(load)
     return { data: Array.isArray(initial) ? shown.movements : shown.drawer, loading: false, error: null, reload: async () => {} }
   },
 }))
@@ -72,6 +77,8 @@ vi.mock('../api/client', async (importOriginal) => {
       ...original.api,
       getCurrentRegister: (input: unknown) => shown.getCurrent(input),
       allRegisterSessions: async () => [],
+      allRegisterMovements: (session: number) => shown.askedMovements(session),
+      closeRegister: (...input: unknown[]) => shown.close(...input),
       fixRegisterCount: (...input: unknown[]) => shown.fixCount(...input),
     },
   }
@@ -130,7 +137,15 @@ const summary = {
 beforeEach(() => {
   shown.drawer = { session: openDrawer, summary, last_counted_total: null, history: [openDrawer] }
   shown.movements = []
+  shown.isAdmin = false
   shown.loads = []
+  shown.movementLoads = []
+  shown.askedMovements = vi.fn(async () => [])
+  shown.notified = []
+  shown.close = vi.fn(async () => ({
+    session: { ...closedDrawer, id: 7 }, duplicate: false,
+    summary: { ...summary, expected: '123.45', counted: '120.00', difference: '-3.45' },
+  }))
   shown.presses = []
   shown.printed = []
   shown.getCurrent = vi.fn(async () => ({ session: openDrawer, summary, last_counted_total: null }))
@@ -285,6 +300,127 @@ const bags = { ...refund, id: 30, reason: 'Bags', sale: null, order_number: null
 function relatedCells(html: string): string[] {
   return [...html.matchAll(/<td class="font-mono text-xs">(.*?)<\/td>/g)].map(([, cell]) => cell.replace(/<[^>]*>/g, ''))
 }
+
+test("a cashier's page has no list of past shifts, no movements, and never asks for them", async () => {
+  shown.isAdmin = false
+  for (const drawer of [
+    { session: openDrawer, summary: null, last_counted_total: null, history: [closedDrawer] },
+    { session: null, summary: null, last_counted_total: '80.00', history: [closedDrawer] },
+  ]) {
+    shown.drawer = drawer
+    shown.movementLoads = []
+    const html = page()
+
+    expect(html).not.toContain(en.register.movements)
+    expect(html).not.toContain(en.register.history)
+    await shown.movementLoads[0]()
+  }
+  expect(shown.askedMovements).not.toHaveBeenCalled()
+})
+
+test('the owner has the past shifts and the movements, and the page asks for them', async () => {
+  shown.isAdmin = true
+
+  const html = page()
+  await shown.movementLoads[0]()
+
+  expect(html).toContain(en.register.movements)
+  expect(html).toContain(en.register.history)
+  expect(shown.askedMovements).toHaveBeenCalledWith(7)
+})
+
+test('a cashier can print the close-out of the shift they closed', () => {
+  shown.drawer = { session: null, summary: null, last_counted_total: '80.00', history: [closedDrawer] }
+
+  page()
+  shown.presses.find((press) => press.label === en.register.printClose)!.onClick!()
+
+  expect(shown.printed).toEqual([{ kind: 'closeout', id: 6 }])
+})
+
+test('the last shift says its difference in words', () => {
+  shown.drawer = { session: null, summary: null, last_counted_total: '77.00', history: [{ ...closedDrawer, closing_count: '77.00', difference: '-3.00' }] }
+
+  const html = page()
+
+  expect(html).toContain(en.register.lastSession)
+  expect(html).toContain(`>${en.register.shortage}</div>`)
+})
+
+// The words of the line under the count box, tags taken off.
+const countLine = () => line().text.replace(/<[^>]*>/g, '')
+const countBox = () => elements(tree).find((element) => element.props.inputMode === 'decimal')!
+const count = (value: string) =>
+  (countBox().props.onChange as (event: { target: { value: string } }) => void)({ target: { value } })
+
+test('the owner sees the difference from the expected cash while counting, asked for when the window opens', async () => {
+  shown.isAdmin = true
+  // The page holds an older figure than the one Rust gives now.
+  shown.getCurrent = vi.fn(async () => ({ session: openDrawer, summary: { ...summary, expected: '200.00' }, last_counted_total: null }))
+  openPage()
+  click(en.register.closeRegister)
+  await settle()
+  expect(shown.getCurrent).toHaveBeenCalledWith({ blind: false })
+  expect(countLine()).toBe(en.register.countedHint)
+
+  count('190')
+  expect(countLine()).toBe(`${en.register.closeShort} 10.00 USD`)
+  expect(html).toContain('text-error')
+  count('205')
+  expect(countLine()).toBe(`${en.register.closeOver} 5.00 USD`)
+  count('200')
+  expect(countLine()).toBe(en.register.closeSame)
+})
+
+test('a cashier counting sees no difference and no sign of one, and nothing is asked', async () => {
+  openPage()
+  click(en.register.closeRegister)
+  await settle()
+
+  for (const typed of ['1', '123.45', '999']) {
+    count(typed)
+    expect(countLine()).toBe('')
+  }
+  expect(html).not.toContain('123.45 USD')
+  expect(html).not.toContain(en.register.expected)
+  expect(shown.getCurrent).not.toHaveBeenCalled()
+})
+
+test('after closing, the window says whether the count was short, over or matched', async () => {
+  openPage()
+  click(en.register.closeRegister)
+  count('120')
+  click(en.register.confirmClose)
+  await settle()
+
+  expect(shown.close).toHaveBeenCalledWith(7, '120.00', undefined)
+  expect(html).toContain(en.register.closeSuccess)
+  expect(html.replace(/<[^>]*>/g, '')).toContain(`${en.register.difference}: -3.45 USD (${en.register.shortage})`)
+})
+
+test('a cashier is told that their cash was added, since no list shows it to them', async () => {
+  recorder()
+  openPage()
+  click(en.register.cashIn)
+  type(0, '10')
+  type(1, 'Change')
+
+  submit()
+  await settle()
+
+  expect(shown.notified).toEqual([en.register.cashInDone])
+})
+
+test('the movements show the app\'s own reasons in the language of the screen', () => {
+  shown.isAdmin = true
+  shown.movements = [customerPayment, { ...bags, reason: 'Debt collection: Bags' }]
+
+  const html = page(arabic)
+
+  expect(html).toContain('تحصيل دين: Ali')
+  expect(html).not.toContain('Debt collection: Ali')
+  expect(html).toContain('Debt collection: Bags')
+})
 
 test('the movements table names a sale by its receipt number, not its row number', () => {
   shown.isAdmin = true

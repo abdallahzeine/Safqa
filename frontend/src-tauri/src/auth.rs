@@ -19,6 +19,16 @@ const FREE_TRIES: i64 = 5;
 const FIRST_WAIT_MICROS: i64 = 30 * 1_000_000;
 const LONGEST_WAIT_MICROS: i64 = 15 * 60 * 1_000_000;
 
+/// A name as it is saved and looked up: no spaces at the ends, and one space between words.
+/// Only the ordinary space counts; `setup::validated_username` refuses the other kinds.
+pub(crate) fn normalized_username(username: &str) -> String {
+    let words: Vec<&str> = username
+        .split(' ')
+        .filter(|word| !word.is_empty())
+        .collect();
+    words.join(" ")
+}
+
 fn invalid_credentials() -> ApiError {
     ApiError::new("invalid_credentials", "Invalid username or password.")
 }
@@ -185,8 +195,8 @@ pub(crate) fn ready(store: &Store) -> Result<()> {
     Ok(())
 }
 
-/// Authenticate exact, unnormalized credentials. Only a required hash migration
-/// writes storage; commit must succeed before publishing the memory session.
+/// Authenticate the name as `normalized_username` saves it, and the exact password. Only a
+/// required hash migration writes storage; commit must succeed before publishing the memory session.
 pub fn login(store: &mut Store, input: &Login) -> Result<AuthSession> {
     ready(store)?;
     if store.session.get().is_some() {
@@ -206,7 +216,7 @@ pub fn login(store: &mut Store, input: &Login) -> Result<AuthSession> {
             "SELECT u.id,u.username,u.password_hash,p.role,p.must_change_password,u.is_superuser \
              FROM users u JOIN user_profiles p ON p.user_id=u.id \
              WHERE u.username=?1 AND u.is_active=1",
-            [&input.username],
+            [normalized_username(&input.username)],
             |row| {
                 Ok((
                     row.get::<_, i64>(0)?,

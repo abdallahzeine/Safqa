@@ -120,3 +120,34 @@ test('any other refusal still shows its own message, not the needs-a-size one', 
   expect(shown.showError).toHaveBeenCalledWith(en.errors.not_found)
   expect(shown.showError).not.toHaveBeenCalledWith(en.products.needsSizeToTurnOn)
 })
+
+function openEdit(language: LanguageContextValue): string {
+  let html = ''
+  const draw = () => {
+    live.begin()
+    html = renderToStaticMarkup(
+      <LanguageContext.Provider value={language}>
+        <ProductsPage />
+      </LanguageContext.Provider>,
+    )
+  }
+  live.onChange(draw)
+  draw()
+  const button = findElement(shown.list, (element) => element.type === 'button' && element.props?.children === language.t.common.edit)
+  ;(button!.props!.onClick as () => void)()
+  return html
+}
+
+test('the product form calls a size a size and says what to type for a plain product', () => {
+  const inEnglish = openEdit(english)
+  expect(inEnglish).toContain('>Sizes</span>')
+  expect(inEnglish).toContain('Add size')
+  expect(inEnglish).toContain('For a plain product, type how it is sold, such as &quot;kilo&quot; or &quot;piece&quot;.')
+
+  live.reset()
+  const inArabic = openEdit(arabic)
+  expect(inArabic).toContain('الأحجام')
+  expect(inArabic).toContain('إضافة حجم')
+  expect(inArabic).toContain('للمنتج العادي اكتب طريقة بيعه، مثل «كيلو» أو «حبة».')
+  expect(inArabic).not.toContain('صنف')
+})

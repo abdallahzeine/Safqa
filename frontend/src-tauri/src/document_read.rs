@@ -6,18 +6,18 @@ use rusqlite::{OptionalExtension, Transaction, TransactionBehavior};
 
 use crate::{
     customer_payments,
-    debts::project_customer_ledger,
+    debts::{attach_sale_items, project_customer_ledger},
     documents::{
         self, Doc, PaidDebt, PaymentReceipt, ReceiptBalance, ReceiptSale, ReturnReceipt, ShopText,
     },
     dto::{
         CustomerPaymentCreated, DocumentImage, DocumentKind, DocumentRequest, Id, Language, Method,
-        OperationResult, RegisterStatus, ReportInput, Sale,
+        OperationResult, ReportInput, Sale,
     },
     error::{ApiError, Result},
     money::Money,
     operations, receipt_texts,
-    register::{session_with_summary, validate_reference},
+    register::{cashier_session, session_with_summary, validate_reference},
     render::{self, Paper},
     reports::report_for,
     sales::read_sale,
@@ -26,11 +26,11 @@ use crate::{
     time::UtcMicros,
 };
 
-// Receipts, return receipts, payment receipts and the drawer close-out are open to cashiers,
-// like the sale details (`sales_list`) and the debt payment they record
-// (`customer_payment_create`). The spec gives the owner the sales reports and the customer
-// statements, so those two and the test print (the owner's printer settings) are owner-only.
-// `sales_report` follows the same rule.
+// Receipts, return receipts and payment receipts are open to cashiers, like the sale details
+// (`sales_list`) and the debt payment they record (`customer_payment_create`). So is the drawer
+// close-out, but only for the shift `cashier_session` gives them. The spec gives the owner the
+// sales reports and the customer statements, so those two and the test print (the owner's
+// printer settings) are owner-only. `sales_report` follows the same rule.
 fn gate(kind: DocumentKind) -> Gate {
     match kind {
         DocumentKind::Receipt
@@ -202,20 +202,24 @@ pub fn document_with<T>(
             documents::payment_receipt_doc(&receipt, &today, language, currency, zone)?
         }
         DocumentKind::Closeout => {
-            let (session, summary) =
-                session_with_summary(&transaction, &store.paths, required_id(input)?)?
-                    .ok_or_else(|| ApiError::new("not_found", "Cash session was not found."))?;
-            if matches!(session.status, RegisterStatus::Open) && !actor.is_admin {
+            let id = required_id(input)?;
+            // Asked first, so a refusal does not say whether there is such a shift.
+            if !actor.is_admin
+                && cashier_session(&transaction, actor.id)?.is_none_or(|shift| shift.id != id)
+            {
                 return Err(ApiError::new("forbidden", "Owner permission is required."));
             }
+            let (session, summary) = session_with_summary(&transaction, &store.paths, id)?
+                .ok_or_else(|| ApiError::new("not_found", "Cash session was not found."))?;
             documents::closeout_doc(&session, &summary, &today, language, currency, zone)?
         }
         DocumentKind::Statement => {
-            let ledger = project_customer_ledger(
+            let mut ledger = project_customer_ledger(
                 &transaction,
                 input.customer_id,
                 input.customer.as_deref().unwrap_or_default(),
             )?;
+            attach_sale_items(&transaction, &mut ledger)?;
             documents::statement_doc(&ledger, &today, language, currency, zone)?
         }
         DocumentKind::Report => {

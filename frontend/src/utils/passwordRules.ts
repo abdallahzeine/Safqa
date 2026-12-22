@@ -1,6 +1,6 @@
 // The same minimum as Rust's password rule: eight characters, counted as
 // Unicode characters, with no trimming.
-const MIN_PASSWORD_CHARACTERS = 8
+export const MIN_PASSWORD_CHARACTERS = 8
 
 /** What is wrong with a new password typed twice, or null. It must differ from the current one. */
 export function newPasswordProblem(current: string, next: string, confirm: string): 'too_short' | 'mismatch' | 'same' | null {

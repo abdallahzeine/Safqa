@@ -90,7 +90,7 @@ pub fn create(store: &mut Store, session_id: &str, input: &CreateUser) -> Result
     let username = setup::validated_username(&input.username)?;
     let taken: bool = transaction.query_row(
         "SELECT EXISTS(SELECT 1 FROM users WHERE username=?1 COLLATE BINARY)",
-        [username],
+        [&username],
         |row| row.get(0),
     )?;
     if taken {

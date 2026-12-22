@@ -46,13 +46,15 @@ struct ListInput {
 
 pub fn failure_log_list(store: &Store, body: Value) -> Result<Vec<FailureLogEntry>> {
     let input = dto::decode::<PublicEnvelope<ListInput>>(body)?.input;
+    // In Recovery nobody can sign in, so there is no role to ask about.
+    let mut cashier = false;
     if !matches!(store.mode, Mode::Recovery(_)) {
         let session = input
             .session_id
             .as_deref()
             .ok_or_else(|| ApiError::new("unauthenticated", "Sign in to continue."))?;
         let generation = store.generation(session)?;
-        store.authorize(&generation, Gate::Staff)?;
+        cashier = !store.authorize(&generation, Gate::Staff)?.is_admin;
     }
 
     let limit = input
@@ -64,7 +66,15 @@ pub fn failure_log_list(store: &Store, body: Value) -> Result<Vec<FailureLogEntr
     }
     let _lock = LOG_IO.lock().map_err(|_| ApiError::internal())?;
     let _guard = APPEND_LOCK.lock().map_err(|_| ApiError::internal())?;
-    let (_, entries) = read_recent(&store.paths.logs.join(LOG_NAME), limit)?;
+    let (_, mut entries) = read_recent(&store.paths.logs.join(LOG_NAME), limit)?;
+    if cashier {
+        // This detail names what a drawer should have held, which a cashier is not told.
+        for entry in &mut entries {
+            if entry.code == "closed_expected_mismatch" {
+                entry.detail.clear();
+            }
+        }
+    }
     Ok(entries.into_iter().rev().collect())
 }
 

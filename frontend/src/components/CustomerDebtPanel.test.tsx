@@ -222,3 +222,45 @@ test('a reversed payment says so and has no receipt to print', () => {
   expect(words(html).match(/Print receipt/g)).toHaveLength(1)
   expect(printButtons('Print receipt')).toHaveLength(1)
 })
+
+const item = { id: 1, product_name: 'Tea', variant_name: 'Box', unit_price: '18.00', quantity: 3, returned_quantity: 0, line_total: '54.00' }
+const sold = (changes: Record<string, unknown> = {}, items: unknown[] = [item]) =>
+  ({ ...debt, amount: '54.00', remaining_balance: '19.00', items, ...changes })
+const account = (entry: unknown) => ledger([entry], { returned: '0.00', owed: '19.00' })
+
+test('a debt leads with what is still owed on it, with the original beside it when they differ', () => {
+  expect(words(panel(account(sold())))).toContain('Left 19.00 USD of 54.00 USD')
+  expect(words(panel(account(sold()), arabic))).toContain('باقي')
+  expect(words(panel(account(sold()), arabic))).toContain('من أصل')
+
+  const untouched = words(panel(account(sold({ remaining_balance: '54.00' }))))
+  expect(untouched).toContain('Left 54.00 USD')
+  expect(untouched).not.toContain(' of 54.00 USD')
+})
+
+test('a settled or cancelled debt reads as nothing owed', () => {
+  const settled = sold({ status: 'paid', remaining_balance: '0.00' })
+  expect(words(panel(account(settled)))).toContain('Left 0.00 USD of 54.00 USD')
+  // The old shop could leave a balance on a debt whose sale was cancelled.
+  const cancelled = sold({ status: 'cancelled', remaining_balance: '54.00' })
+  expect(words(panel(account(cancelled)))).toContain('Left 0.00 USD of 54.00 USD')
+})
+
+test('goods show the quantity, the price of one and the line total', () => {
+  const html = panel(account(sold()))
+  expect(words(html)).toContain('Tea (Box) 3 × 18.00 USD 54.00 USD')
+  expect(words(html)).not.toContain('returned')
+  expect(html).not.toContain('line-through')
+})
+
+test('goods partly returned say how many came back', () => {
+  const html = panel(account(sold({}, [{ ...item, returned_quantity: 1 }])))
+  expect(words(html)).toContain('Returned: 1')
+  expect(html).not.toContain('line-through')
+})
+
+test('goods wholly returned are crossed out and a screen reader hears it', () => {
+  const html = panel(account(sold({}, [{ ...item, returned_quantity: 3 }])))
+  expect(html).toContain('line-through')
+  expect(html).toContain('<span class="sr-only">Fully returned</span>')
+})

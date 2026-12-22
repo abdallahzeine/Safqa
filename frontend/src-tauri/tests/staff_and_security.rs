@@ -792,9 +792,9 @@ fn a_locked_till_can_be_handed_to_someone_else_and_lock_now_works() {
 }
 
 #[test]
-fn the_idle_time_setting_takes_whole_minutes_from_one_to_sixty() {
+fn the_idle_time_setting_takes_whole_minutes_from_one_to_sixty_or_zero_for_off() {
     let mut shop = Shop::new();
-    for bad in ["0", "61", "", "ten", "1.5", "-5", "05"] {
+    for bad in ["00", "61", "", "ten", "1.5", "-1", "-5", "05"] {
         assert_eq!(
             shop.call(
                 "settings_save",
@@ -804,7 +804,7 @@ fn the_idle_time_setting_takes_whole_minutes_from_one_to_sixty() {
             "{bad:?}"
         );
     }
-    for good in ["1", "60", "10"] {
+    for good in ["1", "60", "0", "10"] {
         let saved = shop
             .call(
                 "settings_save",
@@ -820,6 +820,33 @@ fn the_idle_time_setting_takes_whole_minutes_from_one_to_sixty() {
             .clone();
         assert_eq!(value, good);
     }
+}
+
+#[test]
+fn with_the_automatic_lock_off_an_idle_till_stays_open_but_can_still_be_locked() {
+    let mut shop = Shop::new();
+    shop.freeze_clock(START);
+    shop.call(
+        "settings_save",
+        json!({"values": {"idle_lock_minutes": "0"}}),
+    )
+    .unwrap();
+
+    shop.idle_clock("2026-11-23T06:00:00.000000Z");
+    assert_eq!(shop.call("auth_me", json!({})).unwrap()["locked"], false);
+    shop.call("products_list", json!({})).unwrap();
+
+    shop.call("auth_lock", json!({})).unwrap();
+    assert_eq!(shop.call("auth_me", json!({})).unwrap()["locked"], true);
+    assert_eq!(
+        shop.call("products_list", json!({})),
+        Err("session_locked".into())
+    );
+    let unlocked = shop
+        .call("auth_unlock", json!({"password": OWNER_PASSWORD}))
+        .unwrap();
+    assert_eq!(unlocked["locked"], false);
+    shop.call("products_list", json!({})).unwrap();
 }
 
 // ---------------------------------------------------------------- recovery code
@@ -3354,4 +3381,95 @@ fn a_cash_out_saved_by_an_owner_cannot_be_replayed_once_that_person_is_only_a_ca
     shop.login("owner2", "owner2_pass");
     assert_eq!(shop.call_err("cash_movement_create", input).0, "forbidden");
     assert_eq!(count_rows(&shop, "register_movements"), 1);
+}
+
+// ---------------------------------------------------------------- names with a space
+
+#[test]
+fn a_name_may_have_single_spaces_and_is_tidied_when_saved_and_when_signing_in() {
+    let mut shop = Shop::new();
+    let create = |shop: &mut Shop, username: &str| {
+        shop.call(
+            "user_create",
+            json!({"username": username, "password": "password1", "role": "user"}),
+        )
+    };
+    let made = create(&mut shop, "  أبو   كريم ").expect("a name with spaces");
+    assert_eq!(made["username"], "أبو كريم");
+    assert_eq!(create(&mut shop, "أبو كريم"), Err("username_taken".into()));
+
+    // Only the ordinary space counts as one.
+    for bad in [
+        "",
+        " ",
+        "a\tb",
+        "a\nb",
+        "sara\t",
+        "a\u{00A0}b",
+        "a\u{3000}b",
+    ] {
+        let error = shop
+            .run(
+                "user_create",
+                json!({"username": bad, "password": "password1", "role": "user"}),
+            )
+            .unwrap_err();
+        assert_eq!(error.code, "validation", "{bad:?}");
+        let error = serde_json::to_value(error).unwrap();
+        assert!(error["fields"]["username"].is_array(), "{bad:?}: {error}");
+    }
+    // 150 characters are counted after tidying.
+    let longest = format!("  {}   b  ", "a".repeat(148));
+    assert_eq!(
+        create(&mut shop, &longest).expect("150 characters")["username"],
+        format!("{} b", "a".repeat(148))
+    );
+    assert_eq!(
+        create(&mut shop, &"a".repeat(151)),
+        Err("validation".into())
+    );
+
+    shop.login(" أبو    كريم  ", "password1");
+    assert_eq!(
+        shop.call("auth_me", json!({})).unwrap()["user"]["username"],
+        "أبو كريم"
+    );
+    shop.logout();
+
+    // However it is typed, wrong passwords count against the one account.
+    for typed in [
+        "أبو كريم",
+        "أبو  كريم",
+        " أبو كريم",
+        "أبو كريم ",
+        "  أبو كريم",
+    ] {
+        assert_eq!(
+            shop.call(
+                "auth_login",
+                json!({"username": typed, "password": "wrong"})
+            ),
+            Err("invalid_credentials".into())
+        );
+    }
+    assert_eq!(
+        shop.call(
+            "auth_login",
+            json!({"username": "أبو كريم", "password": "password1"})
+        ),
+        Err("too_many_attempts".into())
+    );
+}
+
+#[test]
+fn the_owner_of_a_new_shop_may_have_a_name_with_a_space() {
+    let mut shop = Shop::empty();
+    let mut input = common::setup_input();
+    input["username"] = json!(" Abu   Karim ");
+    shop.call("setup_create", input).expect("setup_create");
+    shop.login("Abu  Karim", OWNER_PASSWORD);
+    assert_eq!(
+        shop.call("auth_me", json!({})).unwrap()["user"]["username"],
+        "Abu Karim"
+    );
 }

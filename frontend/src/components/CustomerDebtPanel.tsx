@@ -6,6 +6,7 @@ import { useLanguage } from '../i18n/useLanguage';
 import { useShopSettings } from '../settings/ShopSettingsProvider';
 import { paymentReceiptRequest } from '../utils/customerPayment';
 import { formatDateTime } from '../utils/dates';
+import { debtOwedCents, ledgerItemState } from '../utils/ledger';
 import { wireToCents } from '../utils/money';
 import type { DebtEditAction } from './DebtEditor';
 import { useEmptyText } from './useEmptyText';
@@ -47,7 +48,7 @@ export default function CustomerDebtPanel({
   customer, accountActions, onCorrect, history, loading, error, busy, canWrite, onClose, onReload, onReceive, onPrintReceipt, isPrinting, onStatement, statement, onEdit, editing, notices, payment,
 }: CustomerDebtPanelProps) {
   const { t } = useLanguage();
-  const { money } = useFormat();
+  const { money, moneyCents } = useFormat();
   const { settings } = useShopSettings();
   const emptyMessage = useEmptyText();
   const wide = useSyncExternalStore(onWidthChange, isWide);
@@ -87,6 +88,7 @@ export default function CustomerDebtPanel({
                 <ul className="list rounded-box bg-base-100">
                   {history.entries.filter((entry) => entry.kind === 'debt').map((entry) => {
                     const clearedByReturn = entry.status === 'paid' && clearedOnlyByReturn(entry.id, history.entries);
+                    const owed = debtOwedCents(entry);
                     return (
                     <li key={entry.id} className="list-row">
                       <div className="list-col-grow">
@@ -103,14 +105,33 @@ export default function CustomerDebtPanel({
                             <Badge code={clearedByReturn ? 'cleared_by_return' : entry.status}>
                               {clearedByReturn ? t.debts.clearedByReturn : debtStatusLabel(entry.status, t.status)}
                             </Badge>
-                            <bdi className="font-semibold tabular-nums">{money(entry.amount)}</bdi>
+                            <span className="tabular-nums">
+                              {t.debts.left} <bdi className="text-base font-bold">{moneyCents(owed)}</bdi>
+                              {owed !== wireToCents(entry.amount) && (
+                                <span className="text-xs opacity-70"> {t.debts.ofAmount} <bdi>{money(entry.amount)}</bdi></span>
+                              )}
+                            </span>
                           </div>
                         </div>
-                        {entry.items.map((item) => (
-                          <p key={item.id} className="mt-1 break-words text-sm">
-                            <bdi>{variantLabel(item.product_name, item.variant_name)}</bdi> × <bdi>{item.quantity}</bdi>
-                          </p>
-                        ))}
+                        {entry.items.map((item) => {
+                          const state = ledgerItemState(item.quantity, item.returned_quantity);
+                          const struck = state === 'all' ? 'line-through opacity-60' : '';
+                          return (
+                            <div key={item.id} className="mt-1 flex items-start justify-between gap-3 text-sm">
+                              <div className="min-w-0">
+                                <div className={struck}>
+                                  <p className="break-words"><bdi>{variantLabel(item.product_name, item.variant_name)}</bdi></p>
+                                  <p className="text-xs opacity-70"><bdi>{item.quantity}</bdi> × <bdi>{money(item.unit_price)}</bdi></p>
+                                </div>
+                                {state === 'part' && (
+                                  <p className="text-xs font-semibold">{t.debts.returnedSome} <bdi>{item.returned_quantity}</bdi></p>
+                                )}
+                                {state === 'all' && <span className="sr-only">{t.returns.fullyReturned}</span>}
+                              </div>
+                              <bdi className={`whitespace-nowrap tabular-nums ${struck}`}>{money(item.line_total)}</bdi>
+                            </div>
+                          );
+                        })}
                         {entry.notes.trim() && <p className="mt-2 break-words text-sm">{entry.notes}</p>}
                         {onEdit && (
                           <div className="mt-2 flex flex-wrap gap-2">

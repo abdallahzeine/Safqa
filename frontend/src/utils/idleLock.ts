@@ -3,7 +3,7 @@ export const ACTIVITY_REPORT_MS = 15_000
 const DEFAULT_IDLE_MINUTES = 10
 
 export interface IdleTrackerOptions {
-  /** The shop's idle time. Outside 1 to 60 minutes means the default of 10. */
+  /** The shop's idle time. 0 turns the lock off; otherwise outside 1 to 60 minutes means 10. */
   idleMinutes: number
   /** Tell Rust the person is still there (`auth_activity`). */
   sendActivity: () => void
@@ -23,6 +23,7 @@ export interface IdleTracker {
  * so Rust never counts less activity than the screen does.
  */
 export function createIdleTracker({ idleMinutes, sendActivity, onIdle }: IdleTrackerOptions): IdleTracker {
+  if (idleMinutes === 0) return { activity: () => {}, stop: () => {} }
   const minutes = Number.isInteger(idleMinutes) && idleMinutes >= 1 && idleMinutes <= 60 ? idleMinutes : DEFAULT_IDLE_MINUTES
   const idleMs = minutes * 60_000
   // Signing in or unlocking just told Rust, so the first report waits its turn.

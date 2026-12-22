@@ -275,7 +275,30 @@ test('a username Rust refuses is flagged at the username box, not the password b
   expect(formInput(en.usersPage.username)?.props?.['aria-describedby']).toBe('new-user-error')
   expect(showsError(formInput(en.usersPage.password))).toBe(false)
   expect(formInput(en.usersPage.password)?.props?.['aria-describedby']).toBeUndefined()
-  expect(html).toContain(en.errors.validation)
+  expect(html).toContain('Use letters, numbers, spaces and @ . + - _ only, up to 150 characters.')
+  expect(html).not.toContain(en.errors.validation)
+})
+
+test('the password rule shows before any mistake, and a mistake takes its place', () => {
+  const rule = 'The password needs at least 8 characters.'
+  show(english)
+  expect(html).toContain(rule)
+  expect(formInput(en.usersPage.password)?.props?.['aria-describedby']).toBe('new-password-rule')
+
+  typeInto(formInput(en.usersPage.username), 'ali')
+  typeInto(formInput(en.usersPage.password), 'short')
+  submitAddUser()
+
+  expect(html).toContain(en.auth.passwordTooShort)
+  expect(html).not.toContain(rule)
+})
+
+test('the reset dialog says the password rule under its box', () => {
+  show(english)
+  const before = html.split('The password needs at least 8 characters.').length
+  press(rowButton('Omar', en.usersPage.resetPassword))
+
+  expect(html.split('The password needs at least 8 characters.')).toHaveLength(before + 1)
 })
 
 test('a password Rust refuses is still flagged at the password box', async () => {

@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { DEFAULT_TIME_ZONE, dayEndChoices, pickLanguage, readShopSettings, settingsChanges, timeZoneChoices } from './shopSettings'
+import { DEFAULT_TIME_ZONE, dayEndChoices, minutesWhenOn, pickLanguage, readShopSettings, settingsChanges, timeZoneChoices } from './shopSettings'
 
 test('legacy settings with missing or invalid values use the shop defaults', () => {
   expect(readShopSettings([
@@ -64,13 +64,23 @@ test('switching receipt printer and language sends only the changed shop setting
   expect(pickLanguage(null, null)).toBe('ar')
 })
 
-test('the idle lock time is whole minutes from 1 to 60, 10 by default, and is saved as text', () => {
+test('the idle lock time is whole minutes from 1 to 60, or 0 for off, 10 by default, and is saved as text', () => {
   const read = (value: string) => readShopSettings([{ key: 'idle_lock_minutes', value }]).idleLockMinutes
   expect(read('5')).toBe(5)
   expect(read('60')).toBe(60)
-  for (const bad of ['0', '61', '1.5', 'ten', '']) expect(read(bad)).toBe(10)
+  expect(read('0')).toBe(0)
+  for (const bad of ['00', '61', '1.5', 'ten', '']) expect(read(bad)).toBe(10)
   const before = readShopSettings([])
   expect(settingsChanges(before, { ...before, idleLockMinutes: 15 })).toEqual({ idle_lock_minutes: '15' })
+  expect(settingsChanges(before, { ...before, idleLockMinutes: 0 })).toEqual({ idle_lock_minutes: '0' })
+})
+
+test('turning the automatic lock on brings back the minutes from before, else the saved ones, else 10', () => {
+  expect(minutesWhenOn(25, 5)).toBe(25)
+  expect(minutesWhenOn(null, 5)).toBe(5)
+  expect(minutesWhenOn(null, 0)).toBe(10)
+  expect(minutesWhenOn(Number.NaN, 0)).toBe(10)
+  expect(minutesWhenOn(99, 5)).toBe(5)
 })
 
 test('the shop time zone is a zone name the browser knows, Asia/Damascus when missing or unknown', () => {

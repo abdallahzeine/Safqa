@@ -118,6 +118,7 @@ function RecoverForm({ onBack }: { onBack: () => void }) {
         {message}
       </p>
     );
+  const passwordRule = <p className="text-sm opacity-70">{t.auth.passwordRule}</p>;
   return (
     <AuthCard
       title={t.auth.recoverTitle}
@@ -152,7 +153,7 @@ function RecoverForm({ onBack }: { onBack: () => void }) {
           autoComplete="new-password"
           aria-invalid={errors.password !== undefined}
         />
-        {fieldError(errors.password)}
+        {fieldError(errors.password) ?? passwordRule}
       </Field>
       <Field label={t.auth.confirmPassword}>
         <input
@@ -274,7 +275,7 @@ export default function LoginPage({ forceChange = false }: { forceChange?: boole
             autoComplete="new-password"
             aria-invalid={changeErrors.next1 !== undefined}
           />
-          {fieldError(changeErrors.next1)}
+          {fieldError(changeErrors.next1) ?? <p className="text-sm opacity-70">{t.auth.passwordRule}</p>}
         </Field>
         <Field label={t.auth.confirmPassword}>
           <input

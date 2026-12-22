@@ -1872,6 +1872,7 @@ fn a_return_on_credit_is_printed_on_the_statement_and_the_totals_add_up() {
         [
             row_tuple("Customer", "Ali", false),
             row_tuple(&format!("22/11/2026 13:00 Debt #{order}"), "100.00", false),
+            row_tuple("5 × 20.00", "Returned: 2", false),
             row_tuple(&format!("22/11/2026 14:00 Return #{order}"), "-40.00", false),
             row_tuple("Total debts", syp_en!("100.00"), false),
             row_tuple("Total paid", syp_en!("0.00"), false),
@@ -1906,6 +1907,7 @@ fn a_cancelled_credit_sale_with_a_payment_prints_all_lines_and_counts_none_on_th
                 "100.00",
                 false
             ),
+            row_tuple("5 × 20.00", "Returned: 5", false),
             row_tuple("22/11/2026 14:00 Payment", "30.00", false),
             row_tuple(
                 &format!("22/11/2026 15:00 Cancelled sale #{order}"),
@@ -1938,6 +1940,7 @@ fn an_arabic_statement_names_the_return_and_keeps_its_order_number_left_to_right
                 "100.00",
                 false
             ),
+            row_tuple("5 × 20.00", "المرتجع: 2", false),
             row_tuple(
                 &format!("22/11/2026 14:00 مرتجع \u{2066}#{order}\u{2069}"),
                 "-40.00",

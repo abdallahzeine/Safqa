@@ -13,8 +13,9 @@ use crate::{
     document_format::{currency_label, money_text, money_with_currency, time_text},
     document_texts::{Texts, texts},
     dto::{
-        CustomerLedger, CustomerPaymentCreated, DebtStatus, Language, LedgerEntry, Method,
-        RegisterSession, RegisterStatus, RegisterSummary, Sale, SaleItem, SaleReturn, SalesReport,
+        CustomerLedger, CustomerPaymentCreated, DebtStatus, Language, LedgerEntry, LedgerItem,
+        Method, RegisterSession, RegisterStatus, RegisterSummary, Sale, SaleItem, SaleReturn,
+        SalesReport,
     },
     error::{ApiError, Result},
     money::{Money, format_cents},
@@ -191,6 +192,30 @@ fn item_lines(b: &mut Builder, item: &SaleItem, quantity: u32, value: Money) {
     );
 }
 
+// "Soap (Bar)", then "2 × 3.00", with how many of them came back at the end when any did.
+fn goods_lines(b: &mut Builder, t: &Texts, item: &LedgerItem) {
+    b.text(
+        &variant_label(&item.product_name, &item.variant_name),
+        Align::Start,
+        Size::Normal,
+        false,
+    );
+    let bought = format!(
+        "{} × {}",
+        item.quantity,
+        money_text(&item.unit_price.to_string())
+    );
+    if item.returned_quantity == 0 {
+        b.text(&bought, Align::Start, Size::Normal, false);
+    } else {
+        b.row(
+            bought,
+            format!("{}: {}", t.came_back, item.returned_quantity),
+            false,
+        );
+    }
+}
+
 fn paid_text(t: &Texts, method: Method) -> &'static str {
     match method {
         Method::Cash => t.paid_cash,
@@ -330,6 +355,7 @@ pub fn statement_doc(
                 status,
                 occurred_at,
                 order_number,
+                items,
                 ..
             } => {
                 let kind = if *status == DebtStatus::Cancelled {
@@ -339,6 +365,9 @@ pub fn statement_doc(
                 };
                 let label = statement_label(*occurred_at, kind, *order_number, language, zone)?;
                 b.row(label, money_text(&amount.to_string()), false);
+                for item in items {
+                    goods_lines(&mut b, t, item);
+                }
             }
             LedgerEntry::Return {
                 amount,

@@ -59,8 +59,20 @@ test('stopping clears every timer', () => {
   expect(sendActivity).toHaveBeenCalledTimes(1)
 })
 
-test('an idle time outside 1 to 60 minutes uses the default of 10', () => {
-  for (const minutes of [0, 61, Number.NaN]) {
+test('with 0 the automatic lock is off: it never locks and reports nothing', () => {
+  const { idle, onIdle, sendActivity } = tracker(0)
+  vi.advanceTimersByTime(20_000)
+  idle.activity()
+  vi.advanceTimersByTime(3_600_000)
+  idle.activity()
+  expect(onIdle).not.toHaveBeenCalled()
+  expect(sendActivity).not.toHaveBeenCalled()
+  expect(vi.getTimerCount()).toBe(0)
+  idle.stop()
+})
+
+test('an idle time that is not 0 to 60 minutes uses the default of 10', () => {
+  for (const minutes of [-1, 61, 1.5, Number.NaN]) {
     const { onIdle, idle } = tracker(minutes)
     vi.advanceTimersByTime(599_999)
     expect(onIdle).not.toHaveBeenCalled()

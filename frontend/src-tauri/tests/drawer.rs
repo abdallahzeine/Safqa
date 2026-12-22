@@ -1393,59 +1393,35 @@ fn register_current_always_hides_summary_from_a_cashier_even_with_blind_false() 
 }
 
 #[test]
-fn register_movements_hides_open_drawer_rows_from_a_cashier_until_closed() {
+fn only_the_owner_lists_the_drawer_movements() {
     let mut shop = Shop::new();
     let tea = shop.product("Tea", &[("Cup", "5.00")])[0];
     shop.add_cashier("sara");
-
-    // First shift: opened, has a movement, then closed.
-    let closed_drawer = shop.open_drawer("20.00");
+    let drawer = shop.open_drawer("20.00");
     shop.sell(&[(tea, 1, "5.00")], "5.00", "cash", None);
-    shop.call(
-        "register_close",
-        json!({"id": closed_drawer, "counted_total": "25.00"}),
-    )
-    .expect("close first drawer");
 
-    // Second shift: opened and still open, with a sale and a cash_in.
-    let open_drawer = shop.open_drawer("25.00");
-    shop.sell(&[(tea, 2, "5.00")], "10.00", "cash", None);
-    move_cash(&mut shop, open_drawer, "cash_in", "3.00", "Coins");
+    let owner_view = shop
+        .call("register_movements", json!({"session": drawer}))
+        .expect("owner movements");
+    assert_eq!(owner_view.as_array().unwrap().len(), 1);
 
-    // Owner sees open drawer's movements.
-    let owner_open = shop
-        .call("register_movements", json!({"session": open_drawer}))
-        .expect("owner open movements");
-    assert_eq!(owner_open.as_array().unwrap().len(), 2);
-
-    // Cashier: open drawer filter -> [], no filter -> only closed drawer's rows, closed filter -> its rows.
+    // A cashier is refused, while the drawer is open and also for a shift they closed themselves.
     shop.login("sara", "password2");
     assert_eq!(
-        shop.call("register_movements", json!({"session": open_drawer}))
-            .expect("cashier open movements"),
-        json!([])
+        shop.call("register_movements", json!({"session": drawer})),
+        Err("forbidden".into())
     );
-    let cashier_all = shop
-        .call("register_movements", json!({}))
-        .expect("cashier all movements");
-    let cashier_all_rows = cashier_all.as_array().unwrap();
-    assert_eq!(cashier_all_rows.len(), 1);
-    assert!(cashier_all_rows.iter().all(|row| row["session"] == closed_drawer));
-    let cashier_closed = shop
-        .call("register_movements", json!({"session": closed_drawer}))
-        .expect("cashier closed movements");
-    assert_eq!(cashier_closed.as_array().unwrap().len(), 1);
-
-    // Once the open drawer is closed, the cashier sees its movements.
     shop.call(
         "register_close",
-        json!({"id": open_drawer, "counted_total": "38.00"}),
+        json!({"id": drawer, "counted_total": "25.00"}),
     )
-    .expect("close second drawer");
-    let after_close = shop
-        .call("register_movements", json!({"session": open_drawer}))
-        .expect("cashier movements after close");
-    assert_eq!(after_close.as_array().unwrap().len(), 2);
+    .expect("sara closes");
+    for filter in [json!({"session": drawer}), json!({})] {
+        assert_eq!(
+            shop.call("register_movements", filter),
+            Err("forbidden".into())
+        );
+    }
 }
 
 #[test]
@@ -1456,6 +1432,7 @@ fn register_sessions_and_open_drawer_documents_do_not_reveal_running_cash_to_a_c
 
     let closed_drawer = shop.open_drawer("10.00");
     shop.sell(&[(tea, 1, "6.00")], "6.00", "cash", None);
+    shop.login("sara", "password2");
     shop.call(
         "register_close",
         json!({"id": closed_drawer, "counted_total": "16.00"}),
@@ -1465,21 +1442,11 @@ fn register_sessions_and_open_drawer_documents_do_not_reveal_running_cash_to_a_c
     let open_drawer = shop.open_drawer("16.00");
     shop.sell(&[(tea, 3, "6.00")], "18.00", "cash", None);
 
-    // Cashier checks register_sessions: open session carries no expected total or running totals.
-    shop.login("sara", "password2");
+    // The open shift is not in the cashier's list.
     let sessions = shop
         .call("register_sessions", json!({}))
         .expect("cashier register_sessions");
-    let open_row = sessions
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|row| row["id"] == open_drawer)
-        .expect("open session in list");
-    assert_eq!(open_row["status"], "open");
-    assert_eq!(open_row["expected_total"], Value::Null);
-    assert_eq!(open_row["closing_count"], Value::Null);
-    assert_eq!(open_row["difference"], Value::Null);
+    assert_eq!(shift_ids(&sessions), [closed_drawer]);
 
     // Cashier cannot read or print a closeout document of an OPEN drawer.
     assert_eq!(
@@ -1493,7 +1460,7 @@ fn register_sessions_and_open_drawer_documents_do_not_reveal_running_cash_to_a_c
         "forbidden"
     );
 
-    // Cashier can still read the closed drawer's closeout document.
+    // Cashier can still read the closeout of the drawer they closed.
     shop.document(json!({"kind": "closeout", "id": closed_drawer}))
         .expect("cashier closed closeout");
 
@@ -1501,6 +1468,117 @@ fn register_sessions_and_open_drawer_documents_do_not_reveal_running_cash_to_a_c
     shop.login(OWNER, OWNER_PASSWORD);
     shop.document(json!({"kind": "closeout", "id": open_drawer}))
         .expect("owner open closeout");
+}
+
+// ---------------------------------------------------------------- what a cashier may see of past shifts
+
+fn shift_ids(sessions: &Value) -> Vec<i64> {
+    sessions
+        .as_array()
+        .expect("a list of shifts")
+        .iter()
+        .map(|shift| shift["id"].as_i64().expect("shift id"))
+        .collect()
+}
+
+/// The cashier signed in now may open the close-out of `allowed` and of no other shift.
+fn assert_cashier_sees(shop: &mut Shop, allowed: Option<i64>, shifts: &[i64]) {
+    let listed = shop
+        .call("register_sessions", json!({}))
+        .expect("cashier register_sessions");
+    assert_eq!(shift_ids(&listed), allowed.into_iter().collect::<Vec<_>>());
+    for &id in shifts {
+        for command in ["document_image", "print_document"] {
+            let answer = shop.call(command, json!({"kind": "closeout", "id": id}));
+            if allowed == Some(id) {
+                answer.unwrap_or_else(|code| panic!("{command} of shift {id}: {code}"));
+            } else {
+                assert_eq!(answer, Err("forbidden".into()), "{command} of shift {id}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_cashier_sees_only_the_latest_closed_shift_and_only_when_they_closed_it() {
+    let mut shop = Shop::new();
+    shop.add_cashier("sara");
+    shop.add_cashier("omar");
+    let close = |shop: &mut Shop, id: i64| {
+        shop.call(
+            "register_close",
+            json!({"id": id, "counted_total": "10.00"}),
+        )
+        .expect("close")
+    };
+
+    shop.login("sara", "password2");
+    assert_cashier_sees(&mut shop, None, &[999]);
+
+    // Sara closes the first shift while the clock is a day ahead.
+    shop.freeze_clock("2026-11-23T08:00:00.000000Z");
+    let first = shop.open_drawer("10.00");
+    let summary = close(&mut shop, first);
+    assert_eq!(summary["summary"]["expected"], "10.00");
+    assert_cashier_sees(&mut shop, Some(first), &[first, 999]);
+    let mine = shop.call("register_sessions", json!({})).unwrap();
+    assert_eq!(mine[0]["expected_total"], "10.00");
+    assert_eq!(mine[0]["difference"], "0.00");
+
+    // An open shift changes nothing: the first is still the latest closed one.
+    shop.freeze_clock("2026-11-22T08:00:00.000000Z");
+    let second = shop.open_drawer("10.00");
+    assert_cashier_sees(&mut shop, Some(first), &[first, second]);
+
+    shop.login("omar", "password2");
+    assert_cashier_sees(&mut shop, None, &[first, second]);
+
+    // Omar closes the second. It is the latest by number, though the clock says it closed first.
+    close(&mut shop, second);
+    assert_cashier_sees(&mut shop, Some(second), &[first, second]);
+    shop.login("sara", "password2");
+    assert_cashier_sees(&mut shop, None, &[first, second]);
+
+    shop.login(OWNER, OWNER_PASSWORD);
+    let all = shop.call("register_sessions", json!({})).unwrap();
+    assert_eq!(shift_ids(&all), [second, first]);
+    for id in [first, second] {
+        shop.document(json!({"kind": "closeout", "id": id}))
+            .expect("the owner opens any shift");
+    }
+}
+
+#[test]
+fn closing_a_closed_shift_again_answers_only_its_closer_or_the_owner() {
+    let mut shop = Shop::new();
+    shop.add_cashier("sara");
+    shop.add_cashier("omar");
+    let drawer = shop.open_drawer("10.00");
+    let again = json!({"id": drawer, "counted_total": "7.00", "note": "Short"});
+
+    shop.login("sara", "password2");
+    shop.call("register_close", again.clone()).expect("close");
+    let replay = shop
+        .call("register_close", again.clone())
+        .expect("sara again");
+    assert_eq!(replay["duplicate"], true);
+    assert_eq!(replay["summary"]["expected"], "10.00");
+
+    // Another cashier learns nothing, whether or not they guess what was counted.
+    shop.login("omar", "password2");
+    for counted in ["7.00", "10.00"] {
+        assert_eq!(
+            shop.call(
+                "register_close",
+                json!({"id": drawer, "counted_total": counted, "note": "Short"})
+            ),
+            Err("register_closed".into())
+        );
+    }
+
+    shop.login(OWNER, OWNER_PASSWORD);
+    let replay = shop.call("register_close", again).expect("the owner again");
+    assert_eq!(replay["summary"]["difference"], "-3.00");
 }
 
 // ---------------------------------------------------------------- owner fixes a mistyped count (10.5)
@@ -2059,7 +2137,7 @@ fn a_cash_movement_just_made_has_no_receipt_number() {
 }
 
 #[test]
-fn the_cashier_list_of_a_closed_shift_names_a_sale_by_its_receipt_number_too() {
+fn the_list_of_every_shift_names_a_sale_by_its_receipt_number_too() {
     let mut shop = Shop::new();
     let tea = shop.product("Tea", &[("Cup", "10.00")])[0];
     let drawer = shop.open_drawer("100.00");
@@ -2067,10 +2145,8 @@ fn the_cashier_list_of_a_closed_shift_names_a_sale_by_its_receipt_number_too() {
     shop.sell(&[(tea, 1, "10.00")], "10.00", "cash", None);
     shop.call("register_close", json!({"id": drawer, "counted_total": "110.00"}))
         .expect("close the shift");
-    shop.add_cashier("sara");
-    shop.login("sara", "password2");
 
-    // A cashier sees the movements of closed shifts only, with and without naming the shift.
+    // With and without naming the shift.
     for filter in [json!({"session": drawer}), json!({})] {
         let movements = shop
             .call("register_movements", filter)

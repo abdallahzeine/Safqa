@@ -5,6 +5,7 @@ import {
   ChartColumn,
   ClipboardList,
   HandCoins,
+  Lock,
   Menu,
   Package,
   ReceiptText,
@@ -55,7 +56,7 @@ function PageIcon({ page }: { page: PageId }) {
 export default function Layout({ activePage, onNavigate, shopName, username, role, children }: LayoutProps) {
   const { t } = useLanguage();
   const { settings } = useShopSettings();
-  const { logout } = useAuth();
+  const { lock, logout } = useAuth();
   const { clear: clearBanners } = useBanner();
   const { status: backupStatus } = useBackupStatus();
   const copy = lastCopy(backupStatus);
@@ -127,6 +128,11 @@ export default function Layout({ activePage, onNavigate, shopName, username, rol
               </span>
               <span className="shrink-0 opacity-70">({t.status[role]})</span>
             </span>
+            {/* The till stays as it is behind the lock screen, a sale in progress included. */}
+            <button type="button" className="btn btn-sm btn-ghost shrink-0" title={t.shell.lockNow} onClick={lock}>
+              <Lock aria-hidden="true" className="size-4" />
+              <span className="max-sm:sr-only">{t.shell.lockNow}</span>
+            </button>
             <button type="button" className="btn btn-sm btn-ghost" onClick={handleLogout}>
               {t.auth.logout}
             </button>

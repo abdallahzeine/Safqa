@@ -11,7 +11,7 @@ import { useLoad } from '../hooks';
 import { useFormat } from '../i18n/useFormat';
 import { useLanguage } from '../i18n/useLanguage';
 import { useShopSettings } from '../settings/ShopSettingsProvider';
-import { dayEndChoices, settingsChanges, timeZoneChoices, type ShopSettings } from '../settings/shopSettings';
+import { dayEndChoices, minutesWhenOn, settingsChanges, timeZoneChoices, type ShopSettings } from '../settings/shopSettings';
 import { currencyNeedsConfirm } from '../utils/currencyNeedsConfirm';
 import { parseWholeNumber } from '../utils/digits';
 import { countSales } from '../settings/countSales';
@@ -44,6 +44,8 @@ export default function SettingsPage({ openPrinterSettings }: PrinterSettingsLin
   // What the owner changed since the last load. The form is the saved settings plus these.
   const [edits, setEdits] = useState<Partial<ShopSettings>>({});
   const [idleText, setIdleText] = useState<string | null>(null);
+  // The minutes the box held when the automatic lock was switched off.
+  const [minutesBefore, setMinutesBefore] = useState<number | null>(null);
   const [saving, setSaving] = useState(false);
   // True while the "change the currency?" question is open.
   const [askCurrency, setAskCurrency] = useState(false);
@@ -55,10 +57,17 @@ export default function SettingsPage({ openPrinterSettings }: PrinterSettingsLin
   const changes = settingsChanges(settings, { ...settings, ...cleanEdits(edits) });
   const hasChanges = Object.keys(changes).length > 0;
   const printerChanged = changes.printer_name !== undefined || changes.paper_width !== undefined;
+  const lockOn = form.idleLockMinutes !== 0;
   const edit = (change: Partial<ShopSettings>) => {
     setEmptyFields({});
     setEdits((prev) => ({ ...prev, ...change }));
   };
+
+  function switchIdleLock(on: boolean) {
+    setIdleText(null);
+    if (!on) setMinutesBefore(form.idleLockMinutes);
+    edit({ idleLockMinutes: on ? minutesWhenOn(minutesBefore, settings.idleLockMinutes) : 0 });
+  }
 
   // The bar going away is the owner's confirmation that it worked.
   async function save() {
@@ -82,7 +91,7 @@ export default function SettingsPage({ openPrinterSettings }: PrinterSettingsLin
     event.preventDefault();
     if (!isAdmin || !hasChanges || saving) return;
     setSaveError(null);
-    const idleInvalid = changes.idle_lock_minutes !== undefined && !/^(?:[1-9]|[1-5]\d|60)$/.test(changes.idle_lock_minutes);
+    const idleInvalid = changes.idle_lock_minutes !== undefined && !/^(?:[1-5]?\d|60)$/.test(changes.idle_lock_minutes);
     if (changes.shop_name === '' || changes.currency === '' || idleInvalid) {
       setEmptyFields({
         ...(changes.shop_name === '' ? { shopName: true as const } : {}),
@@ -185,24 +194,34 @@ export default function SettingsPage({ openPrinterSettings }: PrinterSettingsLin
 
           {isAdmin && (
             <Panel title={t.settingsPage.idleTitle}>
-              <Field
-                label={t.settingsPage.idleLabel}
-                hint={<span className={emptyFields.idleLockMinutes ? 'text-error' : undefined}>{t.settingsPage.idleHint}</span>}
-              >
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  dir="ltr"
-                  className={`input w-full sm:max-w-32 ${emptyFields.idleLockMinutes ? 'input-error' : ''}`}
-                  value={idleText ?? (Number.isNaN(form.idleLockMinutes) ? '' : String(form.idleLockMinutes))}
-                  onChange={(e) => {
-                    const raw = e.target.value;
-                    setIdleText(raw);
-                    edit({ idleLockMinutes: raw.trim() === '' ? Number.NaN : (parseWholeNumber(raw) ?? Number.NaN) });
-                  }}
-                  aria-invalid={emptyFields.idleLockMinutes === true}
-                />
-              </Field>
+              <label className="label gap-3 py-2 text-base-content">
+                <input type="checkbox" className="toggle" aria-label={t.settingsPage.idleSwitch} checked={lockOn}
+                  onChange={(e) => switchIdleLock(e.target.checked)} />
+                {t.settingsPage.idleSwitch}
+              </label>
+              {lockOn ? (
+                <Field
+                  label={t.settingsPage.idleLabel}
+                  hint={<span className={emptyFields.idleLockMinutes ? 'text-error' : undefined}>{t.settingsPage.idleHint}</span>}
+                >
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    dir="ltr"
+                    className={`input w-full sm:max-w-32 ${emptyFields.idleLockMinutes ? 'input-error' : ''}`}
+                    value={idleText ?? (Number.isNaN(form.idleLockMinutes) ? '' : String(form.idleLockMinutes))}
+                    onChange={(e) => {
+                      const raw = e.target.value;
+                      setIdleText(raw);
+                      // Off is the switch's job: a typed 0 is a wrong number here.
+                      edit({ idleLockMinutes: parseWholeNumber(raw) || Number.NaN });
+                    }}
+                    aria-invalid={emptyFields.idleLockMinutes === true}
+                  />
+                </Field>
+              ) : (
+                <p className="text-sm text-warning">{t.settingsPage.idleOffWarning}</p>
+              )}
             </Panel>
           )}
 

@@ -79,8 +79,8 @@ test('a sales page refuses a missing or malformed summary', () => {
 })
 
 const item = {
-  id: 80, sale: 41, product: 5, product_name: 'Tea', variant: 3, variant_name: 'Large',
-  unit_price: '10.00', quantity: 2, line_total: '20.00',
+  id: 80, product_name: 'Tea', variant_name: 'Large',
+  unit_price: '10.00', quantity: 2, returned_quantity: 1, line_total: '20.00',
 }
 const when = '2026-11-22T10:15:00.000000Z'
 const debtEntry = {

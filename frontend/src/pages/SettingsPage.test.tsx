@@ -136,3 +136,60 @@ test('a saved header with several lines is shown with all of them, and nothing i
   await pressSave()
   expect(saveCalls()).toHaveLength(0)
 })
+
+const lockSwitch = (): Field => findElement(shown.form, (element) => element.props?.type === 'checkbox' && element.props?.['aria-label'] === en.settingsPage.idleSwitch)
+const minutesBox = (): Field => findElement(shown.form, (element) => element.props?.inputMode === 'numeric')
+const flip = (on: boolean) => (lockSwitch()!.props!.onChange as (event: unknown) => void)({ target: { checked: on } })
+const saved = (minutes: string) => readShopSettings([{ key: 'idle_lock_minutes', value: minutes }])
+
+test('switching the automatic lock off hides the minutes, warns, and saves 0', async () => {
+  show()
+  expect(lockSwitch()?.props?.checked).toBe(true)
+  expect(minutesBox()?.props?.value).toBe('10')
+  expect(html).not.toContain(en.settingsPage.idleOffWarning)
+
+  flip(false)
+
+  expect(lockSwitch()?.props?.checked).toBe(false)
+  expect(minutesBox()).toBeNull()
+  expect(html).toContain(en.settingsPage.idleOffWarning)
+  expect(html).toContain(en.settingsPage.unsaved)
+  await pressSave()
+  expect(saveCalls()).toEqual([[{ idle_lock_minutes: '0' }]])
+})
+
+test('switching it on again brings back the minutes from before', () => {
+  show()
+  typeInto(minutesBox(), '25')
+
+  flip(false)
+  flip(true)
+
+  expect(minutesBox()?.props?.value).toBe('25')
+})
+
+test('a shop with the lock off shows it off, and switching it on offers 10 minutes', async () => {
+  shown.settings = saved('0')
+  show()
+  expect(lockSwitch()?.props?.checked).toBe(false)
+  expect(minutesBox()).toBeNull()
+  expect(html).not.toContain(en.settingsPage.unsaved)
+
+  flip(true)
+
+  expect(minutesBox()?.props?.value).toBe('10')
+  await pressSave()
+  expect(saveCalls()).toEqual([[{ idle_lock_minutes: '10' }]])
+})
+
+test('with the switch on an empty box, or a typed 0, is refused and the switch stays on', async () => {
+  show()
+  for (const wrong of ['', '0', '61']) {
+    typeInto(minutesBox(), wrong)
+    expect(lockSwitch()?.props?.checked).toBe(true)
+    expect(minutesBox()?.props?.value).toBe(wrong)
+    await pressSave()
+    expect(minutesBox()?.props?.['aria-invalid'], wrong).toBe(true)
+  }
+  expect(saveCalls()).toHaveLength(0)
+})

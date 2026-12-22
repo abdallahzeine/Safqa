@@ -18,6 +18,7 @@ import { useLanguage } from '../i18n/useLanguage';
 import { useShopSettings } from '../settings/ShopSettingsProvider';
 import { canSaveCountFix } from '../utils/countFix';
 import { formatDateTime } from '../utils/dates';
+import { countCheck, movementReason } from '../utils/drawer';
 import { movementMissing } from '../utils/missingInput';
 import { formatWire, parseMoney, wireToCents } from '../utils/money';
 
@@ -52,8 +53,8 @@ function whoText(username: string | null): string {
 }
 
 export default function RegisterPage({ openPrinterSettings }: PrinterSettingsLink) {
-  const { t } = useLanguage();
-  const { money, formatError } = useFormat();
+  const { t, lang } = useLanguage();
+  const { money, moneyCents, formatError } = useFormat();
   const { settings } = useShopSettings();
   const { recorder, isAdmin } = useAuth();
   const { showError, clearError } = useBanner();
@@ -78,13 +79,10 @@ export default function RegisterPage({ openPrinterSettings }: PrinterSettingsLin
   // Depends on data, so every register refresh also refreshes movements.
   const [pickedId, setPickedId] = useState<number | null>(null);
   const movementsId = pickedId ?? session?.id ?? lastSession?.id ?? null;
-  const openMovementsHidden = !isAdmin && session?.status === 'open' && movementsId === session.id;
   const fetchMovements = useCallback(() => {
     const id = pickedId ?? data.session?.id ?? data.history[0]?.id ?? null;
-    if (id === null || (!isAdmin && data.session?.status === 'open' && id === data.session.id)) {
-      return Promise.resolve([]);
-    }
-    return api.allRegisterMovements(id);
+    // The movements are the owner's: Rust refuses a cashier, so their page never asks.
+    return !isAdmin || id === null ? Promise.resolve([]) : api.allRegisterMovements(id);
   }, [pickedId, data, isAdmin]);
   const movements = useLoad<RegisterMovement[]>(fetchMovements, []);
 
@@ -95,6 +93,9 @@ export default function RegisterPage({ openPrinterSettings }: PrinterSettingsLin
   const [counted, setCounted] = useState('');
   const [closeNote, setCloseNote] = useState('');
   const [closed, setClosed] = useState<ReturnType<typeof closeoutRequest> | null>(null);
+  const [closedDifference, setClosedDifference] = useState<string | null>(null);
+  // What the drawer should hold, asked for as the count window opens. A cashier counts blind: never set for them.
+  const [expectedAtClose, setExpectedAtClose] = useState<string | null>(null);
   const [fixSession, setFixSession] = useState<RegisterSession | null>(null);
   const [fixAmount, setFixAmount] = useState('');
   const [fixReason, setFixReason] = useState('');
@@ -118,14 +119,17 @@ export default function RegisterPage({ openPrinterSettings }: PrinterSettingsLin
   const movCents = parseMoney(movAmount);
   const movMissing = movementMissing(movAmount, movReason);
   // `null` until a valid count is typed; Close stays disabled until then.
-  const countedCents = parseMoney(counted);
+  const count = countCheck(counted, expectedAtClose);
+  const countedCents = count.kind === 'ok' ? count.cents : null;
+  const countDifference = count.kind === 'ok' ? count.difference : null;
   const fixCents = parseMoney(fixAmount);
   const fixCanSave = canSaveCountFix(fixAmount, fixReason);
 
   /**
    * Sends a recorded cash in/out once (the reference is made now, when the button is pressed)
-   * and refreshes: the new row in the list is the confirmation. True when it was saved or the
-   * lookup found it saved. (Opening the drawer lives in OpenDrawerForm, shared with the selling screen.)
+   * and refreshes: the new row in the list is the confirmation (a cashier has no list and gets a
+   * message). True when it was saved or the lookup found it saved.
+   * (Opening the drawer lives in OpenDrawerForm, shared with the selling screen.)
    */
   async function send<Command extends 'cash_movement_create'>(
     command: Command,
@@ -139,6 +143,8 @@ export default function RegisterPage({ openPrinterSettings }: PrinterSettingsLin
       const outcome = await runWithRecovery(recorder, command, input, () => setChecking(true));
       // A lost reply that Rust never saw stays stored for the pending banner. Say so and move on.
       if (outcome.state === 'pending' || outcome.state === 'conflict') showError(formatError(outcome.error));
+      // The owner sees the new row in the list; a cashier has no list, so say it.
+      else if (!isAdmin) notify(t.register.cashInDone);
       await reload();
       return true;
     } catch (err) {
@@ -184,12 +190,20 @@ export default function RegisterPage({ openPrinterSettings }: PrinterSettingsLin
     }
   }
 
-  function openCloseDialog() {
+  async function openCloseDialog() {
     // The count always starts empty: the cashier counts the cash, the app never fills it in.
     setCounted('');
     setCloseNote('');
     setDialogError(null);
+    setExpectedAtClose(null);
     setCloseDialog(true);
+    if (!isAdmin) return;
+    try {
+      const current = await api.getCurrentRegister({ blind: false });
+      setExpectedAtClose(current.summary?.expected ?? null);
+    } catch {
+      // The count can still be saved; there is just no difference to show before it.
+    }
   }
 
   async function handleClose() {
@@ -202,6 +216,7 @@ export default function RegisterPage({ openPrinterSettings }: PrinterSettingsLin
       // The close-out summary that opens next is the confirmation.
       setCloseDialog(false);
       setClosed(closeoutRequest(reply.session.id));
+      setClosedDifference(reply.summary.difference);
       setReceiptSessionId(null);
       await reload();
     } catch (err) {
@@ -271,7 +286,7 @@ export default function RegisterPage({ openPrinterSettings }: PrinterSettingsLin
                   {t.register.cashOut}
                 </button>
               )}
-              <button type="button" className="btn btn-error btn-sm" onClick={openCloseDialog}>
+              <button type="button" className="btn btn-error btn-sm" onClick={() => void openCloseDialog()}>
                 {t.register.closeRegister}
               </button>
             </>
@@ -281,60 +296,58 @@ export default function RegisterPage({ openPrinterSettings }: PrinterSettingsLin
 
       <Async loading={loading} error={error} onRetry={() => void reload()} rows={6}>
         {!session ? (
-          <Panel title={t.register.openRegister}>
-            <p className="text-sm opacity-70">{t.register.noOpenSession}</p>
-            <OpenDrawerForm lastCounted={last_counted_total} onChanged={handleOpened} />
+          <>
             {lastSession && (
-              <div className="card card-border card-sm bg-base-100">
-                <div className="card-body">
-                  <h3 className="card-title">
-                    <span>{t.register.lastSession} <bdi dir="ltr">#{lastSession.id}</bdi></span>
-                  </h3>
-                  <div className="flex flex-wrap gap-x-6 gap-y-1 text-sm">
+              <Panel title={<span>{t.register.lastSession} <bdi dir="ltr">#{lastSession.id}</bdi></span>}>
+                <div className="flex flex-wrap gap-x-6 gap-y-1 text-sm">
+                  <span className="opacity-70">
+                    {t.register.openedAt}: <bdi dir="ltr">{formatDateTime(lastSession.opened_at, settings.timeZone)}</bdi>
+                  </span>
+                  <span className="opacity-70">
+                    {t.register.openedBy}: {whoText(lastSession.opened_by_username)}
+                  </span>
+                  {lastSession.closed_at !== null && (
                     <span className="opacity-70">
-                      {t.register.openedAt}: <bdi dir="ltr">{formatDateTime(lastSession.opened_at, settings.timeZone)}</bdi>
+                      {t.register.closedAt}: <bdi dir="ltr">{formatDateTime(lastSession.closed_at, settings.timeZone)}</bdi>
                     </span>
+                  )}
+                  {lastSession.closed_at !== null && (
                     <span className="opacity-70">
-                      {t.register.openedBy}: {whoText(lastSession.opened_by_username)}
+                      {t.register.closedBy}: {whoText(lastSession.closed_by_username)}
                     </span>
-                    {lastSession.closed_at !== null && (
-                      <span className="opacity-70">
-                        {t.register.closedAt}: <bdi dir="ltr">{formatDateTime(lastSession.closed_at, settings.timeZone)}</bdi>
-                      </span>
-                    )}
-                    {lastSession.closed_at !== null && (
-                      <span className="opacity-70">
-                        {t.register.closedBy}: {whoText(lastSession.closed_by_username)}
-                      </span>
-                    )}
-                  </div>
-                  <Stats>
-                    <Stat title={t.register.opening} value={money(lastSession.opening_float)} />
-                    {lastSession.opening_difference !== null && (
-                      <Stat
-                        title={t.register.openingDifference}
-                        value={money(lastSession.opening_difference)}
-                        tone={TONE_CLASS[diffTone(lastSession.opening_difference)]}
-                      />
-                    )}
-                    {lastSession.expected_total !== null && (
-                      <Stat title={t.register.expected} value={money(lastSession.expected_total)} />
-                    )}
-                    {lastSession.closing_count !== null && (
-                      <Stat title={t.register.counted} value={money(lastSession.closing_count)} />
-                    )}
-                    {lastSession.difference !== null && (
-                      <Stat
-                        title={t.register.difference}
-                        value={money(lastSession.difference)}
-                        tone={TONE_CLASS[diffTone(lastSession.difference)]}
-                      />
-                    )}
-                  </Stats>
+                  )}
                 </div>
-              </div>
+                <Stats>
+                  <Stat title={t.register.opening} value={money(lastSession.opening_float)} />
+                  {lastSession.opening_difference !== null && (
+                    <Stat
+                      title={t.register.openingDifference}
+                      value={money(lastSession.opening_difference)}
+                      tone={TONE_CLASS[diffTone(lastSession.opening_difference)]}
+                    />
+                  )}
+                  {lastSession.expected_total !== null && (
+                    <Stat title={t.register.expected} value={money(lastSession.expected_total)} />
+                  )}
+                  {lastSession.closing_count !== null && (
+                    <Stat title={t.register.counted} value={money(lastSession.closing_count)} />
+                  )}
+                  {lastSession.difference !== null && (
+                    <Stat
+                      title={t.register.difference}
+                      value={money(lastSession.difference)}
+                      tone={TONE_CLASS[diffTone(lastSession.difference)]}
+                      desc={toneLabel[diffTone(lastSession.difference)]}
+                    />
+                  )}
+                </Stats>
+              </Panel>
             )}
-          </Panel>
+            <Panel title={t.register.openRegister}>
+              <p className="text-sm opacity-70">{t.register.noOpenSession}</p>
+              <OpenDrawerForm lastCounted={last_counted_total} onChanged={handleOpened} />
+            </Panel>
+          </>
         ) : (
           <Panel
             title={<span>{t.register.currentSession} <bdi dir="ltr">#{session.id}</bdi></span>}
@@ -378,6 +391,7 @@ export default function RegisterPage({ openPrinterSettings }: PrinterSettingsLin
           </Panel>
         )}
 
+        {isAdmin && (
         <Panel
           title={
             movementsId !== null
@@ -385,9 +399,6 @@ export default function RegisterPage({ openPrinterSettings }: PrinterSettingsLin
               : t.register.movements
           }
         >
-          {openMovementsHidden ? (
-            <EmptyBox message={t.register.openMovementsHidden} />
-          ) : (
             <Async
               loading={movements.loading}
               error={movements.error}
@@ -416,7 +427,7 @@ export default function RegisterPage({ openPrinterSettings }: PrinterSettingsLin
                         </td>
                         <td className="font-bold">{money(m.amount)}</td>
                         {/* "#20" is isolated left-to-right, or the Arabic words before it draw it as "20#". */}
-                        <td className="text-xs">{m.reason.replace(/#\d+/g, '⁦$&⁩') || '—'}</td>
+                        <td className="text-xs">{movementReason(m, lang).replace(/#\d+/g, '⁦$&⁩') || '—'}</td>
                         {/* The receipt number, not the sale's row number: the two differ after a restore. */}
                         <td className="font-mono text-xs">{m.order_number !== null ? <bdi dir="ltr">#{m.order_number}</bdi> : '—'}</td>
                       </tr>
@@ -425,8 +436,8 @@ export default function RegisterPage({ openPrinterSettings }: PrinterSettingsLin
                 </table>
               </TableBox>
             </Async>
-          )}
         </Panel>
+        )}
 
         {closeout && (
           <Panel
@@ -441,6 +452,7 @@ export default function RegisterPage({ openPrinterSettings }: PrinterSettingsLin
           </Panel>
         )}
 
+        {isAdmin && (
         <Panel title={t.register.history}>
           {history.length === 0 ? (
             <EmptyBox message={emptyMessage('registerSessions', false)} />
@@ -506,11 +518,9 @@ export default function RegisterPage({ openPrinterSettings }: PrinterSettingsLin
                                 }}>
                                   {t.common.print}
                                 </Button>
-                                {isAdmin && (
-                                  <button type="button" className="btn btn-ghost btn-xs whitespace-nowrap" disabled={busy} onClick={() => openFixDialog(s)}>
-                                    {t.register.fixCount}
-                                  </button>
-                                )}
+                                <button type="button" className="btn btn-ghost btn-xs whitespace-nowrap" disabled={busy} onClick={() => openFixDialog(s)}>
+                                  {t.register.fixCount}
+                                </button>
                               </>
                             )}
                           </div>
@@ -523,6 +533,7 @@ export default function RegisterPage({ openPrinterSettings }: PrinterSettingsLin
             </TableBox>
           )}
         </Panel>
+        )}
       </Async>
 
       {movKind && (
@@ -607,9 +618,13 @@ export default function RegisterPage({ openPrinterSettings }: PrinterSettingsLin
           </Field>
           {/* One fixed-height line, so the dialog does not jump as the cashier types. */}
           <p className="min-h-7 text-sm" aria-live="polite">
-            {counted.trim() === '' && <span className="opacity-70">{t.register.countedHint}</span>}
-            {counted.trim() !== '' && countedCents === null && (
-              <span className="text-error">{t.register.invalidAmount}</span>
+            {count.kind === 'empty' && <span className="opacity-70">{t.register.countedHint}</span>}
+            {count.kind === 'invalid' && <span className="text-error">{t.register.invalidAmount}</span>}
+            {countDifference === 0 && <span>{t.register.closeSame}</span>}
+            {countDifference !== null && countDifference !== 0 && (
+              <span className={TONE_CLASS[toneOfCents(countDifference)]}>
+                {countDifference < 0 ? t.register.closeShort : t.register.closeOver} <bdi>{moneyCents(Math.abs(countDifference))}</bdi>
+              </span>
             )}
           </p>
           <Field label={t.register.closeNote}>
@@ -695,6 +710,12 @@ export default function RegisterPage({ openPrinterSettings }: PrinterSettingsLin
           }
         >
           <div className="mt-3 flex flex-col gap-3">
+            {/* The paper below has the figures; this says in words what they mean. */}
+            {closedDifference !== null && (
+              <p className={`text-lg font-bold ${TONE_CLASS[diffTone(closedDifference)]}`}>
+                {t.register.difference}: <bdi>{money(closedDifference)}</bdi> ({toneLabel[diffTone(closedDifference)]})
+              </p>
+            )}
             {printing.failure?.input.id === closed.id && printWarning}
             <DocumentPreview input={closed} />
           </div>

@@ -484,6 +484,19 @@ pub struct Outstanding {
     pub total_outstanding: String,
     pub count: u64,
 }
+/// One item of a sale the customer still owes or once owed, as their account shows it.
+#[derive(Debug, Clone, Serialize)]
+pub struct LedgerItem {
+    pub id: Id,
+    pub product_name: String,
+    pub variant_name: String,
+    pub unit_price: Money,
+    pub quantity: u32,
+    /// How many of `quantity` came back. All of them on a cancelled sale.
+    pub returned_quantity: u32,
+    /// Before returns.
+    pub line_total: Money,
+}
 #[derive(Debug, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum LedgerEntry {
@@ -497,8 +510,8 @@ pub enum LedgerEntry {
         order_number: Option<u64>,
         notes: String,
         /// The items of the sale this debt came from, in item order. Empty for a debt with no
-        /// sale. `project_customer_ledger` leaves it empty and `customer_ledger` fills it.
-        items: Vec<SaleItem>,
+        /// sale. `project_customer_ledger` leaves it empty and `attach_sale_items` fills it.
+        items: Vec<LedgerItem>,
     },
     Payment {
         id: Id,

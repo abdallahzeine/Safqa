@@ -2298,3 +2298,31 @@ fn a_second_copy_whose_time_cannot_be_noted_is_not_a_warning() {
     assert!(!secondary_failure_logged(&mut shop));
     assert_eq!(backup_status(&mut shop)["second_copy_at"], Value::Null);
 }
+
+#[test]
+fn a_backup_from_a_shop_whose_owner_has_a_space_in_the_name_restores() {
+    let mut shop = Shop::empty();
+    let mut input = common::setup_input();
+    input["username"] = json!("أبو كريم");
+    shop.call("setup_create", input).expect("setup_create");
+    shop.login("أبو كريم", OWNER_PASSWORD);
+    let folder = tempfile::tempdir().expect("backup folder");
+    let file = folder.path().join("shop.sqlite3");
+    shop.backup_to(&file).expect("backup_create");
+
+    let candidate = shop.restore_prepare_from(&file).expect("restore_prepare");
+    let status = shop
+        .call(
+            "restore_apply",
+            json!({
+                "candidate_id": candidate["candidate_id"],
+                // Typed with two spaces, as at sign-in.
+                "username": "أبو  كريم ",
+                "password": OWNER_PASSWORD,
+            }),
+        )
+        .expect("restore_apply");
+    assert_eq!(status["state"], "ready");
+    shop.set_session(None);
+    shop.login("أبو كريم", OWNER_PASSWORD);
+}

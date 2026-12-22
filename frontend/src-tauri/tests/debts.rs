@@ -1608,20 +1608,25 @@ fn a_ledger_debt_carries_the_items_of_its_sale_in_item_order_and_a_manual_debt_h
             .expect("the debt of that sale")
     };
 
-    // The items are exactly what the sale's own row lists, in the same order.
-    assert_eq!(debt_for(&first)["items"], first["sale"]["items"]);
-    assert_eq!(debt_for(&first)["items"].as_array().unwrap().len(), 3);
-    assert_eq!(debt_for(&second)["items"], second["sale"]["items"]);
-    let listed = shop.rows("sales_list", json!({})).unwrap();
-    for sale in [&first, &second] {
-        let in_list = listed
+    // The goods are what the sale's own row lists, in the same order, with nothing returned.
+    let goods = |sale: &Value| {
+        sale["sale"]["items"]
             .as_array()
             .unwrap()
             .iter()
-            .find(|row| row["id"] == sale["sale"]["id"])
-            .unwrap();
-        assert_eq!(debt_for(sale)["items"], in_list["items"]);
-    }
+            .map(|item| {
+                json!({
+                    "id": item["id"], "product_name": item["product_name"],
+                    "variant_name": item["variant_name"], "unit_price": item["unit_price"],
+                    "quantity": item["quantity"], "returned_quantity": 0,
+                    "line_total": item["line_total"],
+                })
+            })
+            .collect::<Value>()
+    };
+    assert_eq!(debt_for(&first)["items"], goods(&first));
+    assert_eq!(debt_for(&first)["items"].as_array().unwrap().len(), 3);
+    assert_eq!(debt_for(&second)["items"], goods(&second));
 
     // A debt with no sale has an empty list. A payment entry has no `items` at all.
     let manual_entry = entries
@@ -3377,4 +3382,173 @@ fn a_hand_added_debt_keeps_the_note_it_was_created_with() {
     assert_eq!(debt_now(&mut shop, debt)["notes"], "Pays on Friday");
     let ledger = ledger_of(&mut shop, "Ahmad");
     assert_eq!(ledger["entries"][0]["notes"], "Pays on Friday");
+}
+
+// ---- The goods of the customer's account: on the screen and on the statement ----------------
+
+/// An English shop where Ali took 3 cups of tea and 1 soap on credit, then brought 2 cups back.
+fn ali_with_goods() -> (Shop, Value) {
+    let mut shop = Shop::new();
+    shop.call("settings_save", json!({"values": {"language": "en"}}))
+        .expect("en");
+    let tea = shop.product("Tea", &[("Cup", "5.00")])[0];
+    let soap = shop.product("Soap", &[("Bar", "2.50")])[0];
+    shop.open_drawer("10.00");
+    let sold = shop.sell(
+        &[(tea, 3, "5.00"), (soap, 1, "2.50")],
+        "0.00",
+        "card",
+        Some("Ali"),
+    );
+    shop.call(
+        "sale_return",
+        json!({
+            "client_reference": Uuid::new_v4().to_string(),
+            "id": sold["sale"]["id"],
+            "lines": [{"item_id": sold["sale"]["items"][0]["id"], "quantity": 2}],
+            "reason": "Too many",
+        }),
+    )
+    .expect("sale_return");
+    (shop, sold)
+}
+
+/// (name, quantity, returned, line total) of every item of every debt, in ledger order.
+fn goods_of(ledger: &Value) -> Vec<(String, i64, i64, String)> {
+    ledger["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|entry| entry["kind"] == "debt")
+        .flat_map(|entry| entry["items"].as_array().unwrap())
+        .map(|item| {
+            (
+                item["product_name"].as_str().unwrap().to_owned(),
+                item["quantity"].as_i64().unwrap(),
+                item["returned_quantity"].as_i64().unwrap(),
+                item["line_total"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn the_ledger_says_how_many_of_each_item_came_back() {
+    let (mut shop, sold) = ali_with_goods();
+
+    let ledger = shop
+        .call("customer_ledger", json!({"customer": "Ali"}))
+        .unwrap();
+    assert_eq!(
+        goods_of(&ledger),
+        [
+            ("Tea".into(), 3, 2, "15.00".into()),
+            ("Soap".into(), 1, 0, "2.50".into())
+        ]
+    );
+
+    // A second return adds to the first; cancelling the rest returns everything.
+    shop.cancel(&sold["sale"]["id"]).expect("cancel");
+    let ledger = shop
+        .call("customer_ledger", json!({"customer": "Ali"}))
+        .unwrap();
+    assert_eq!(
+        goods_of(&ledger),
+        [
+            ("Tea".into(), 3, 3, "15.00".into()),
+            ("Soap".into(), 1, 1, "2.50".into())
+        ]
+    );
+}
+
+#[test]
+fn a_sale_the_old_shop_cancelled_without_return_lines_reads_as_all_returned() {
+    let (mut shop, sold) = ali_with_goods();
+    shop.stop();
+    let database = Connection::open(&shop.paths.database).expect("open the test shop");
+    database
+        .execute(
+            "UPDATE sales SET is_cancelled=1 WHERE id=?1",
+            [sold["sale"]["id"].as_i64().unwrap()],
+        )
+        .expect("an old cancellation");
+    database.close().expect("close the test shop");
+    shop.start();
+    shop.login(OWNER, OWNER_PASSWORD);
+
+    let ledger = shop
+        .call("customer_ledger", json!({"customer": "Ali"}))
+        .unwrap();
+    assert_eq!(
+        goods_of(&ledger),
+        [
+            ("Tea".into(), 3, 3, "15.00".into()),
+            ("Soap".into(), 1, 1, "2.50".into())
+        ]
+    );
+}
+
+/// The lines of the statement's first debt entry, between its own row and the next entry.
+fn goods_lines_of(statement: &Value) -> Vec<String> {
+    let lines = statement["lines"].as_array().unwrap();
+    let debt = lines
+        .iter()
+        .position(|line| {
+            line["label"]
+                .as_str()
+                .is_some_and(|label| label.contains(" Debt"))
+        })
+        .expect("the debt row");
+    lines[debt + 1..]
+        .iter()
+        .take_while(|line| {
+            line["type"] != "rule"
+                && !line["label"]
+                    .as_str()
+                    .is_some_and(|label| label.contains('/'))
+        })
+        .map(|line| match line["type"].as_str() {
+            Some("text") => line["text"].as_str().unwrap().to_owned(),
+            _ => format!(
+                "{} | {}",
+                line["label"].as_str().unwrap(),
+                line["value"].as_str().unwrap()
+            ),
+        })
+        .collect()
+}
+
+#[test]
+fn the_statement_lists_the_goods_under_each_debt_and_keeps_its_totals() {
+    let (mut shop, _) = ali_with_goods();
+
+    let statement = shop
+        .document(json!({"kind": "statement", "customer": "Ali"}))
+        .expect("the statement document");
+
+    assert_eq!(
+        goods_lines_of(&statement),
+        [
+            "Tea (Cup)",
+            "3 × 5.00 | Returned: 2",
+            "Soap (Bar)",
+            "1 × 2.50"
+        ]
+    );
+    assert_eq!(find_row(&statement, "Total debts"), Some("17.50 SYP"));
+    assert_eq!(find_row(&statement, "Total returned"), Some("10.00 SYP"));
+    assert_eq!(find_row(&statement, "Owes now"), Some("7.50 SYP"));
+}
+
+#[test]
+fn an_arabic_statement_marks_the_returned_goods_in_arabic() {
+    let (mut shop, _) = ali_with_goods();
+    shop.call("settings_save", json!({"values": {"language": "ar"}}))
+        .expect("ar");
+
+    let statement = shop
+        .document(json!({"kind": "statement", "customer": "Ali"}))
+        .expect("the statement document");
+
+    assert_eq!(find_row(&statement, "3 × 5.00"), Some("المرتجع: 2"));
 }
