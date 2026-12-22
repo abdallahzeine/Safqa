@@ -10,7 +10,7 @@ Safqa runs on a single Windows PC and needs no internet connection or printer. I
 |---|---|---|
 | 1 | Selling | Pick products, see the total, and take cash, card, pay later, or part now and the rest later |
 | 2 | Products and prices | Add, edit and switch off products, their sizes and prices |
-| 3 | Sign-in and staff | Owner and cashier accounts, a till that locks when idle, password resets and an owner recovery code |
+| 3 | Sign-in and staff | Owner and cashier accounts, a till that locks when idle (the owner can turn this off) or with "Lock now", password resets and an owner recovery code |
 | 4 | Cash drawer | Open the drawer in the morning, record cash taken out or put in, count and close in the evening |
 | 5 | Customer debts | Pay-later accounts, debt payments, credit limits and customer statements |
 | 6 | Sales history and returns | Look up old sales, return items, cancel a sale |
@@ -100,13 +100,13 @@ All 10 build phases are done:
 4. Backups
 5. Security
 6. Receipts and reports
-7. Speed (long lists load 50 at a time; a three-year shop opens in about 7 s)
+7. Speed (long lists load 50 at a time; a three-year shop opens in about 7 s on a fast PC)
 8. Docs refresh (the code docs match the code, and a checker proves every citation)
 9. Fixes from the docs refresh (sale status after returns, undoing imported cash, retry keeps backup warnings)
 10. Problems from the shop:
     - A size that was switched off can be switched on again. Pay names every line that can't be sold.
     - Arabic names follow one spelling rule, and History finds a customer by an old name.
-    - Sign-in waits longer after 5 wrong passwords. Cashiers never see the expected cash, and see settings read-only.
+    - Sign-in waits longer after 5 wrong passwords. A cashier never sees the expected cash of an open drawer, sees the result of the shift they closed and no other shift, and sees settings read-only.
     - The owner can fix a mistyped drawer count. The activity log can be searched and shows reasons.
     - A failed daily copy no longer stops a sale. Copies reach back a year.
     - "Printed" means the paper came out. The print button never hangs.
