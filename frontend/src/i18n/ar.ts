@@ -1,5 +1,6 @@
 import type { Strings } from './types';
 import { formatAmount } from '../utils/format';
+import { itemsCount } from '../utils/itemsCount';
 
 export const ar: Strings = {
   appName: 'صفقة',
@@ -169,6 +170,16 @@ export const ar: Strings = {
     pickBoth: 'اختر تاريخ البداية وتاريخ النهاية.',
     incomplete: 'اختر تواريخ صالحة.',
     from_after_to: 'تاريخ البداية بعد تاريخ النهاية',
+  },
+  durations: {
+    seconds: (n) => itemsCount(n, 'ar', {
+      zero: '{count} ثانية', one: 'ثانية واحدة', two: 'ثانيتين',
+      few: '{count} ثوانٍ', many: '{count} ثانية', other: '{count} ثانية',
+    }),
+    minutes: (n) => itemsCount(n, 'ar', {
+      zero: '{count} دقيقة', one: 'دقيقة واحدة', two: 'دقيقتين',
+      few: '{count} دقائق', many: '{count} دقيقة', other: '{count} دقيقة',
+    }),
   },
   historyPage: {
     title: 'سجل المبيعات',
@@ -357,7 +368,7 @@ export const ar: Strings = {
     backToLogin: 'العودة إلى تسجيل الدخول',
     needCode: 'اكتب رمز الاسترداد',
     recoverDone: 'تم تغيير كلمة مرور {username}. سجّل الدخول بكلمة المرور الجديدة.',
-    waitSeconds: 'رموز خاطئة كثيرة. حاول مرة أخرى بعد {seconds} ثانية.',
+    waitSeconds: 'رموز خاطئة كثيرة. حاول مرة أخرى بعد {seconds}.',
     lockedTitle: 'الصندوق مقفل',
     lockedHint: '{username}، اكتب كلمة المرور للمتابعة.',
     wrongPassword: 'كلمة المرور غير صحيحة.',
@@ -452,7 +463,6 @@ export const ar: Strings = {
     off: 'متوقفة',
     windowsDefault: 'طابعة ويندوز الافتراضية',
     millimetres: '{n} ملم',
-    minutes: '{n} دقيقة',
     empty: '(فارغ)',
     recoveryCodeMade: 'أنشأ رمز استرداد جديداً لـ {label}',
     passwordRecovered: 'أعاد تعيين كلمة مرور {label} برمز الاسترداد',
@@ -471,8 +481,9 @@ export const ar: Strings = {
     customerAdded: 'أضاف الزبون {label}',
     drawerCountFixed: 'صحّح المبلغ المعدود للصندوق {label} من {from} إلى {to}',
     wrongPassword: 'كلمة مرور خاطئة لـ {label}',
-    wrongPasswordWait: 'كلمة مرور خاطئة لـ {label}؛ أُوقف الدخول {seconds} ثانية',
-    formatAmount: (wire) => formatAmount(wire, 'ar'),
+    wrongPasswordWait: 'كلمة مرور خاطئة لـ {label}؛ أُوقف الدخول {seconds}',
+    // A negative amount is isolated, or its minus sign is drawn behind the number.
+    formatAmount: (wire) => wire.startsWith('-') ? `\u2066${formatAmount(wire)}\u2069` : formatAmount(wire),
   },
   settingsPage: {
     ownerOnly: 'صاحب المحل فقط يستطيع تغيير هذه الإعدادات.',
@@ -494,7 +505,7 @@ export const ar: Strings = {
     timeZoneLabel: 'المنطقة الزمنية',
     timeZoneHint: 'تستخدم الإيصالات والتقارير والسجل هذا التوقيت.',
     dayEndsLabel: 'ينتهي اليوم عند',
-    dayEndsHint: 'للمحلات التي تعمل بعد منتصف الليل. المبيعات قبل هذا الوقت تُحسب من اليوم السابق. النسخ اليومية تبقى حسب أيام التقويم.',
+    dayEndsHint: 'للمحلات التي تعمل بعد منتصف الليل. المبيعات قبل هذا الوقت تُحسب من اليوم السابق.',
   },
   printing: {
     printer: 'الطابعة',
@@ -812,7 +823,7 @@ export const ar: Strings = {
     credit_limit: 'سيتجاوز العميل حد الدين. الحد {limit}، والرصيد الحالي {balance}.',
     cash_short: 'النقد غير كافٍ. ينقص {short_by}.',
     duplicate_name: 'يوجد بالفعل منتج بهذا الاسم: {name}. إذا كان موقوفاً، فأعد تفعيله.',
-    name_too_long: 'الاسم طويل جداً (الحد الأقصى ٨٠ حرفاً).',
+    name_too_long: 'الاسم طويل جداً (الحد الأقصى 80 حرفاً).',
     insufficient_drawer_cash: 'النقد في الصندوق غير كافٍ.',
     cancelled: 'هذا ملغى ولا يمكن تعديله.',
     linked_amount_immutable: 'هذا الدين ناتج عن بيع، ولا يمكن تغيير مبلغه.',
@@ -831,7 +842,7 @@ export const ar: Strings = {
     same_password: 'يجب أن تختلف كلمة المرور الجديدة عن الحالية.',
     recovery_unavailable: 'لا يوجد رمز استرداد لمالك نشط في هذا المتجر.',
     invalid_recovery_code: 'رمز الاسترداد غير صحيح.',
-    too_many_attempts: 'كلمات مرور خاطئة كثيرة. حاول مرة أخرى بعد {seconds} ثانية.',
+    too_many_attempts: 'كلمات مرور خاطئة كثيرة. حاول مرة أخرى بعد {seconds}.',
   },
   recovery: {
     missing_database: 'ملف بيانات المحل غير موجود. استعد نسخة احتياطية.',

@@ -236,7 +236,7 @@ fn an_old_sale_with_cash_received_and_nothing_paid_shows_no_change() {
         .iter()
         .find(|line| line["label"].as_str() == Some("Owed by Ali"))
         .unwrap_or_else(|| panic!("no 'Owed by Ali' row in {labels:?}"));
-    assert_eq!(owed_row["value"], "10.00 SYP");
+    assert_eq!(owed_row["value"], "10 SYP");
 }
 
 // docs/level-understanding.md — "Take payment" (exact cash tender, partial cash change, short cash)

@@ -1,5 +1,6 @@
 import type { Strings } from './types';
 import { formatAmount } from '../utils/format';
+import { itemsCount } from '../utils/itemsCount';
 
 export const en: Strings = {
   appName: 'Safqa',
@@ -169,6 +170,16 @@ export const en: Strings = {
     pickBoth: 'Select both dates.',
     incomplete: 'Choose valid dates.',
     from_after_to: 'From is after To',
+  },
+  durations: {
+    seconds: (n) => itemsCount(n, 'en', {
+      zero: '{count} seconds', one: '{count} second', two: '{count} seconds',
+      few: '{count} seconds', many: '{count} seconds', other: '{count} seconds',
+    }),
+    minutes: (n) => itemsCount(n, 'en', {
+      zero: '{count} minutes', one: '{count} minute', two: '{count} minutes',
+      few: '{count} minutes', many: '{count} minutes', other: '{count} minutes',
+    }),
   },
   historyPage: {
     title: 'Sales history',
@@ -357,7 +368,7 @@ export const en: Strings = {
     backToLogin: 'Back to sign in',
     needCode: 'Type the recovery code',
     recoverDone: 'The password of {username} was changed. Sign in with the new password.',
-    waitSeconds: 'Too many wrong codes. Try again in {seconds} seconds.',
+    waitSeconds: 'Too many wrong codes. Try again in {seconds}.',
     lockedTitle: 'The till is locked',
     lockedHint: '{username}, type your password to continue.',
     wrongPassword: 'The password is wrong.',
@@ -452,7 +463,6 @@ export const en: Strings = {
     off: 'off',
     windowsDefault: 'Windows default',
     millimetres: '{n} mm',
-    minutes: '{n} minutes',
     empty: '(empty)',
     recoveryCodeMade: 'made a new recovery code for {label}',
     passwordRecovered: 'reset the password of {label} with the recovery code',
@@ -471,8 +481,8 @@ export const en: Strings = {
     customerAdded: 'added customer {label}',
     drawerCountFixed: 'fixed the count of drawer {label} from {from} to {to}',
     wrongPassword: 'wrong password for {label}',
-    wrongPasswordWait: 'wrong password for {label}; sign-in paused for {seconds} seconds',
-    formatAmount: (wire) => formatAmount(wire, 'en'),
+    wrongPasswordWait: 'wrong password for {label}; sign-in paused for {seconds}',
+    formatAmount: (wire) => formatAmount(wire),
   },
   settingsPage: {
     ownerOnly: 'Only the owner can change these settings.',
@@ -494,7 +504,7 @@ export const en: Strings = {
     timeZoneLabel: 'Time zone',
     timeZoneHint: 'Receipts, reports and history use this time.',
     dayEndsLabel: 'Day ends at',
-    dayEndsHint: 'For shops open after midnight. Sales before this time count as the previous day. Daily copies still use calendar days.',
+    dayEndsHint: 'For shops open after midnight. Sales before this time count as the previous day.',
   },
   printing: {
     printer: 'Printer',
@@ -832,7 +842,7 @@ export const en: Strings = {
     same_password: 'The new password must be different from the current one.',
     recovery_unavailable: 'This shop has no recovery code for an active owner.',
     invalid_recovery_code: 'The recovery code is not right.',
-    too_many_attempts: 'Too many wrong passwords. Try again in {seconds} seconds.',
+    too_many_attempts: 'Too many wrong passwords. Try again in {seconds}.',
   },
   recovery: {
     missing_database: 'The shop data file is missing. Restore a backup.',

@@ -83,15 +83,15 @@ test('a return that lowered the debt is a row of the panel, shown as a reduction
   const text = words(panel(ledger([debt, partialReturn], { returned: '40.00', owed: '60.00' })))
   expect(text).toContain('Returns and cancellations')
   expect(text).toContain('Return #12')
-  expect(text).toContain('-40.00 USD')
-  expect(text).toContain('60.00 USD')
+  expect(text).toContain('-40 USD')
+  expect(text).toContain('60 USD')
 })
 
 test('a whole-sale cancellation reads "Cancelled sale" and a partial return reads "Return"', () => {
   const cancelled = { ...partialReturn, id: 5, amount: '60.00', is_cancel: true }
   const text = words(panel(ledger([{ ...debt, status: 'cancelled', remaining_balance: '0.00' }, partialReturn, cancelled], { returned: '0.00', owed: '0.00' })))
-  expect(text).toContain('Return #12 22/11/2026 11:30 -40.00 USD')
-  expect(text).toContain('Cancelled sale #12 22/11/2026 11:30 -60.00 USD')
+  expect(text).toContain('Return #12 22/11/2026 11:30 -40 USD')
+  expect(text).toContain('Cancelled sale #12 22/11/2026 11:30 -60 USD')
 })
 
 test('an Arabic panel names the return in Arabic and keeps its order number left to right', () => {
@@ -229,26 +229,26 @@ const sold = (changes: Record<string, unknown> = {}, items: unknown[] = [item]) 
 const account = (entry: unknown) => ledger([entry], { returned: '0.00', owed: '19.00' })
 
 test('a debt leads with what is still owed on it, with the original beside it when they differ', () => {
-  expect(words(panel(account(sold())))).toContain('Left 19.00 USD of 54.00 USD')
+  expect(words(panel(account(sold())))).toContain('Left 19 USD of 54 USD')
   expect(words(panel(account(sold()), arabic))).toContain('باقي')
   expect(words(panel(account(sold()), arabic))).toContain('من أصل')
 
   const untouched = words(panel(account(sold({ remaining_balance: '54.00' }))))
-  expect(untouched).toContain('Left 54.00 USD')
-  expect(untouched).not.toContain(' of 54.00 USD')
+  expect(untouched).toContain('Left 54 USD')
+  expect(untouched).not.toContain(' of 54 USD')
 })
 
 test('a settled or cancelled debt reads as nothing owed', () => {
   const settled = sold({ status: 'paid', remaining_balance: '0.00' })
-  expect(words(panel(account(settled)))).toContain('Left 0.00 USD of 54.00 USD')
+  expect(words(panel(account(settled)))).toContain('Left 0 USD of 54 USD')
   // The old shop could leave a balance on a debt whose sale was cancelled.
   const cancelled = sold({ status: 'cancelled', remaining_balance: '54.00' })
-  expect(words(panel(account(cancelled)))).toContain('Left 0.00 USD of 54.00 USD')
+  expect(words(panel(account(cancelled)))).toContain('Left 0 USD of 54 USD')
 })
 
 test('goods show the quantity, the price of one and the line total', () => {
   const html = panel(account(sold()))
-  expect(words(html)).toContain('Tea (Box) 3 × 18.00 USD 54.00 USD')
+  expect(words(html)).toContain('Tea (Box) 3 × 18 USD 54 USD')
   expect(words(html)).not.toContain('returned')
   expect(html).not.toContain('line-through')
 })

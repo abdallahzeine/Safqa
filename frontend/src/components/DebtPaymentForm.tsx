@@ -1,7 +1,7 @@
 import { useId, useState, type FormEvent } from 'react';
 import { useFormat } from '../i18n/useFormat';
 import { useLanguage } from '../i18n/useLanguage';
-import { formatWire, MAX_CENTS, parsePaymentAmount, wireToCents } from '../utils/money';
+import { formatBox, MAX_CENTS, parsePaymentAmount, wireToCents } from '../utils/money';
 import { Button, Choice, Field } from './ui';
 
 export type DebtPayMethod = 'cash' | 'card';
@@ -42,7 +42,7 @@ export default function DebtPaymentForm({ balance, busy, checking, canWrite, onS
 
   function payInFull() {
     const capped = balanceCents > MAX_CENTS;
-    setAmount(capped ? formatWire(MAX_CENTS) : balance);
+    setAmount(formatBox(capped ? MAX_CENTS : balanceCents));
     setCappedNote(capped);
     setServerError(null);
   }

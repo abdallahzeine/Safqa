@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { formatWire, lineTotal, parseMoney, parsePaymentAmount, wireToCents } from './money.ts'
+import { formatBox, formatWire, lineTotal, parseMoney, parsePaymentAmount, wireToCents } from './money.ts'
 
 test('parseMoney parses valid amounts up to the limit and rejects invalid input', () => {
   expect(parseMoney('12')).toBe(1200)
@@ -40,4 +40,13 @@ test('parseMoney and parsePaymentAmount accept Arabic and Persian digits and rej
   expect(parsePaymentAmount('1,5')).toBeNull()
   expect(parsePaymentAmount('٩٠٠٧١٩٩٢٥٤٧٤٠٩٫٩١')).toBe(9007199254740991)
   expect(parsePaymentAmount('٩٠٠٧١٩٩٢٥٤٧٤٠٩٫٩٢')).toBeNull()
+})
+
+test('formatBox writes an amount for an input box without empty zeros, and it reads back the same', () => {
+  expect(formatBox(500000)).toBe('5000')
+  expect(formatBox(250)).toBe('2.50')
+  expect(formatBox(5)).toBe('0.05')
+  expect(formatBox(0)).toBe('0')
+  expect(formatBox(999999999999)).toBe('9999999999.99')
+  expect(parseMoney(formatBox(500000))).toBe(500000)
 })

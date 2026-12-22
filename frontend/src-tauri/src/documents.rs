@@ -177,7 +177,7 @@ fn quantity_label(product: &str, variant: &str, quantity: impl std::fmt::Display
     format!("{} × {quantity}", variant_label(product, variant))
 }
 
-// "Soap (Bar)", then "2 × 3.00" with the line's value at the end.
+// "Soap (Bar)", then "2 × 3" with the line's value at the end.
 fn item_lines(b: &mut Builder, item: &SaleItem, quantity: u32, value: Money) {
     b.text(
         &variant_label(&item.product_name, &item.variant_name),
@@ -192,7 +192,7 @@ fn item_lines(b: &mut Builder, item: &SaleItem, quantity: u32, value: Money) {
     );
 }
 
-// "Soap (Bar)", then "2 × 3.00", with how many of them came back at the end when any did.
+// "Soap (Bar)", then "2 × 3", with how many of them came back at the end when any did.
 fn goods_lines(b: &mut Builder, t: &Texts, item: &LedgerItem) {
     b.text(
         &variant_label(&item.product_name, &item.variant_name),
@@ -651,7 +651,7 @@ fn bound_text(wire: &str, last: bool, zone: Tz) -> Result<Option<String>> {
     )?))
 }
 
-// "3 (12,000.00 SYP)": how many, and what they came to.
+// "3 (12,000 SYP)": how many, and what they came to.
 fn count_and_money(b: &Builder, count: u64, total: &str) -> String {
     format!("{count} ({})", b.money(total))
 }

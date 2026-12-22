@@ -1817,7 +1817,7 @@ fn a_cashier_can_sell_manage_drawer_look_up_history_create_customer_and_collect_
     let receipt = shop
         .document(json!({"kind": "receipt", "id": cash_sale["sale"]["id"]}))
         .expect("receipt");
-    // The receipt's bold Total row carries the 7.00 sale, then the cash handed over and the change.
+    // The receipt's bold Total row carries the 7 sale, then the cash handed over and the change.
     let row_values = |doc: &Value| -> Vec<String> {
         doc["lines"]
             .as_array()
@@ -1834,10 +1834,10 @@ fn a_cashier_can_sell_manage_drawer_look_up_history_create_customer_and_collect_
         .find(|line| line["type"] == "row" && line["bold"] == true)
         .expect("a bold total row");
     // Total-type lines name the currency: the number isolated, then the symbol.
-    assert_eq!(total_row["value"], "\u{200F}\u{2066}7.00\u{2069} ل.س");
+    assert_eq!(total_row["value"], "\u{200F}\u{2066}7\u{2069} ل.س");
     let receipt_values = row_values(&receipt);
-    assert!(receipt_values.contains(&"\u{200F}\u{2066}10.00\u{2069} ل.س".to_owned()), "{receipt_values:?}");
-    assert!(receipt_values.contains(&"\u{200F}\u{2066}3.00\u{2069} ل.س".to_owned()), "{receipt_values:?}");
+    assert!(receipt_values.contains(&"\u{200F}\u{2066}10\u{2069} ل.س".to_owned()), "{receipt_values:?}");
+    assert!(receipt_values.contains(&"\u{200F}\u{2066}3\u{2069} ل.س".to_owned()), "{receipt_values:?}");
 
     // Look up debt and collect cash & card payments.
     let debts = shop.rows("debts_list", json!({})).expect("debts_list");
@@ -1872,21 +1872,21 @@ fn a_cashier_can_sell_manage_drawer_look_up_history_create_customer_and_collect_
     let closeout = shop
         .document(json!({"kind": "closeout", "id": drawer_id}))
         .expect("closeout");
-    // The close-out opened and closed by layla: opening 25.00, her 7.00 of cash sales, 4.00 of cash
-    // debt payments, nothing put in, 5.00 taken out, 31.00 expected, 31.00 counted, no difference.
+    // The close-out opened and closed by layla: opening 25, her 7 of cash sales, 4 of cash
+    // debt payments, nothing put in, 5 taken out, 31 expected, 31 counted, no difference.
     let values = row_values(&closeout);
     assert_eq!(values.iter().filter(|value| *value == "layla").count(), 2, "{values:?}");
     assert_eq!(
         values[values.len() - 8..],
         [
-            "\u{200F}\u{2066}25.00\u{2069} ل.س",
-            "\u{200F}\u{2066}7.00\u{2069} ل.س",
-            "\u{200F}\u{2066}4.00\u{2069} ل.س",
-            "\u{200F}\u{2066}0.00\u{2069} ل.س",
-            "\u{200F}\u{2066}5.00\u{2069} ل.س",
-            "\u{200F}\u{2066}31.00\u{2069} ل.س",
-            "\u{200F}\u{2066}31.00\u{2069} ل.س",
-            "\u{200F}\u{2066}0.00\u{2069} ل.س",
+            "\u{200F}\u{2066}25\u{2069} ل.س",
+            "\u{200F}\u{2066}7\u{2069} ل.س",
+            "\u{200F}\u{2066}4\u{2069} ل.س",
+            "\u{200F}\u{2066}0\u{2069} ل.س",
+            "\u{200F}\u{2066}5\u{2069} ل.س",
+            "\u{200F}\u{2066}31\u{2069} ل.س",
+            "\u{200F}\u{2066}31\u{2069} ل.س",
+            "\u{200F}\u{2066}0\u{2069} ل.س",
         ],
         "{values:?}"
     );

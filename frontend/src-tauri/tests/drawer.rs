@@ -183,7 +183,7 @@ fn reopening_the_shop_preserves_the_cash_movement_and_the_exact_closeout() {
         .unwrap();
     for (label, amount) in [
         ("المفروض أن يكون في الصندوق", "\u{200F}\u{2066}20.25\u{2069} ل.س"),
-        ("المعدود", "\u{200F}\u{2066}20.00\u{2069} ل.س"),
+        ("المعدود", "\u{200F}\u{2066}20\u{2069} ل.س"),
         ("الفرق", "\u{200F}\u{2066}-0.25\u{2069} ل.س"),
     ] {
         assert_eq!(find_row(&closeout_document, label), Some(amount), "{label}");
@@ -343,23 +343,23 @@ fn a_full_shift_with_every_way_of_paying_closes_to_the_same_money_the_report_sho
             ("متوسط الطلب", "\u{200F}\u{2066}27.31\u{2069} ل.س"),
             ("نقدي", "\u{200F}\u{2066}27.50\u{2069} ل.س"),
             ("بطاقة", "\u{200F}\u{2066}14.50\u{2069} ل.س"),
-            ("أخرى", "\u{200F}\u{2066}40.00\u{2069} ل.س"),
+            ("أخرى", "\u{200F}\u{2066}40\u{2069} ل.س"),
             ("دفع لاحقاً", "\u{200F}\u{2066}27.25\u{2069} ل.س"),
-            ("المحصّل من الديون", "\u{200F}\u{2066}5.00\u{2069} ل.س"),
+            ("المحصّل من الديون", "\u{200F}\u{2066}5\u{2069} ل.س"),
             ("المرتجعات والإلغاءات", "0"),
-            ("قيمة المرتجعات", "\u{200F}\u{2066}0.00\u{2069} ل.س"),
-            ("تخفيض الدين", "\u{200F}\u{2066}0.00\u{2069} ل.س"),
-            ("المبالغ المستردة نقداً", "\u{200F}\u{2066}0.00\u{2069} ل.س"),
-            ("المبالغ المستردة بالبطاقة", "\u{200F}\u{2066}0.00\u{2069} ل.س"),
-            ("طلبات أُنشئت وأُلغيت في هذه الفترة", "1 (\u{200F}\u{2066}40.00\u{2069} ل.س)"),
+            ("قيمة المرتجعات", "\u{200F}\u{2066}0\u{2069} ل.س"),
+            ("تخفيض الدين", "\u{200F}\u{2066}0\u{2069} ل.س"),
+            ("المبالغ المستردة نقداً", "\u{200F}\u{2066}0\u{2069} ل.س"),
+            ("المبالغ المستردة بالبطاقة", "\u{200F}\u{2066}0\u{2069} ل.س"),
+            ("طلبات أُنشئت وأُلغيت في هذه الفترة", "1 (\u{200F}\u{2066}40\u{2069} ل.س)"),
             ("صافي المبيعات", "\u{200F}\u{2066}109.25\u{2069} ل.س"),
-            ("ديون مضافة يدوياً", "0 (\u{200F}\u{2066}0.00\u{2069} ل.س)"),
+            ("ديون مضافة يدوياً", "0 (\u{200F}\u{2066}0\u{2069} ل.س)"),
             ("المبيعات", "4 (\u{200F}\u{2066}109.25\u{2069} ل.س)"),
             ("المقبوض نقداً", "\u{200F}\u{2066}32.50\u{2069} ل.س"),
             ("المقبوض بالبطاقة", "\u{200F}\u{2066}14.50\u{2069} ل.س"),
             ("حليب (علبة) × 3", "21.75"),
             ("خبز (ربطة) × 3", "7.50"),
-            ("زيت (ليتر) × 2", "80.00"),
+            ("زيت (ليتر) × 2", "80"),
         ])
     );
     let closeout = shop
@@ -372,13 +372,13 @@ fn a_full_shift_with_every_way_of_paying_closes_to_the_same_money_the_report_sho
             ("فُتحت بواسطة", "sara"),
             ("أُغلقت", "22/11/2026 18:00"),
             ("أُغلقت بواسطة", "sara"),
-            ("المبلغ الافتتاحي", "\u{200F}\u{2066}100.00\u{2069} ل.س"),
+            ("المبلغ الافتتاحي", "\u{200F}\u{2066}100\u{2069} ل.س"),
             ("مبيعات نقدية", "\u{200F}\u{2066}67.50\u{2069} ل.س"),
-            ("تحصيل الديون نقداً", "\u{200F}\u{2066}5.00\u{2069} ل.س"),
-            ("إدخال نقدي", "\u{200F}\u{2066}0.00\u{2069} ل.س"),
-            ("إخراج نقدي", "\u{200F}\u{2066}43.00\u{2069} ل.س"),
+            ("تحصيل الديون نقداً", "\u{200F}\u{2066}5\u{2069} ل.س"),
+            ("إدخال نقدي", "\u{200F}\u{2066}0\u{2069} ل.س"),
+            ("إخراج نقدي", "\u{200F}\u{2066}43\u{2069} ل.س"),
             ("المفروض أن يكون في الصندوق", "\u{200F}\u{2066}129.50\u{2069} ل.س"),
-            ("المعدود", "\u{200F}\u{2066}129.00\u{2069} ل.س"),
+            ("المعدود", "\u{200F}\u{2066}129\u{2069} ل.س"),
             ("الفرق", "\u{200F}\u{2066}-0.50\u{2069} ل.س"),
         ])
     );
@@ -1126,12 +1126,12 @@ fn two_shifts_in_one_day_track_opening_difference_and_isolate_shift_reports() {
     assert_eq!(close2["summary"]["expected"], "128.00");
     assert_eq!(close2["summary"]["difference"], "0.00");
 
-    // Close-out receipt for shift 2 shows the -2.00 opening difference and basel's name.
+    // Close-out receipt for shift 2 shows the -2 opening difference and basel's name.
     let closeout = shop
         .document(json!({"kind": "closeout", "id": shift2}))
         .expect("shift 2 closeout");
     let text = doc_text(&closeout);
-    assert_eq!(find_row(&closeout, "Opening difference"), Some("-2.00 SYP"), "{text}");
+    assert_eq!(find_row(&closeout, "Opening difference"), Some("-2 SYP"), "{text}");
     // basel both opened and closed this drawer, so "basel" alone would match either row.
     assert_eq!(find_row(&closeout, "Opened by"), Some("basel"), "{text}");
     assert_eq!(find_row(&closeout, "Closed by"), Some("basel"), "{text}");
@@ -1933,12 +1933,12 @@ fn the_closeout_document_shows_the_fixed_count() {
     // A total-type line names the currency: the number isolated, then the symbol.
     assert_eq!(
         find_row(&closeout, "المعدود"),
-        Some("\u{200F}\u{2066}150.00\u{2069} ل.س"),
+        Some("\u{200F}\u{2066}150\u{2069} ل.س"),
         "{text}"
     );
     assert_eq!(
         find_row(&closeout, "الفرق"),
-        Some("\u{200F}\u{2066}0.00\u{2069} ل.س"),
+        Some("\u{200F}\u{2066}0\u{2069} ل.س"),
         "{text}"
     );
 }

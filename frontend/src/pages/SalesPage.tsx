@@ -476,8 +476,8 @@ export default function SalesPage({ openPrinterSettings, openProducts }: PageLin
 
   const isChangeMessage = checkout.message?.kind === 'change';
 
-  const payButton = (
-    <Button className="btn-primary btn-lg shrink-0" loading={busy} disabled={!checkout.canOpen} aria-keyshortcuts="F2" onClick={openPay}>
+  const payButton = (className = '') => (
+    <Button className={`btn-primary btn-lg shrink-0 ${className}`} loading={busy} disabled={!checkout.canOpen} aria-keyshortcuts="F2" onClick={openPay}>
       {t.checkout.title}
       <KeyHint keys="F2" />
     </Button>
@@ -550,10 +550,10 @@ export default function SalesPage({ openPrinterSettings, openProducts }: PageLin
       </div>
       <footer className="grid shrink-0 gap-2">
         <div className="divider my-0" />
-        <Row label={t.sales.total} className="items-baseline text-2xl tabular-nums">
+        <Row label={t.sales.total} className="flex-wrap items-baseline text-2xl tabular-nums *:last:ms-auto">
           {moneyCents(totalCents)}
         </Row>
-        {payButton}
+        {payButton()}
         {salePending && <p className="text-xs opacity-70">{t.sales.payBlockedPending}</p>}
         {(lines.length > 0 || showUndo) && (
           <div className={showUndo ? 'alert alert-info alert-soft flex justify-center gap-1 py-2 text-sm' : undefined}>
@@ -587,7 +587,7 @@ export default function SalesPage({ openPrinterSettings, openProducts }: PageLin
               className="card-sm min-h-0 max-h-[min(50%,21rem)] shrink-0 [&>.card-body]:min-h-0"
             >
               {lastChange !== null && (
-                <Row label={t.sales.change} className="shrink-0 items-baseline text-2xl font-bold tabular-nums">
+                <Row label={t.sales.change} className="shrink-0 flex-wrap items-baseline text-2xl font-bold tabular-nums *:last:ms-auto">
                   <bdi>{moneyCents(lastChange)}</bdi>
                 </Row>
               )}
@@ -669,12 +669,13 @@ export default function SalesPage({ openPrinterSettings, openProducts }: PageLin
                             <p className="line-clamp-2 font-medium wrap-anywhere leading-tight">{product.name}</p>
                             {actives.length > 1 && <p className="line-clamp-1 text-xs opacity-60">{actives.map((v) => v.name).join(' · ')}</p>}
                           </div>
-                          <p className="mt-auto flex grow-0 flex-wrap gap-x-1 text-base font-bold tabular-nums">
-                            <span className="whitespace-nowrap">{lowPrice}</span>
+                          {/* A card is narrow: the currency may wrap under a large price, the digits never do. */}
+                          <p className="mt-auto flex grow-0 flex-wrap gap-x-1 text-sm font-bold tabular-nums sm:text-base">
+                            <span>{lowPrice}</span>
                             {highPrice !== undefined && (
                               <>
                                 {' – '}
-                                <span className="whitespace-nowrap">{highPrice}</span>
+                                <span>{highPrice}</span>
                               </>
                             )}
                           </p>
@@ -736,24 +737,25 @@ export default function SalesPage({ openPrinterSettings, openProducts }: PageLin
         </aside>
       </div>
 
-      <footer className="navbar shrink-0 gap-2 rounded-box bg-base-200 min-[1100px]:hidden">
+      {/* The total wraps under the count, and one too long to share the line pushes Pay below it. It is never cut. */}
+      <footer className="navbar shrink-0 flex-wrap gap-2 rounded-box bg-base-200 min-[1100px]:hidden">
         <button
           type="button"
-          className="btn btn-ghost btn-lg min-w-0 flex-1 justify-between gap-2"
+          className="btn btn-ghost btn-lg h-auto min-h-(--size) min-w-min basis-0 grow-999 justify-between gap-2 py-1"
           aria-haspopup="dialog"
           aria-expanded={cartOpen}
           onClick={() => setCartOpen(true)}
         >
-          <span className="flex min-w-0 truncate items-center gap-2">
+          <span className="flex flex-wrap items-center gap-x-2">
             <span className="sr-only">{t.sales.cartTitle}</span>
             <span>{countText(cartCount)}</span>
             <span aria-hidden="true">·</span>
             <span className="sr-only">{t.sales.total}</span>
-            <bdi className="text-lg">{moneyCents(totalCents)}</bdi>
+            <bdi className="whitespace-nowrap text-lg">{moneyCents(totalCents)}</bdi>
           </span>
           <ChevronUp aria-hidden="true" className="size-4 shrink-0" />
         </button>
-        {payButton}
+        {payButton('grow')}
       </footer>
 
       {cartOpen && (
@@ -798,7 +800,7 @@ export default function SalesPage({ openPrinterSettings, openProducts }: PageLin
           }
         >
           <form id={payFormId} onSubmit={handlePaySubmit} onKeyDown={ignoreHeldEnter} noValidate>
-            <Row label={t.sales.total} className="my-2 items-baseline rounded-box bg-base-200 px-3 py-2 text-xl tabular-nums">{moneyCents(totalCents)}</Row>
+            <Row label={t.sales.total} className="my-2 flex-wrap items-baseline rounded-box bg-base-200 px-3 py-2 text-xl tabular-nums *:last:ms-auto">{moneyCents(totalCents)}</Row>
             <fieldset disabled={busy} className="fieldset gap-2 text-base">
               <div className="grid grid-cols-2 gap-2">
                 {choices.map(({ id, label }, index) => (
@@ -884,7 +886,7 @@ export default function SalesPage({ openPrinterSettings, openProducts }: PageLin
               )}
               {/* Part now keeps the line while the amount is being typed, so the panel does not jump. */}
               {(payChoice === 'part' || checkout.debtCents !== null) && (
-                <Row label={t.checkout.goesOnAccount} className="tabular-nums">
+                <Row label={t.checkout.goesOnAccount} className="flex-wrap tabular-nums *:last:ms-auto">
                   <bdi className="whitespace-nowrap">{checkout.debtCents === null ? '—' : moneyCents(checkout.debtCents)}</bdi>
                 </Row>
               )}
@@ -901,7 +903,7 @@ export default function SalesPage({ openPrinterSettings, openProducts }: PageLin
             <p
               id={paymentMessageId}
               aria-live="polite"
-              className={`h-12 overflow-y-auto pt-1 ${isChangeMessage ? 'text-xl font-bold tabular-nums' : `text-sm ${checkout.isError ? 'text-error' : ''}`}`}
+              className={`pt-1 ${isChangeMessage ? 'min-h-12 text-xl font-bold tabular-nums' : `h-12 overflow-y-auto text-sm ${checkout.isError ? 'text-error' : ''}`}`}
             >
               {paymentMessage}
             </p>

@@ -47,7 +47,8 @@ export default function MoveDestinationField({ leaving, target, disabled, onTarg
           <option value="" disabled>{t.accounts.pick}</option>
           {choices.map((debt) => (
             <option key={debt.id} value={debt.id}>
-              {`#${debt.id} · ${accountLabel({ name: debt.customer_name, phone: debt.customer_phone ?? null })} · ${money(debt.remaining_balance)}`}
+              {/* Each part is isolated, or an amount after a Latin name is drawn apart from its currency. */}
+              {`#${debt.id} · \u2068${accountLabel({ name: debt.customer_name, phone: debt.customer_phone ?? null })}\u2069 · \u2068${money(debt.remaining_balance)}\u2069`}
             </option>
           ))}
         </select>

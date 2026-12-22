@@ -64,7 +64,7 @@ function settingValue(key: SettingKey, value: string, t: Strings): string {
     case 'paper_width':
       return fill(audit.millimetres, { n: value });
     case 'idle_lock_minutes':
-      return fill(audit.minutes, { n: value });
+      return value === '0' ? audit.off : t.durations.minutes(Number(value));
     default:
       return value === '' ? audit.empty : value;
   }
@@ -193,7 +193,7 @@ export function auditSentence(entry: SentenceEntry, t: Strings): string {
     case 'wrong_password/user': {
       const seconds = details?.wait_seconds;
       return typeof seconds === 'number' && seconds > 0
-        ? fill(audit.wrongPasswordWait, { label, seconds: String(seconds) })
+        ? fill(audit.wrongPasswordWait, { label, seconds: t.durations.seconds(seconds) })
         : named(audit.wrongPassword);
     }
     case 'create/product':

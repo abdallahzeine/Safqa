@@ -152,8 +152,8 @@ test('a cancelled sale is no order and no sales, and the cancelled ones are coun
 
   expect(figures(page())).toEqual([
     { title: 'Orders', value: '0', desc: undefined },
-    { title: 'Sales', value: '0.00 USD', desc: undefined },
-    { title: 'Orders made and cancelled in this period', value: '1', desc: '50.00 USD' },
+    { title: 'Sales', value: '0 USD', desc: undefined },
+    { title: 'Orders made and cancelled in this period', value: '1', desc: '50 USD' },
   ])
 })
 
@@ -163,8 +163,8 @@ test('with a sale kept and one cancelled, the orders and the sales are the kept 
 
   expect(figures(page())).toEqual([
     { title: 'Orders', value: '1', desc: undefined },
-    { title: 'Sales', value: '150.00 USD', desc: undefined },
-    { title: 'Orders made and cancelled in this period', value: '1', desc: '30.00 USD' },
+    { title: 'Sales', value: '150 USD', desc: undefined },
+    { title: 'Orders made and cancelled in this period', value: '1', desc: '30 USD' },
   ])
 })
 
@@ -181,9 +181,9 @@ test('returns and cancellations and net sales appear when there is a return', ()
 
   expect(figures(page())).toEqual([
     { title: 'Orders', value: '1', desc: undefined },
-    { title: 'Sales', value: '100.00 USD', desc: undefined },
-    { title: 'Returns and cancellations', value: '40.00 USD', desc: undefined },
-    { title: 'Net sales', value: '60.00 USD', desc: undefined },
+    { title: 'Sales', value: '100 USD', desc: undefined },
+    { title: 'Returns and cancellations', value: '40 USD', desc: undefined },
+    { title: 'Net sales', value: '60 USD', desc: undefined },
   ])
 })
 
@@ -196,11 +196,11 @@ test('a negative net is shown with its minus sign and in the error colour, as Re
 
   expect(figures(html)).toEqual([
     { title: 'Orders', value: '0', desc: undefined },
-    { title: 'Sales', value: '0.00 USD', desc: undefined },
-    { title: 'Returns and cancellations', value: '40.00 USD', desc: undefined },
-    { title: 'Net sales', value: '-40.00 USD', desc: undefined },
+    { title: 'Sales', value: '0 USD', desc: undefined },
+    { title: 'Returns and cancellations', value: '40 USD', desc: undefined },
+    { title: 'Net sales', value: '-40 USD', desc: undefined },
   ])
-  expect(html).toMatch(/<div class="stat-value[^"]*text-error[^"]*">-40\.00 USD<\/div>/)
+  expect(html).toMatch(/<div class="stat-value[^"]*text-error[^"]*">-40 USD<\/div>/)
 })
 
 test('the strip says the same words as the Reports page, in Arabic too', () => {
@@ -232,7 +232,7 @@ test('a row with returns shows the returned amount next to the total, and cancel
   shown.first = summaryOf(2, '150.00', { count: 1, total: '30.00' }, '40.00', '110.00')
 
   const html = page()
-  expect(rowCell(html, 1, 4)).toContain('Returned 40.00 USD')
+  expect(rowCell(html, 1, 4)).toContain('Returned 40 USD')
   expect(rowCell(html, 2, 4)).not.toContain('Returned')
   expect(rowCell(html, 3, 4)).not.toContain('Returned')
 })
@@ -284,6 +284,6 @@ test('the owner sees the same list with the totals above it', () => {
 
   expect(figures(page())).toEqual([
     { title: 'Orders', value: '2', desc: undefined },
-    { title: 'Sales', value: '180.00 USD', desc: undefined },
+    { title: 'Sales', value: '180 USD', desc: undefined },
   ])
 })

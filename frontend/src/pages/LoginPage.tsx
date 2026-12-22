@@ -82,7 +82,7 @@ function RecoverForm({ onBack }: { onBack: () => void }) {
     } catch (err) {
       const seconds = retryAfterSeconds(err);
       const errorCode = apiErrorCode(err);
-      if (seconds !== null) setErrors({ form: t.auth.waitSeconds.replace('{seconds}', String(seconds)) });
+      if (seconds !== null) setErrors({ form: t.auth.waitSeconds.replace('{seconds}', t.durations.seconds(seconds)) });
       else if (errorCode === 'invalid_recovery_code') setErrors({ code: formatError(err) });
       else if (errorCode === 'validation') setErrors({ password: t.auth.passwordTooShort });
       else setErrors({ form: formatError(err) });
@@ -234,7 +234,8 @@ export default function LoginPage({ forceChange = false }: { forceChange?: boole
       await changePassword(current, next1);
     } catch (err) {
       const code = apiErrorCode(err);
-      if (code === 'invalid_credentials') setChangeErrors({ current: formatError(err) });
+      // The core's refusal speaks of a user name, and none is typed on this screen.
+      if (code === 'invalid_credentials') setChangeErrors({ current: t.auth.wrongPassword });
       else if (code === 'validation' || code === 'same_password') setChangeErrors({ next1: formatError(err) });
       else showError(formatError(err));
     } finally {

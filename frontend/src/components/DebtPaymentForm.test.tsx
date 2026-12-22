@@ -113,7 +113,7 @@ test('a balance under the cap: Pay all fills the balance, shows no note and send
   expect(words(html)).not.toContain('One payment can be at most')
   payInFull()
 
-  expect(input().props!.value).toBe('250.00')
+  expect(input().props!.value).toBe('250')
   expect(words(html)).not.toContain('One payment can be at most')
   expect(html).not.toContain('text-error')
 

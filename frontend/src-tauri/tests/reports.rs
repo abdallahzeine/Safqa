@@ -618,8 +618,8 @@ fn reports_filter_by_cashier_and_shift_and_break_down_each_cashier() {
     );
     assert!(lines.contains(&json!({"type": "text", "text": "By cashier", "align": "center", "size": "normal", "bold": true})));
     assert!(lines.contains(&json!({"type": "text", "text": "sara", "align": "start", "size": "normal", "bold": true})));
-    assert_eq!(find_row(&printed, "Cash taken"), Some("2.00 SYP"));
-    assert_eq!(find_row(&printed, "Card taken"), Some("6.00 SYP"));
+    assert_eq!(find_row(&printed, "Cash taken"), Some("2 SYP"));
+    assert_eq!(find_row(&printed, "Card taken"), Some("6 SYP"));
 }
 
 // docs/level-understanding.md — "What the owner does -> 4. See sales" (returns & collections on the day they happen)
@@ -1564,13 +1564,13 @@ fn with_a_kept_sale_and_a_cancelled_one_on_a_day_both_screens_count_only_the_kep
         .document(json!({"kind": "report", "preset": "today"}))
         .expect("printed report");
     let printed_row = |label: &str| find_row(&printed, label).unwrap_or_else(|| panic!("no {label} row"));
-    assert!(printed_row("Total sales").starts_with("150.00"));
+    assert!(printed_row("Total sales").starts_with("150 "));
     assert_eq!(printed_row("Orders"), "2");
     assert_eq!(printed_row("Items sold"), "2");
-    assert!(printed_row("Average order").starts_with("75.00"));
+    assert!(printed_row("Average order").starts_with("75 "));
     assert_eq!(printed_row("Returns and cancellations"), "0");
-    assert!(printed_row("Orders made and cancelled in this period").starts_with("1 (30.00"));
-    assert!(printed_row("Net sales").starts_with("150.00"));
+    assert!(printed_row("Orders made and cancelled in this period").starts_with("1 (30 "));
+    assert!(printed_row("Net sales").starts_with("150 "));
 }
 
 #[test]
@@ -2270,27 +2270,27 @@ fn the_printed_report_of_the_day_after_shows_the_cancel_as_a_return_and_the_mone
     // Tuesday: the cancel is one of the returns, worth 100.00 in cash, and 20.00 was taken back.
     let tuesday = printed(&mut shop, TUESDAY);
     assert_eq!(row(&tuesday, "Returns and cancellations"), "1");
-    assert!(row(&tuesday, "Returned value").starts_with("100.00"));
-    assert!(row(&tuesday, "Cash refunds").starts_with("100.00"));
-    assert!(row(&tuesday, "Net sales").starts_with("-100.00"));
-    assert!(row(&tuesday, "Collected from debts").starts_with("-20.00"));
-    assert!(row(&tuesday, "Orders made and cancelled in this period").starts_with("0 (0.00"));
+    assert!(row(&tuesday, "Returned value").starts_with("100 "));
+    assert!(row(&tuesday, "Cash refunds").starts_with("100 "));
+    assert!(row(&tuesday, "Net sales").starts_with("-100 "));
+    assert!(row(&tuesday, "Collected from debts").starts_with("-20 "));
+    assert!(row(&tuesday, "Orders made and cancelled in this period").starts_with("0 (0 "));
 
     // Monday still prints the sale and the payment, with nothing taken back.
     let monday = printed(&mut shop, MONDAY);
     assert_eq!(row(&monday, "Returns and cancellations"), "0");
-    assert!(row(&monday, "Total sales").starts_with("100.00"));
-    assert!(row(&monday, "Net sales").starts_with("100.00"));
-    assert!(row(&monday, "Collected from debts").starts_with("20.00"));
-    assert!(row(&monday, "Orders made and cancelled in this period").starts_with("0 (0.00"));
+    assert!(row(&monday, "Total sales").starts_with("100 "));
+    assert!(row(&monday, "Net sales").starts_with("100 "));
+    assert!(row(&monday, "Collected from debts").starts_with("20 "));
+    assert!(row(&monday, "Orders made and cancelled in this period").starts_with("0 (0 "));
 
     // Both days: the sale is only a cancelled order.
     let both = shop
         .document(json!({"kind": "report", "from_date": MONDAY, "to_date": TUESDAY}))
         .expect("printed report");
-    assert!(row(&both, "Orders made and cancelled in this period").starts_with("1 (100.00"));
-    assert!(row(&both, "Total sales").starts_with("0.00"));
-    assert!(row(&both, "Collected from debts").starts_with("0.00"));
+    assert!(row(&both, "Orders made and cancelled in this period").starts_with("1 (100 "));
+    assert!(row(&both, "Total sales").starts_with("0 "));
+    assert!(row(&both, "Collected from debts").starts_with("0 "));
 }
 
 // ---- History's summary counts like the report ---------------------------------------------------
@@ -2758,7 +2758,7 @@ fn when_the_clock_goes_back_between_two_shifts_each_report_holds_only_its_own_sa
     let printed = shop
         .document(json!({"kind": "report", "shift_id": first}))
         .expect("the printed report");
-    assert_eq!(find_row(&printed, "Total sales"), Some("20.00 SYP"), "{}", doc_text(&printed));
+    assert_eq!(find_row(&printed, "Total sales"), Some("20 SYP"), "{}", doc_text(&printed));
 }
 
 #[test]

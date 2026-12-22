@@ -5,7 +5,7 @@ import { useFormat } from '../i18n/useFormat'
 import { useLanguage } from '../i18n/useLanguage'
 import { parseWholeNumber } from '../utils/digits'
 import { returnMissing } from '../utils/missingInput'
-import { formatWire, lineTotal, parseMoney, sumCents, wireToCents } from '../utils/money'
+import { formatBox, formatWire, lineTotal, parseMoney, sumCents, wireToCents } from '../utils/money'
 import { availableRefunds, refundAmounts, remainingItems } from '../utils/returnAmounts'
 import { Button, Field, Modal, Row } from './ui'
 
@@ -112,7 +112,7 @@ export function SaleReturnDialog({ sale, cancel, busy, error, onClose, onSubmit 
           {minCash < maxCash ? (
             <Field label={t.returns.cash} hint={`${moneyCents(minCash)} – ${moneyCents(maxCash)}`}>
               <input className="input input-sm w-32" aria-label={t.returns.cash}
-                inputMode="decimal" value={cashInput ?? formatWire(maxCash)} disabled={busy}
+                inputMode="decimal" value={cashInput ?? formatBox(maxCash)} disabled={busy}
                 onChange={event => setCashInput(event.target.value)} />
             </Field>
           ) : (

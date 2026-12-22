@@ -10,3 +10,8 @@ test('the restore screen hint says how far the daily copies reach, in English an
     'تُحفظ نسخة قبل أول تغيير في كل يوم وبعد كل إغلاق للصندوق. تُحفظ نسخة لكل يوم من آخر 30 يوم عمل، ونسخة لكل شهر من آخر 12 شهرًا. اختر نسخة لاستعادتها.',
   );
 });
+
+test('the day end hint no longer says the daily copies follow calendar days', () => {
+  expect(en.settingsPage.dayEndsHint).toBe('For shops open after midnight. Sales before this time count as the previous day.');
+  expect(ar.settingsPage.dayEndsHint).toBe('للمحلات التي تعمل بعد منتصف الليل. المبيعات قبل هذا الوقت تُحسب من اليوم السابق.');
+});

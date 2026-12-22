@@ -65,6 +65,11 @@ export function formatWire(cents: number): string {
   return `${cents < 0 ? '-' : ''}${whole}.${fraction}`
 }
 
+/** Cents as text for an input box only, with no empty zeros: "5000" or "2.50". */
+export function formatBox(cents: number): string {
+  return formatWire(cents).replace(/\.00$/, '')
+}
+
 /** A wire price times a whole quantity, in cents. */
 export function lineTotal(priceWire: string, quantity: number): number {
   if (!Number.isInteger(quantity)) throw new Error(`Quantity must be a whole number: ${quantity}`)

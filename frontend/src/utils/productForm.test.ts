@@ -35,7 +35,7 @@ test('mergeProtected keeps every unsaved edit and puts the protected size back s
   expect(merged.name).toBe('Tea2')
   expect(merged.variants).toEqual([
     { id: 6, name: 'Large', price: '2.00', is_active: true },
-    { id: 5, name: 'Small', price: '1.00', is_active: false },
+    { id: 5, name: 'Small', price: '1', is_active: false },
   ])
 })
 
@@ -44,8 +44,8 @@ test('saving an edited product preserves its size IDs and normalizes whole-cent 
   expect(form).toEqual({
     id: 1, name: 'Tea', category: 'Drinks', is_active: true,
     variants: [
-      { id: 5, name: 'Small', price: '1.00', is_active: false },
-      { id: 6, name: 'Large', price: '2.00', is_active: true },
+      { id: 5, name: 'Small', price: '1', is_active: false },
+      { id: 6, name: 'Large', price: '2', is_active: true },
     ],
   })
   expect(buildProductSave({

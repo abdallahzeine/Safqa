@@ -105,8 +105,9 @@ export default function Layout({ activePage, onNavigate, shopName, username, rol
         onChange={(event) => setMenuOpen(event.target.checked)}
       />
       <div className={`drawer-content flex flex-col ${isSalesPage ? 'h-dvh' : 'min-h-screen'}`}>
-        <div className="navbar shrink-0 bg-base-200 px-4">
-          <div className="navbar-start min-w-0 flex-1 gap-3">
+        <div className="navbar shrink-0 gap-3 bg-base-200 px-4">
+          {/* This side keeps its full width, so the other one shrinks its name instead of being drawn over. */}
+          <div className="navbar-start w-auto flex-1 gap-3">
             <button
               ref={menuButton}
               type="button"
@@ -116,13 +117,13 @@ export default function Layout({ activePage, onNavigate, shopName, username, rol
               onClick={() => setMenuOpen(true)}
             >
               <Menu aria-hidden="true" className="size-5" />
-              {t.shell.menuTitle}
+              <span className="max-sm:sr-only">{t.shell.menuTitle}</span>
             </button>
-            <span className="text-lg font-bold">{t.nav[activePage]}</span>
+            <span className="whitespace-nowrap text-lg font-bold">{t.nav[activePage]}</span>
           </div>
           <div className="navbar-end w-auto min-w-0 gap-3">
             <bdi dir="ltr" className="hidden shrink-0 text-sm opacity-70 md:inline">{today}</bdi>
-            <span className="flex min-w-0 items-baseline gap-1 text-sm">
+            <span className="flex min-w-0 items-baseline gap-1 text-sm max-sm:hidden">
               <span className="tooltip tooltip-bottom min-w-0" data-tip={username}>
                 <bdi className="block max-w-40 truncate opacity-70">{username}</bdi>
               </span>

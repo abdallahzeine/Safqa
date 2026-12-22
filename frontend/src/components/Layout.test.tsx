@@ -51,3 +51,19 @@ for (const language of [english, { ...english, lang: 'ar' as const, t: ar, dir: 
     expect(shown.logout).not.toHaveBeenCalled()
   })
 }
+
+// A narrow window has no room for the name: it goes, and what is left may not be squeezed under its neighbours.
+test('the header drops the name and the menu word in a narrow window, and the title side never shrinks', () => {
+  live.reset()
+  live.begin()
+  const html = renderToStaticMarkup(
+    <LanguageContext.Provider value={english}>
+      <Layout activePage="history" onNavigate={() => {}} shopName="Shop" username="a-very-long-user-name" role="user">{null}</Layout>
+    </LanguageContext.Provider>,
+  )
+
+  expect(html).toContain('class="navbar-start w-auto flex-1 gap-3"')
+  expect(html).toContain('<span class="flex min-w-0 items-baseline gap-1 text-sm max-sm:hidden">')
+  expect(html).toContain(`<span class="max-sm:sr-only">${en.shell.menuTitle}</span>`)
+  expect(html).toContain(`<span class="whitespace-nowrap text-lg font-bold">${en.nav.history}</span>`)
+})

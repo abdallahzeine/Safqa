@@ -2,7 +2,7 @@ import { useState, type FormEvent } from 'react';
 import type { CommandInput, LedgerEntry } from '../api/contracts';
 import { useFormat } from '../i18n/useFormat';
 import { useLanguage } from '../i18n/useLanguage';
-import { formatWire, parseMoney, wireToCents } from '../utils/money';
+import { formatBox, formatWire, parseMoney, wireToCents } from '../utils/money';
 import CustomerPicker from './CustomerPicker';
 import type { CustomerAccount } from '../utils/customerNames';
 import { Button, ErrorAlert, Field, Modal } from './ui';
@@ -36,7 +36,7 @@ export default function DebtEditor({ action, customers, canWrite, busy, checking
   const currentId = action.kind === 'edit' ? action.customerId : undefined;
   const [customerId, setCustomerId] = useState(action.kind === 'delete' ? undefined : action.customerId);
   const [created, setCreated] = useState<CustomerAccount | null>(null);
-  const [amount, setAmount] = useState(debt?.amount ?? '');
+  const [amount, setAmount] = useState(debt ? formatBox(wireToCents(debt.amount)) : '');
   const [notes, setNotes] = useState(debt?.notes ?? '');
   const saleLinked = debt !== null && debt.sale_id !== null;
   // A debt needs an account chosen, except an old one that arrived without an account to start from.

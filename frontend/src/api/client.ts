@@ -70,7 +70,7 @@ export function apiErrorCode(err: unknown): ErrorCode {
  */
 export function errorMessage(
   err: unknown,
-  t: { errors: ErrorMessages },
+  t: { errors: ErrorMessages; durations: { seconds: (n: number) => string } },
   money: (wire: string) => string = (wire) => wire,
 ): string {
   const error = backendError(err)
@@ -88,7 +88,7 @@ export function errorMessage(
           balance: money(error.details.balance),
         })
       case 'too_many_attempts':
-        return fillText(t.errors.too_many_attempts, { seconds: String(error.details.retry_after_seconds) })
+        return fillText(t.errors.too_many_attempts, { seconds: t.durations.seconds(error.details.retry_after_seconds) })
     }
   }
   return t.errors[apiErrorCode(err)] ?? t.errors.internal

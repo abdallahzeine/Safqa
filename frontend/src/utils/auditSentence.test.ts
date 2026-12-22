@@ -36,9 +36,9 @@ test('describes catalog changes with old and new values', () => {
   expect(sentence('update', 'product', { is_active: { from: true, to: false } }, 'Tea'))
     .toBe('turned off product Tea');
   expect(sentence('create', 'variant', { product: 'Tea', name: 'Large', price: '5.00', is_active: true }))
-    .toBe('added size Large to Tea at 5.00');
+    .toBe('added size Large to Tea at 5');
   expect(sentence('update', 'variant', { product: 'Tea', name: 'Large', price: { from: '4.00', to: '5.00' } }))
-    .toBe('changed the price of Tea (Large) from 4.00 to 5.00');
+    .toBe('changed the price of Tea (Large) from 4 to 5');
   expect(sentence('update', 'variant', { product: 'Tea', name: 'Big', renamed_from: 'Large', is_active: { from: true, to: false } }))
     .toBe('renamed size Large of Tea to Big; turned off size Big of Tea');
   expect(sentence('delete', 'variant', { product: 'Tea', name: 'Big', price: '2.00', forced: false, deleted: true, deactivated: false }))
@@ -70,7 +70,7 @@ test('describes the time zone and day end settings by name', () => {
 test('describes fixed drawer counts, new customers, and wrong passwords in English and Arabic', () => {
   expect(
     sentence('update', 'register_session', { count_fix: true, counted_before: '1500.00', counted: '150.00' }, '#1'),
-  ).toBe('fixed the count of drawer #1 from 1,500.00 to 150.00');
+  ).toBe('fixed the count of drawer #1 from 1,500 to 150');
   expect(sentence('update', 'register_session', { closing_count: '150.00' }, '#1'))
     .toBe('closed the drawer');
 

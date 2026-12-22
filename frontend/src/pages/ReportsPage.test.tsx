@@ -90,8 +90,8 @@ test('a day that only took things back shows the returns and cancellations and t
   const html = page(english)
 
   expect(html).toContain('Returns and cancellations (1)')
-  expect(html).toContain('-100.00 USD')
-  expect(html).toContain('-20.00 USD')
+  expect(html).toContain('-100 USD')
+  expect(html).toContain('-20 USD')
   expect(html).not.toContain('Not a money value')
 })
 
@@ -123,7 +123,7 @@ test('a day with only a payment taken back still shows its report, not the empty
   const html = page(english, onlyReversal)
 
   expect(html).not.toContain(en.reports.noData)
-  expect(html).toContain('-20.00 USD')
+  expect(html).toContain('-20 USD')
 })
 
 test('best sellers that share a size id because a name was changed each get their own row key', () => {
@@ -179,7 +179,7 @@ test('net sales comes first, with how it is reached under it', () => {
   const text = words(page(english, busy))
 
   // The cancelled orders are not in total sales, so they are not taken off a second time.
-  expect(text).toContain('Net sales 380.00 USD Total sales revenue 500.00 USD less returns and cancellations 120.00 USD')
+  expect(text).toContain('Net sales 380 USD Total sales revenue 500 USD less returns and cancellations 120 USD')
   expect(text.indexOf('Net sales')).toBeLessThan(text.indexOf(en.reports.totalRevenue))
   // Said once, not again in the returns panel.
   expect(text.split('Net sales')).toHaveLength(2)
@@ -193,7 +193,7 @@ test('with nothing taken off there is no sum under net sales', () => {
 })
 
 test('net sales below zero keeps its sign, isolated from the Arabic around it', () => {
-  expect(page(english)).toContain('<bdi>-100.00 USD</bdi>')
+  expect(page(english)).toContain('<bdi>-100 USD</bdi>')
 
   const text = words(page(arabic))
   expect(text).toContain('صافي المبيعات')

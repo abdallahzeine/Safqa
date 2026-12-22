@@ -19,10 +19,13 @@ const ARABIC_CURRENCY_SYMBOLS: Record<string, string> = {
   QAR: 'ر.ق',
 };
 
-/** Format validated wire money with grouping and two decimals, without converting to a float. */
-export function formatAmount(wire: string, lang: Language): string {
-  return new Intl.NumberFormat(lang === 'ar' ? 'ar-SY' : 'en-US', {
-    minimumFractionDigits: 2,
+/**
+ * Validated wire money grouped, without converting to a float. Western digits in both languages,
+ * and two decimals only when there are cents.
+ */
+export function formatAmount(wire: string): string {
+  return new Intl.NumberFormat('en-US', {
+    minimumFractionDigits: wire.endsWith('.00') ? 0 : 2,
     maximumFractionDigits: 2,
   }).format(wire as `${number}`);
 }
@@ -35,7 +38,14 @@ export function currencyLabel(lang: Language, currency: string): string {
 
 /** Whole cents displayed in the given currency. */
 export function formatCents(cents: number, lang: Language, currency: string): string {
-  return `${formatAmount(formatWire(cents), lang)} ${currencyLabel(lang, currency)}`;
+  const amount = formatAmount(formatWire(cents));
+  const label = currencyLabel(lang, currency);
+  // Right to left, a minus sign drifts behind the number, and a label with no Arabic letter can
+  // land on its right. These are the marks paper is printed with.
+  if (lang === 'ar' && (cents < 0 || !/\p{Script=Arabic}/u.test(label))) {
+    return `\u200F\u2066${amount}\u2069 ${label}`;
+  }
+  return `${amount} ${label}`;
 }
 
 /** Rust's money text ("125.50", "-5.00") in the given currency. */

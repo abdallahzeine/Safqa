@@ -236,7 +236,7 @@ test('known refusals name the amount or the name from the details', async () => 
 
   const tooLong = await refusal({ code: 'name_too_long', details: { max: 80 } })
   expect(errorMessage(tooLong, en)).toBe('Name is too long (max 80 characters).')
-  expect(errorMessage(tooLong, ar)).toBe('الاسم طويل جداً (الحد الأقصى ٨٠ حرفاً).')
+  expect(errorMessage(tooLong, ar)).toBe('الاسم طويل جداً (الحد الأقصى 80 حرفاً).')
 
   const limit = await refusal({ code: 'credit_limit', details: { limit: '100.00', balance: '90.00' } })
   // One message for a sale and for a debt, so it names neither.

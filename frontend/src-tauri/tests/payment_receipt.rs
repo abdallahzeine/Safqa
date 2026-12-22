@@ -140,13 +140,13 @@ fn a_cashier_gets_the_payment_receipt_in_english_with_every_line_and_the_currenc
             row("Customer", "Ahmad", false),
             row("Phone", "0933 111 222", false),
             {"type": "rule"},
-            row("Order #1", "60.00", false),
-            row("Manual debt", "10.00", false),
+            row("Order #1", "60", false),
+            row("Manual debt", "10", false),
             {"type": "rule"},
-            row("Amount paid", &en("70.00"), true),
+            row("Amount paid", &en("70"), true),
             row("Payment method", "Cash", false),
-            row("Balance before", &en("85.00"), false),
-            row("Balance after", &en("15.00"), true),
+            row("Balance before", &en("85"), false),
+            row("Balance after", &en("15"), true),
             {"type": "rule"},
             text("See you soon", "normal", false),
         ]})
@@ -172,13 +172,13 @@ fn a_cashier_gets_the_payment_receipt_in_arabic_with_the_order_number_kept_left_
             row("الزبون", "Ahmad", false),
             row("الهاتف", "0933 111 222", false),
             {"type": "rule"},
-            row("الطلب \u{2066}#1\u{2069}", "60.00", false),
-            row("دين يدوي", "10.00", false),
+            row("الطلب \u{2066}#1\u{2069}", "60", false),
+            row("دين يدوي", "10", false),
             {"type": "rule"},
-            row("المبلغ المدفوع", &ar("70.00"), true),
+            row("المبلغ المدفوع", &ar("70"), true),
             row("طريقة الدفع", "نقدي", false),
-            row("الرصيد قبل الدفعة", &ar("85.00"), false),
-            row("الرصيد بعد الدفعة", &ar("15.00"), true),
+            row("الرصيد قبل الدفعة", &ar("85"), false),
+            row("الرصيد بعد الدفعة", &ar("15"), true),
             {"type": "rule"},
             text("See you soon", "normal", false),
         ]})
@@ -337,13 +337,13 @@ fn every_payment_in_the_ledger_prints_the_receipt_of_its_whole_payment_again_fro
     // Both parts of the one payment print the one receipt for 70.00.
     let mut lines = english_head("24/11/2026 14:30", "cashier");
     lines.extend([
-        row("Order #1", "60.00", false),
-        row("Manual debt", "10.00", false),
+        row("Order #1", "60", false),
+        row("Manual debt", "10", false),
         json!({"type": "rule"}),
-        row("Amount paid", &en("70.00"), true),
+        row("Amount paid", &en("70"), true),
         row("Payment method", "Cash", false),
-        row("Balance before", &en("85.00"), false),
-        row("Balance after", &en("15.00"), true),
+        row("Balance before", &en("85"), false),
+        row("Balance after", &en("15"), true),
     ]);
     lines.extend(english_foot());
     assert_eq!(from_banner, json!({"lines": lines}));
@@ -394,11 +394,11 @@ fn a_payment_on_one_debt_prints_a_receipt_with_its_debt_amount_and_what_is_left(
 
     let mut lines = english_head("24/11/2026 14:30", "cashier");
     lines.extend([
-        row("Order #1", "20.00", false),
+        row("Order #1", "20", false),
         json!({"type": "rule"}),
-        row("Amount paid", &en("20.00"), true),
+        row("Amount paid", &en("20"), true),
         row("Payment method", "Card", false),
-        row("Left on this debt", &en("40.00"), true),
+        row("Left on this debt", &en("40"), true),
     ]);
     lines.extend(english_foot());
     let wanted = json!({"lines": lines});
@@ -438,9 +438,9 @@ fn a_payment_on_one_debt_prints_in_arabic_with_the_order_number_kept_left_to_rig
 
     let lines = doc["lines"].as_array().unwrap();
     for wanted in [
-        row("الطلب \u{2066}#1\u{2069}", "20.00", false),
-        row("المبلغ المدفوع", &ar("20.00"), true),
-        row("المتبقي على هذا الدين", &ar("40.00"), true),
+        row("الطلب \u{2066}#1\u{2069}", "20", false),
+        row("المبلغ المدفوع", &ar("20"), true),
+        row("المتبقي على هذا الدين", &ar("40"), true),
     ] {
         assert!(lines.contains(&wanted), "{wanted} in {doc}");
     }
@@ -473,9 +473,9 @@ fn an_old_payment_with_no_saved_receipt_prints_without_a_balance_line() {
 
     let mut lines = english_head("20/11/2026 12:00", common::OWNER);
     lines.extend([
-        row("Order #1", "15.00", false),
+        row("Order #1", "15", false),
         json!({"type": "rule"}),
-        row("Amount paid", &en("15.00"), true),
+        row("Amount paid", &en("15"), true),
         row("Payment method", "Cash", false),
     ]);
     lines.extend(english_foot());
@@ -513,11 +513,11 @@ fn a_reversed_payment_has_no_receipt_and_the_parts_still_in_force_print_on_their
     // The 10.00 that still stands prints as a payment of its own.
     let mut lines = english_head("24/11/2026 14:30", "cashier");
     lines.extend([
-        row("Manual debt", "10.00", false),
+        row("Manual debt", "10", false),
         json!({"type": "rule"}),
-        row("Amount paid", &en("10.00"), true),
+        row("Amount paid", &en("10"), true),
         row("Payment method", "Cash", false),
-        row("Left on this debt", &en("15.00"), true),
+        row("Left on this debt", &en("15"), true),
     ]);
     lines.extend(english_foot());
     assert_eq!(
@@ -554,9 +554,9 @@ fn a_payment_moved_to_another_debt_prints_for_the_debt_it_is_on_now() {
     // The moved 60.00 prints for where it is now, with no "left" line (it is not known any more).
     let mut lines = english_head("24/11/2026 14:30", "cashier");
     lines.extend([
-        row("Manual debt", "60.00", false),
+        row("Manual debt", "60", false),
         json!({"type": "rule"}),
-        row("Amount paid", &en("60.00"), true),
+        row("Amount paid", &en("60"), true),
         row("Payment method", "Cash", false),
     ]);
     lines.extend(english_foot());
@@ -572,7 +572,7 @@ fn a_payment_moved_to_another_debt_prints_for_the_debt_it_is_on_now() {
         other["lines"]
             .as_array()
             .unwrap()
-            .contains(&row("Left on this debt", &en("15.00"), true)),
+            .contains(&row("Left on this debt", &en("15"), true)),
         "{other}"
     );
 }

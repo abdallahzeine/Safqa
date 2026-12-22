@@ -76,12 +76,12 @@ fn an_arabic_syp_receipt_shows_the_arabic_label_on_every_total_line() {
     assert_rows(
         &receipt,
         &[
-            ("المجموع", ar("4,000.00", "ل.س")),
-            ("مدفوع نقداً", ar("4,000.00", "ل.س")),
+            ("المجموع", ar("4,000", "ل.س")),
+            ("مدفوع نقداً", ar("4,000", "ل.س")),
             ("المبلغ المستلم", ar("5,000.01", "ل.س")),
             ("الباقي", ar("1,000.01", "ل.س")),
             // An item line stays a bare number.
-            ("1 × 4,000.00", "4,000.00".to_owned()),
+            ("1 × 4,000", "4,000".to_owned()),
         ],
     );
 }
@@ -96,11 +96,11 @@ fn an_english_syp_receipt_shows_the_english_label_on_every_total_line() {
     assert_rows(
         &receipt,
         &[
-            ("Total", en("4,000.00", "SYP")),
-            ("Paid in cash", en("4,000.00", "SYP")),
+            ("Total", en("4,000", "SYP")),
+            ("Paid in cash", en("4,000", "SYP")),
             ("Cash received", en("5,000.01", "SYP")),
             ("Change", en("1,000.01", "SYP")),
-            ("1 × 4,000.00", "4,000.00".to_owned()),
+            ("1 × 4,000", "4,000".to_owned()),
         ],
     );
 }
@@ -111,12 +111,12 @@ fn a_usd_shop_shows_the_usd_label_in_both_languages() {
     save(&mut shop, json!({"currency": "USD"}));
 
     let arabic = doc(&mut shop, json!({"kind": "receipt", "id": sale["id"]}));
-    assert_eq!(row(&arabic, "المجموع"), ar("4,000.00", "$"));
+    assert_eq!(row(&arabic, "المجموع"), ar("4,000", "$"));
     assert_eq!(row(&arabic, "الباقي"), ar("1,000.01", "$"));
 
     english(&mut shop);
     let english = doc(&mut shop, json!({"kind": "receipt", "id": sale["id"]}));
-    assert_eq!(row(&english, "Total"), en("4,000.00", "USD"));
+    assert_eq!(row(&english, "Total"), en("4,000", "USD"));
     assert_eq!(row(&english, "Change"), en("1,000.01", "USD"));
 }
 
@@ -133,8 +133,8 @@ fn an_amount_owed_carries_the_currency_too() {
         json!({"kind": "receipt", "id": sold["sale"]["id"]}),
     );
 
-    assert_eq!(row(&receipt, "Owed by Sara"), en("3.00", "SYP"));
-    assert_eq!(row(&receipt, "Total"), en("4.00", "SYP"));
+    assert_eq!(row(&receipt, "Owed by Sara"), en("3", "SYP"));
+    assert_eq!(row(&receipt, "Total"), en("4", "SYP"));
 }
 
 #[test]
@@ -166,17 +166,17 @@ fn a_return_receipt_shows_the_currency_on_the_returned_value_and_every_refund() 
     assert_rows(
         &refund,
         &[
-            ("قيمة المرتجعات", ar("3.00", "ل.س")),
-            ("المبالغ المستردة نقداً", ar("3.00", "ل.س")),
+            ("قيمة المرتجعات", ar("3", "ل.س")),
+            ("المبالغ المستردة نقداً", ar("3", "ل.س")),
             // An item line stays a bare number.
-            ("1 × 3.00", "3.00".to_owned()),
+            ("1 × 3", "3".to_owned()),
         ],
     );
     let reduction = doc(
         &mut shop,
         json!({"kind": "return_receipt", "id": reduced["return_entry"]["id"]}),
     );
-    assert_eq!(row(&reduction, "تخفيض الدين"), ar("3.00", "ل.س"));
+    assert_eq!(row(&reduction, "تخفيض الدين"), ar("3", "ل.س"));
 
     english(&mut shop);
     save(&mut shop, json!({"currency": "USD"}));
@@ -187,18 +187,18 @@ fn a_return_receipt_shows_the_currency_on_the_returned_value_and_every_refund() 
     assert_rows(
         &refund,
         &[
-            ("Returned value", en("3.00", "USD")),
-            ("Cash refunds", en("3.00", "USD")),
+            ("Returned value", en("3", "USD")),
+            ("Cash refunds", en("3", "USD")),
         ],
     );
     let reduction = doc(
         &mut shop,
         json!({"kind": "return_receipt", "id": reduced["return_entry"]["id"]}),
     );
-    assert_eq!(row(&reduction, "Debt reduction"), en("3.00", "USD"));
+    assert_eq!(row(&reduction, "Debt reduction"), en("3", "USD"));
 }
 
-// A drawer: 50,000.00 to start, 21,250.25 cash sale, 20,000.00 in, 15,000.00 out, counted 1,000.00 short.
+// A drawer: 50,000 to start, 21,250.25 cash sale, 20,000 in, 15,000 out, counted 1,000 short.
 fn shop_with_a_closed_drawer() -> (Shop, i64) {
     let mut shop = Shop::new();
     let cake = shop.product("Cake", &[("Whole", "21250.25")])[0];
@@ -233,13 +233,13 @@ fn a_close_out_shows_the_currency_on_every_sum_including_a_negative_difference()
     assert_rows(
         &closeout,
         &[
-            ("المبلغ الافتتاحي", ar("50,000.00", "ل.س")),
+            ("المبلغ الافتتاحي", ar("50,000", "ل.س")),
             ("مبيعات نقدية", ar("21,250.25", "ل.س")),
-            ("إدخال نقدي", ar("20,000.00", "ل.س")),
-            ("إخراج نقدي", ar("15,000.00", "ل.س")),
+            ("إدخال نقدي", ar("20,000", "ل.س")),
+            ("إخراج نقدي", ar("15,000", "ل.س")),
             ("المفروض أن يكون في الصندوق", ar("76,250.25", "ل.س")),
             ("المعدود", ar("55,250.25", "ل.س")),
-            ("الفرق", ar("-21,000.00", "ل.س")),
+            ("الفرق", ar("-21,000", "ل.س")),
         ],
     );
 
@@ -249,11 +249,11 @@ fn a_close_out_shows_the_currency_on_every_sum_including_a_negative_difference()
     assert_rows(
         &closeout,
         &[
-            ("Start", en("50,000.00", "USD")),
+            ("Start", en("50,000", "USD")),
             ("Cash sales", en("21,250.25", "USD")),
             ("Should have", en("76,250.25", "USD")),
             ("Counted", en("55,250.25", "USD")),
-            ("Difference", en("-21,000.00", "USD")),
+            ("Difference", en("-21,000", "USD")),
         ],
     );
 }
@@ -285,10 +285,10 @@ fn a_debt_statement_shows_the_currency_on_its_totals_and_owes_now() {
     assert_rows(
         &statement,
         &[
-            ("إجمالي الديون", ar("100.00", "ل.س")),
-            ("إجمالي المدفوع", ar("0.00", "ل.س")),
-            ("إجمالي المرتجع", ar("40.00", "ل.س")),
-            ("المستحق الآن", ar("60.00", "ل.س")),
+            ("إجمالي الديون", ar("100", "ل.س")),
+            ("إجمالي المدفوع", ar("0", "ل.س")),
+            ("إجمالي المرتجع", ar("40", "ل.س")),
+            ("المستحق الآن", ar("60", "ل.س")),
         ],
     );
 
@@ -298,10 +298,10 @@ fn a_debt_statement_shows_the_currency_on_its_totals_and_owes_now() {
     assert_rows(
         &statement,
         &[
-            ("Total debts", en("100.00", "USD")),
-            ("Total paid", en("0.00", "USD")),
-            ("Total returned", en("40.00", "USD")),
-            ("Owes now", en("60.00", "USD")),
+            ("Total debts", en("100", "USD")),
+            ("Total paid", en("0", "USD")),
+            ("Total returned", en("40", "USD")),
+            ("Owes now", en("60", "USD")),
         ],
     );
 }
@@ -324,7 +324,7 @@ fn a_debt_statement_leaves_the_entry_lines_as_bare_numbers() {
         })
         .map(|line| line["value"].as_str().expect("value"))
         .collect();
-    assert_eq!(values, ["100.00", "-40.00"]);
+    assert_eq!(values, ["100", "-40"]);
 }
 
 #[test]
@@ -342,18 +342,18 @@ fn a_printed_report_shows_the_currency_on_its_totals_and_counts_with_amounts() {
     assert_rows(
         &report,
         &[
-            ("إجمالي المبيعات", ar("8,000.00", "ل.س")),
-            ("متوسط الطلب", ar("4,000.00", "ل.س")),
-            ("نقدي", ar("4,000.00", "ل.س")),
-            ("بطاقة", ar("4,000.00", "ل.س")),
-            ("دفع لاحقاً", ar("0.00", "ل.س")),
-            ("المحصّل من الديون", ar("0.00", "ل.س")),
-            ("قيمة المرتجعات", ar("0.00", "ل.س")),
-            ("صافي المبيعات", ar("8,000.00", "ل.س")),
-            ("طلبات أُنشئت وأُلغيت في هذه الفترة", format!("1 ({})", ar("4,000.00", "ل.س"))),
-            ("ديون مضافة يدوياً", format!("0 ({})", ar("0.00", "ل.س"))),
+            ("إجمالي المبيعات", ar("8,000", "ل.س")),
+            ("متوسط الطلب", ar("4,000", "ل.س")),
+            ("نقدي", ar("4,000", "ل.س")),
+            ("بطاقة", ar("4,000", "ل.س")),
+            ("دفع لاحقاً", ar("0", "ل.س")),
+            ("المحصّل من الديون", ar("0", "ل.س")),
+            ("قيمة المرتجعات", ar("0", "ل.س")),
+            ("صافي المبيعات", ar("8,000", "ل.س")),
+            ("طلبات أُنشئت وأُلغيت في هذه الفترة", format!("1 ({})", ar("4,000", "ل.س"))),
+            ("ديون مضافة يدوياً", format!("0 ({})", ar("0", "ل.س"))),
             // A best seller is an item line: a bare number.
-            ("Soap (Bar) × 2", "8,000.00".to_owned()),
+            ("Soap (Bar) × 2", "8,000".to_owned()),
         ],
     );
 
@@ -362,18 +362,18 @@ fn a_printed_report_shows_the_currency_on_its_totals_and_counts_with_amounts() {
     assert_rows(
         &report,
         &[
-            ("Total sales", en("8,000.00", "SYP")),
-            ("Average order", en("4,000.00", "SYP")),
-            ("Cash", en("4,000.00", "SYP")),
-            ("Card", en("4,000.00", "SYP")),
-            ("Pay later", en("0.00", "SYP")),
-            ("Collected from debts", en("0.00", "SYP")),
-            ("Returned value", en("0.00", "SYP")),
-            ("Net sales", en("8,000.00", "SYP")),
-            ("Orders made and cancelled in this period", format!("1 ({})", en("4,000.00", "SYP"))),
-            ("Manual debts", format!("0 ({})", en("0.00", "SYP"))),
+            ("Total sales", en("8,000", "SYP")),
+            ("Average order", en("4,000", "SYP")),
+            ("Cash", en("4,000", "SYP")),
+            ("Card", en("4,000", "SYP")),
+            ("Pay later", en("0", "SYP")),
+            ("Collected from debts", en("0", "SYP")),
+            ("Returned value", en("0", "SYP")),
+            ("Net sales", en("8,000", "SYP")),
+            ("Orders made and cancelled in this period", format!("1 ({})", en("4,000", "SYP"))),
+            ("Manual debts", format!("0 ({})", en("0", "SYP"))),
             ("Orders", "2".to_owned()),
-            ("Soap (Bar) × 2", "8,000.00".to_owned()),
+            ("Soap (Bar) × 2", "8,000".to_owned()),
         ],
     );
 }
@@ -390,22 +390,22 @@ fn an_empty_or_unknown_currency_is_labelled_the_way_the_screen_labels_it() {
         .expect("forget the currency");
     assert_eq!(
         row(&doc(&mut shop, input.clone()), "المجموع"),
-        ar("4,000.00", "ل.س")
+        ar("4,000", "ل.س")
     );
     english(&mut shop);
     assert_eq!(
         row(&doc(&mut shop, input.clone()), "Total"),
-        en("4,000.00", "SYP")
+        en("4,000", "SYP")
     );
 
     // A currency with no Arabic symbol prints its code, in Arabic too.
     save(&mut shop, json!({"currency": "xof", "language": "ar"}));
     assert_eq!(
         row(&doc(&mut shop, input.clone()), "المجموع"),
-        ar("4,000.00", "XOF")
+        ar("4,000", "XOF")
     );
     english(&mut shop);
-    assert_eq!(row(&doc(&mut shop, input), "Total"), en("4,000.00", "XOF"));
+    assert_eq!(row(&doc(&mut shop, input), "Total"), en("4,000", "XOF"));
 }
 
 #[test]
@@ -431,14 +431,14 @@ fn a_reprint_uses_the_currency_as_it_is_when_printing_and_never_rewrites_the_sav
     assert_eq!(before.len(), 1);
     assert_eq!(
         row(&doc(&mut shop, input.clone()), "المجموع"),
-        ar("4,000.00", "ل.س")
+        ar("4,000", "ل.س")
     );
 
     save(&mut shop, json!({"currency": "USD"}));
 
     assert_eq!(
         row(&doc(&mut shop, input.clone()), "المجموع"),
-        ar("4,000.00", "$")
+        ar("4,000", "$")
     );
     shop.call("print_document", input).expect("print_document");
     assert_eq!(saved_texts(&shop), before);
@@ -679,7 +679,7 @@ fn the_label_sits_on_the_correct_side_of_the_number_in_each_language() {
             &currency_label(currency, Language::En),
             Language::En,
         );
-        let number = drawn("4,000.00", false);
+        let number = drawn("4,000", false);
         let both = drawn(&english, false);
         assert_eq!(
             both.0, number.0,

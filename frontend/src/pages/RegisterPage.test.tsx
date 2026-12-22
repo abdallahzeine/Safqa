@@ -214,10 +214,10 @@ test("the owner's open drawer shows the expected cash now, as Rust worked it out
   expect(html).toContain(en.register.expectedNow)
   expect(html).toContain('123.45 USD')
   for (const [label, amount] of [
-    [en.register.salesCash, '40.00 USD'],
+    [en.register.salesCash, '40 USD'],
     [en.register.debtCash, '15.50 USD'],
-    [en.register.cashIn, '20.00 USD'],
-    [en.register.cashOut, '5.00 USD'],
+    [en.register.cashIn, '20 USD'],
+    [en.register.cashOut, '5 USD'],
   ]) {
     expect(html).toMatch(new RegExp(`${label}</div><div[^>]*>${amount}</div>`))
   }
@@ -239,7 +239,7 @@ test('a cashier counting an open drawer sees no expected cash and none of its pa
   expect(html).not.toContain(en.register.cashOutNote)
   // What a cashier saw before is still there.
   expect(html).toContain(en.register.opening)
-  expect(html).toContain('100.00 USD')
+  expect(html).toContain('100 USD')
 })
 
 test('the owner can print the open drawer, and it prints that drawer\'s close-out', () => {
@@ -364,10 +364,10 @@ test('the owner sees the difference from the expected cash while counting, asked
   expect(countLine()).toBe(en.register.countedHint)
 
   count('190')
-  expect(countLine()).toBe(`${en.register.closeShort} 10.00 USD`)
+  expect(countLine()).toBe(`${en.register.closeShort} 10 USD`)
   expect(html).toContain('text-error')
   count('205')
-  expect(countLine()).toBe(`${en.register.closeOver} 5.00 USD`)
+  expect(countLine()).toBe(`${en.register.closeOver} 5 USD`)
   count('200')
   expect(countLine()).toBe(en.register.closeSame)
 })

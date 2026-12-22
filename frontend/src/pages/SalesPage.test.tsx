@@ -126,7 +126,7 @@ test('card mode shows Save, total, active Card state, and English hint', () => {
   expect(cardBtn).toContain('btn-primary')
   expect(saveBtn).toContain('type="submit"')
   expect(saveBtn).not.toContain('disabled=""')
-  expect(modal).toContain('25.00')
+  expect(modal).toContain('25 USD')
   expect(modal).toContain('Save after the card is approved')
 })
 
@@ -159,7 +159,7 @@ test('Arabic cash payment with Arabic digits shows the right change and keeps ty
 
   expect(modal).toContain('inputMode="decimal"')
   expect(modal).toContain('value="١٠٠"')
-  expect(modal).toContain('٧٥٫٠٠')
+  expect(modal).toContain('75 ر.س')
   expect(saveBtn).not.toContain('disabled=""')
 })
 
@@ -213,7 +213,7 @@ test('part now in cash shows the change live against the part, not the whole sal
 
   expect(receivedBoxes(modal)[0]).toContain('value="20.00"')
   // 20.00 handed over for 10.00 now: change 10.00 (not "short" against the 25.00 total).
-  expect(messageLine(modal)).toMatch(/^Change\s.*10\.00/)
+  expect(messageLine(modal)).toMatch(/^Change\s.*10 USD/)
   expect(messageLine(modal)).not.toContain('short')
   expect(findButton(modal, 'Save')).not.toContain('disabled=""')
 })
@@ -222,7 +222,7 @@ test('part now in cash with too little cash says how much is short and cannot be
   state.draft = { ...state.draft, ...partNow, partReceived: '4.00' }
   const modal = payDialog(renderSales(english))
 
-  expect(messageLine(modal)).toMatch(/6\.00.*short/)
+  expect(messageLine(modal)).toMatch(/6 USD.*short/)
   expect(findButton(modal, 'Save')).toContain('disabled=""')
 })
 
@@ -241,7 +241,7 @@ test('part now in Arabic shows the change with Arabic digits', () => {
   expect(receivedBoxes(modal)).toHaveLength(1)
   expect(receivedBoxes(modal)[0]).toContain('value="٢٠"')
   expect(messageLine(modal)).toContain('الباقي')
-  expect(messageLine(modal)).toContain('١٠٫٠٠')
+  expect(messageLine(modal)).toContain('10 ر.س')
 })
 
 test('part now by card hides the Cash received box and says nothing about cash', () => {
@@ -275,7 +275,7 @@ test('cash typed for the full-cash choice does not show in the part cash box, an
   expect(receivedBoxes(full)).toHaveLength(1)
   expect(receivedBoxes(full)[0]).toContain('value="30.00"')
   expect(full).not.toContain('777')
-  expect(messageLine(full)).toMatch(/^Change\s.*5\.00/)
+  expect(messageLine(full)).toMatch(/^Change\s.*5 USD/)
 })
 
 test('cart quantity input accepts Arabic text with a numeric keypad', () => {
@@ -342,7 +342,7 @@ function accountRow(markup: string, label: string): string | null {
 test('the Pay panel says what goes on the account, above the customer', () => {
   state.draft = { ...state.draft, ...partNow }
   const part = payDialog(renderSales(english))
-  expect(accountRow(part, en.checkout.goesOnAccount)).toContain('15.00')
+  expect(accountRow(part, en.checkout.goesOnAccount)).toContain('15 USD')
   expect(part.indexOf('Goes on the customer')).toBeGreaterThan(part.indexOf(`aria-label="${en.checkout.handedOver}"`))
   expect(part.indexOf('Goes on the customer')).toBeLessThan(part.indexOf('type="search"'))
 
@@ -351,7 +351,7 @@ test('the Pay panel says what goes on the account, above the customer', () => {
   expect(accountRow(payDialog(renderSales(english)), en.checkout.goesOnAccount)).toBe('—')
 
   state.draft = { ...state.draft, checkoutStatus: 'debt', customerId: undefined }
-  expect(accountRow(payDialog(renderSales(arabic)), ar.checkout.goesOnAccount)).toContain('٢٥٫٠٠')
+  expect(accountRow(payDialog(renderSales(arabic)), ar.checkout.goesOnAccount)).toContain('25 ر.س')
 
   state.draft = { ...state.draft, checkoutStatus: 'paid', method: 'card' }
   expect(accountRow(payDialog(renderSales(english)), en.checkout.goesOnAccount)).toBeNull()
@@ -376,4 +376,16 @@ test('an empty shop offers the owner the way to add products, and the cashier no
   state.isAdmin = true
   state.products = parseCommandOutput('products_list', [pickerProduct(1, 'Tea', [size(11, 1, 'Cup', true)])])
   expect(renderSales(english)).not.toContain(en.sales.goToProducts)
+})
+
+test('the total beside Pay in a narrow window is never truncated: it wraps, and Pay moves down', () => {
+  state.draft = { ...state.draft, checkoutOpen: false }
+  state.lines = [{ ...state.lines[0], quantity: 1, expected_unit_price: '9999999999.99' }]
+
+  const html = renderSales(english)
+  const footer = html.slice(html.indexOf('<footer class="navbar'))
+
+  expect(footer).toContain('9,999,999,999.99 USD')
+  expect(footer.slice(0, footer.indexOf('>'))).toContain('flex-wrap')
+  expect(footer).not.toContain('truncate')
 })

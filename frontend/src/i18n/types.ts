@@ -137,6 +137,11 @@ export interface Strings {
     incomplete: string;
     from_after_to: string;
   };
+  /** A length of time in the word form its number takes, such as "1 second" or "3 minutes". */
+  durations: {
+    seconds: (n: number) => string;
+    minutes: (n: number) => string;
+  };
   historyPage: {
     title: string;
     searchPlaceholder: string;
@@ -330,7 +335,7 @@ export interface Strings {
     needCode: string;
     /** Placeholder: {username}. */
     recoverDone: string;
-    /** Placeholder: {seconds}. */
+    /** `{seconds}` is the whole phrase from `durations.seconds`, such as "30 seconds". */
     waitSeconds: string;
     lockedTitle: string;
     /** Placeholder: {username}. */
@@ -441,7 +446,6 @@ export interface Strings {
     /** Placeholder: {n}. */
     millimetres: string;
     /** Placeholder: {n}. */
-    minutes: string;
     empty: string;
     recoveryCodeMade: string;
     passwordRecovered: string;
@@ -462,7 +466,7 @@ export interface Strings {
     /** Placeholders: {label}, {from}, {to}. */
     drawerCountFixed: string;
     wrongPassword: string;
-    /** Placeholders: {label}, {seconds}. */
+    /** Placeholders: {label}, and {seconds}: the phrase from `durations.seconds`. */
     wrongPasswordWait: string;
     formatAmount: (wire: string) => string;
   };

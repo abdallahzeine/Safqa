@@ -1,6 +1,6 @@
 import type { CommandInput, Product } from '../api/contracts.ts'
 import { asciiDigits } from './digits.ts'
-import { formatWire, parseMoney } from './money.ts'
+import { formatBox, formatWire, parseMoney, wireToCents } from './money.ts'
 
 /** What is wrong with a typed price, one reason per message at the field. */
 export type PriceProblem =
@@ -52,7 +52,7 @@ export function formFromProduct(product: Product): ProductForm {
     variants: product.variants.map(variant => ({
       id: variant.id,
       name: variant.name,
-      price: variant.price,
+      price: formatBox(wireToCents(variant.price)),
       is_active: variant.is_active,
     })),
   }
@@ -139,7 +139,7 @@ export function mergeProtected(
     if (variants.some(variant => variant.id === id)) continue
     const original = reloaded.variants.find(variant => variant.id === id)
     if (original === undefined) continue
-    variants.push({ id, name: original.name, price: original.price, is_active: false })
+    variants.push({ id, name: original.name, price: formatBox(wireToCents(original.price)), is_active: false })
   }
 
   return { ...form, variants }

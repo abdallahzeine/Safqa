@@ -11,6 +11,10 @@
 //!   cargo test -j 2 --release --test speed -- --ignored --nocapture
 //! `SAFQA_SPEED_SALES=20000` makes a smaller shop for a quick try.
 //!
+//! Two limits, checked in the release build only, keep the morning from getting slow: opening this
+//! shop, and the first change of a day with its daily copy, take at most 15 seconds each. They are
+//! meant for a modest shop PC, so a fast PC should be far below them.
+//!
 //! The numbers are the time of the Rust command (`shop.run`, which includes building the JSON
 //! value the window receives) as the median of up to 5 runs after one warm-up. The time to turn
 //! that value into text, the rows and the size of the text are reported next to it. The window's
@@ -41,6 +45,8 @@ const DAY: i64 = 24 * HOUR;
 const SHOP_OFFSET: i64 = 3 * HOUR;
 // Three years of days, ending today.
 const DAYS: i64 = 1096;
+const OPEN_LIMIT: Duration = Duration::from_secs(15);
+const FIRST_CHANGE_LIMIT: Duration = Duration::from_secs(15);
 
 // ------------------------------------------------------------------------------ random numbers
 
@@ -1255,7 +1261,13 @@ fn speed_of_every_screen_read_on_a_big_shop() {
         if counts > 50 { json!(50) } else { Value::Null },
         "the first page says where the next one starts"
     );
-    assert_eq!(all_first["summary"]["order_count"].as_i64(), Some(counts), "the summary counted every sale");
+    // A cancelled sale is no order: the summary counts it apart.
+    let summed = |pointer: &str| all_first.pointer(pointer).and_then(Value::as_i64).expect("a count");
+    assert_eq!(
+        summed("/summary/order_count") + summed("/summary/cancelled/count"),
+        counts,
+        "the summary counted every sale"
+    );
     // A later page: rows only (no summary), the next ones in order and none repeated.
     let all_second = timed(&mut shop, &mut results, g, "sales_list all time, page 2 (offset 50)", "sales_list", json!({"offset": 50}), 50);
     assert!(all_second["summary"].is_null(), "a later page has no summary");
@@ -1405,7 +1417,12 @@ fn speed_of_every_screen_read_on_a_big_shop() {
     timed(&mut shop, &mut results, g, "sales_report this_month + cashier", "sales_report", json!({"preset": "this_month", "cashier_id": cashier_id}), 1);
     timed(&mut shop, &mut results, g, "sales_report one shift (yesterday)", "sales_report", json!({"shift_id": yesterday_session}), 1);
     let all_report = timed(&mut shop, &mut results, g, "sales_report all time (also Settings 'count sales')", "sales_report", json!({}), 1);
-    assert_eq!(all_report["summary"]["order_count"].as_i64().unwrap(), counts, "the all-time report counted every sale");
+    assert_eq!(
+        all_report["summary"]["order_count"].as_i64().unwrap()
+            + all_report["cancelled"]["count"].as_i64().unwrap(),
+        counts,
+        "the all-time report counted every sale"
+    );
 
     // Drawer
     let g = "Drawer (register)";
@@ -1901,4 +1918,21 @@ fn speed_of_every_screen_read_on_a_big_shop() {
         "\nsummary: database {:.0} MB, app start {:.1} s, {} sales, built in {:.0} s",
         database_bytes as f64 / 1_048_576.0, startup.as_secs_f64(), counts, built.seconds
     );
+
+    // Both are printed before either can fail.
+    let limits = [
+        ("opening the shop", startup, OPEN_LIMIT),
+        ("the first change of the day with its daily copy", first_took, FIRST_CHANGE_LIMIT),
+    ];
+    for (what, took, limit) in limits {
+        println!("{what}: {:.1} s, limit {} s", took.as_secs_f64(), limit.as_secs());
+    }
+    if !cfg!(debug_assertions) {
+        let over: Vec<&str> = limits
+            .iter()
+            .filter(|(_, took, limit)| took > limit)
+            .map(|(what, _, _)| *what)
+            .collect();
+        assert!(over.is_empty(), "over the speed limit: {over:?}");
+    }
 }

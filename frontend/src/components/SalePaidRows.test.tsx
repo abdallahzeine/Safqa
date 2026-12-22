@@ -53,22 +53,22 @@ function lines(sale: ReturnType<typeof makeSale>): string[] {
 }
 
 test('a sale paid with one method says which, even when it was saved as another', () => {
-  expect(lines(makeSale('cash', '100.00', [['100.00', 'card']]))).toEqual(['Paid (Card) 100.00 USD'])
+  expect(lines(makeSale('cash', '100.00', [['100.00', 'card']]))).toEqual(['Paid (Card) 100 USD'])
 })
 
 test('a sale paid with two methods shows the total and one smaller line for each method', () => {
   expect(lines(makeSale('cash', '100.00', [['40.00', 'cash'], ['60.00', 'card']]))).toEqual([
-    'Paid 100.00 USD',
-    'Cash 40.00 USD',
-    'Card 60.00 USD',
+    'Paid 100 USD',
+    'Cash 40 USD',
+    'Card 60 USD',
   ])
 })
 
 test('several payments with the same method are one line', () => {
-  expect(lines(makeSale('card', '100.00', [['30.00', 'card'], ['70.00', 'card']]))).toEqual(['Paid (Card) 100.00 USD'])
+  expect(lines(makeSale('card', '100.00', [['30.00', 'card'], ['70.00', 'card']]))).toEqual(['Paid (Card) 100 USD'])
 })
 
 test('an old sale with no payment rows shows what it was saved with, and an unpaid one shows no method', () => {
-  expect(lines(makeSale('card', '30.00', []))).toEqual(['Paid (Card) 30.00 USD'])
-  expect(lines(makeSale('cash', '0.00', []))).toEqual(['Paid 0.00 USD'])
+  expect(lines(makeSale('card', '30.00', []))).toEqual(['Paid (Card) 30 USD'])
+  expect(lines(makeSale('cash', '0.00', []))).toEqual(['Paid 0 USD'])
 })

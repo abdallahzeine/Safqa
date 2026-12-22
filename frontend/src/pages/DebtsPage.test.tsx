@@ -158,7 +158,7 @@ test('after a saved payment the page says so and offers Print receipt, in Englis
   await shown.form!.onSubmit(8000, 'cash')
 
   expect(html).toContain('alert-success')
-  expect(html).toContain(en.debts.paymentSaved.replace('{amount}', '80.00 USD'))
+  expect(html).toContain(en.debts.paymentSaved.replace('{amount}', '80 USD'))
   expect(html).toContain('Print receipt')
   expect(html).not.toContain('alert-warning')
 })
@@ -307,7 +307,7 @@ test('a move past the new account\'s credit limit shows its message in the dialo
 
   await vi.waitFor(() => expect(shown.editor!.error).not.toBeNull())
   expect(shown.editor!.error).toBe(
-    'The customer would go over their credit limit. Limit 500.00 USD, current balance 450.00 USD.',
+    'The customer would go over their credit limit. Limit 500 USD, current balance 450 USD.',
   )
   expect(html).toContain('<form')
 })

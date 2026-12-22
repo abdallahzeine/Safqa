@@ -2,19 +2,21 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { beforeEach, expect, test, vi } from 'vitest'
 import { ar } from '../i18n/ar'
 import { en } from '../i18n/en'
-import { live } from '../test/liveRender'
+import { DesktopInvokeError } from '../api/desktopInvoke'
+import { apiErrorSchema } from '../api/contracts'
+import { findElement, live } from '../test/liveRender'
 import LoginPage from './LoginPage'
 
 // The two screens where someone types a new password before the app opens: the forced change and
 // "Forgot owner password". The page is called as a function so its own handlers can be pressed.
-const shown = vi.hoisted(() => ({ language: null as unknown }))
+const shown = vi.hoisted(() => ({ language: null as unknown, change: async () => {} }))
 
 vi.mock('react', async (importOriginal) => {
   const { live: hooks } = await import('../test/liveRender')
   return { ...(await importOriginal<typeof import('react')>()), ...hooks.hooks }
 })
 vi.mock('../i18n/useLanguage', () => ({ useLanguage: () => shown.language }))
-vi.mock('../auth/AuthContext', () => ({ useAuth: () => ({ login: async () => ({}), changePassword: async () => {} }) }))
+vi.mock('../auth/AuthContext', () => ({ useAuth: () => ({ login: async () => ({}), changePassword: () => shown.change() }) }))
 vi.mock('../components/Banner', () => ({ BannerStack: () => null }))
 vi.mock('../components/useBanner', () => ({ useBanner: () => ({ showError: () => {}, clearError: () => {} }) }))
 
@@ -27,6 +29,7 @@ type Tree = { props: { onSubmit: (event: unknown) => void; footer: { props: { on
 beforeEach(() => {
   live.reset()
   shown.language = english
+  shown.change = async () => {}
 })
 
 function page(forceChange: boolean) {
@@ -59,4 +62,28 @@ test('the recovery form says the rule under the new password', () => {
 
   expect(html).toContain(en.auth.recoverTitle)
   expect(html.split(RULE)).toHaveLength(2)
+})
+
+test('a wrong current password says only that the password is wrong: no user name was typed', async () => {
+  shown.change = async () => {
+    throw new DesktopInvokeError({
+      kind: 'backend',
+      error: apiErrorSchema.parse({ code: 'invalid_credentials', message: 'Invalid username or password.' }),
+    })
+  }
+  const type = (autoComplete: string, index: number, value: string) => {
+    let seen = 0
+    const box = findElement(page(true).tree, (element) => element.props?.autoComplete === autoComplete && seen++ === index)!
+    ;(box.props!.onChange as (event: { target: { value: string } }) => void)({ target: { value } })
+  }
+  type('current-password', 0, 'wrong-one')
+  type('new-password', 0, 'evening88')
+  type('new-password', 1, 'evening88')
+
+  page(true).tree.props.onSubmit({ preventDefault: () => {} })
+  await Promise.resolve()
+
+  const html = page(true).html()
+  expect(html).toContain(en.auth.wrongPassword)
+  expect(html).not.toContain(en.errors.invalid_credentials)
 })

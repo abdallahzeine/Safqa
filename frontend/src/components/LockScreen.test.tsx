@@ -73,5 +73,5 @@ test('the wait after too many tries reads as before', async () => {
     error: { code: 'too_many_attempts', message: 'Wait.', details: { retry_after_seconds: 30 } },
   })
 
-  expect(await unlockWith(wait)).toBe(en.errors.too_many_attempts.replace('{seconds}', '30'))
+  expect(await unlockWith(wait)).toBe(en.errors.too_many_attempts.replace('{seconds}', '30 seconds'))
 })

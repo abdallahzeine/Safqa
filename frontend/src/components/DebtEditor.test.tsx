@@ -88,7 +88,7 @@ test('the add-debt form says the customer would go over the credit limit, with t
   const html = form(add, english)
   expect(html).toContain('role="alert"')
   expect(words(html)).toContain(
-    'The customer would go over their credit limit. Limit 500.00 USD, current balance 450.00 USD.',
+    'The customer would go over their credit limit. Limit 500 USD, current balance 450 USD.',
   )
   expect(words(html)).not.toContain('sale')
 })
@@ -97,7 +97,7 @@ test('the edit-debt form says the same when a raise or a move is refused', () =>
   const html = form(edit, english)
   expect(html).toContain('role="alert"')
   expect(words(html)).toContain(
-    'The customer would go over their credit limit. Limit 500.00 USD, current balance 450.00 USD.',
+    'The customer would go over their credit limit. Limit 500 USD, current balance 450 USD.',
   )
 })
 

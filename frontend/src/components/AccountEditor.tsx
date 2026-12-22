@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import type { CommandInput } from '../api/contracts';
 import { useLanguage } from '../i18n/useLanguage';
-import { formatWire, parseMoney } from '../utils/money';
+import { formatBox, formatWire, parseMoney, wireToCents } from '../utils/money';
 import { accountLabel, type CustomerAccount } from '../utils/customerNames';
 import MoveDestinationField from './MoveDestinationField';
 import { Button, ErrorAlert, Field, Modal } from './ui';
@@ -26,7 +26,7 @@ export default function AccountEditor({ action, accounts, busy, error, onClose, 
   const [name, setName] = useState(account?.name ?? '');
   const [phone, setPhone] = useState(account?.phone ?? '');
   const [note, setNote] = useState(account?.note ?? '');
-  const [limit, setLimit] = useState(account?.credit_limit ?? '');
+  const [limit, setLimit] = useState(account?.credit_limit ? formatBox(wireToCents(account.credit_limit)) : '');
   const [target, setTarget] = useState('');
   const [reason, setReason] = useState('');
   const limitCents = limit.trim() === '' ? null : parseMoney(limit);
