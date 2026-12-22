@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import type { FormEvent } from 'react';
+import type { FormEvent, KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { ChevronUp, Search, X } from 'lucide-react';
 import { api, activeVariants, apiErrorCode, variantLabel, type Product, type ProductVariant } from '../api/client';
 import type { DocumentRequest } from '../api/contracts';
@@ -11,7 +11,7 @@ import OpenDrawerForm from '../components/OpenDrawerForm';
 import { usePending } from '../components/PendingBanner';
 import PrintWarning from '../components/PrintWarning';
 import { useBanner } from '../components/useBanner';
-import { useDocumentPrint, type PrinterSettingsLink } from '../components/useDocumentPrint';
+import { useDocumentPrint } from '../components/useDocumentPrint';
 import { useEmptyText } from '../components/useEmptyText';
 import { Async, Button, Choice, EmptyBox, Field, KeyHint, Modal, Panel, QtyStepper, Row } from '../components/ui';
 import { useDebounced, useLoad } from '../hooks';
@@ -20,11 +20,12 @@ import { useLanguage } from '../i18n/useLanguage';
 import { useShopSettings } from '../settings/ShopSettingsProvider';
 import { categoryChips, type CategoryChip } from '../utils/categoryChips';
 import {
+  changeDue,
   checkoutResult,
   checkoutView,
   choiceDraftPatch,
-  choiceForKey,
   choiceFromDraft,
+  payKeyAction,
   refusalEffect,
   saleInput,
   type CartLine,
@@ -37,7 +38,9 @@ import CustomerPicker from '../components/CustomerPicker';
 import type { CustomerAccount } from '../utils/customerNames';
 import { parseWholeNumber } from '../utils/digits';
 import { priceRange } from '../utils/format';
+import { itemsCount } from '../utils/itemsCount';
 import { lineTotal } from '../utils/money';
+import type { PageLinks } from '../utils/pageLinks';
 
 const GRID_LIMIT = 8;
 const UNDO_CLEAR_MS = 5_000;
@@ -103,13 +106,13 @@ function QtyInput({ value, onQtyChange, ariaLabel }: { value: number; onQtyChang
   );
 }
 
-export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) {
+export default function SalesPage({ openPrinterSettings, openProducts }: PageLinks) {
   const { t, lang, currency } = useLanguage();
   const { showWarning, clearError } = useBanner();
   const printing = useDocumentPrint();
   const emptyMessage = useEmptyText();
   const { settings, loaded, failed, reload } = useShopSettings();
-  const { recorder } = useAuth();
+  const { recorder, isAdmin } = useAuth();
   const { lines, draft, add, setQty, setLines, setDraft, clear, persistWarning, tooLarge, dismissTooLarge } = useCart();
   const { ready: pendingReady, waiting, check } = usePending();
   const { money, moneyCents, formatError } = useFormat();
@@ -125,7 +128,7 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
   const [busy, setBusy] = useState(false);
   const [checking, setChecking] = useState(false);
   const inFlight = useRef(false);
-  const [lastSale, setLastSale] = useState<{ orderNumber: number; receipt: DocumentRequest } | null>(null);
+  const [lastSale, setLastSale] = useState<{ orderNumber: number; receipt: DocumentRequest; change: string | null | undefined } | null>(null);
   // Starts where the saved draft was left, so a reopened window shows the same choice.
   const [payChoice, setPayChoice] = useState<PayChoice | null>(() => choiceFromDraft(draft));
   // The cash typed lives in the saved draft, so it also survives closing the window.
@@ -221,7 +224,8 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
   const visibleProducts = filteredProducts.slice(0, visibleCount);
   const hasMore = filteredProducts.length > visibleCount;
 
-  const countText = (n: number) => t.historyPage.itemsCount.replace('{count}', `${n}`);
+  const countText = (n: number) => itemsCount(n, lang, t.historyPage.itemsCount);
+  const lastChange = changeDue(lastSale?.change);
 
   const salePending = waiting.some((item) => item.operation.command === 'sale_create');
   // Every checkout rule reads these values: what the Pay button, the Pay panel and the Save button show and allow.
@@ -347,7 +351,7 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
   // The sale is saved (or was found saved): show it, empty the cart, print if the shop wants that.
   function finishSale(result: CheckoutResult) {
     const receipt: DocumentRequest = { kind: 'receipt', id: result.sale.id };
-    setLastSale({ orderNumber: result.sale.order_number, receipt });
+    setLastSale({ orderNumber: result.sale.order_number, receipt, change: result.sale.change });
     clear();
     if (result.note === 'outside_shift') showWarning(t.sales.outsideShift);
     if (result.shouldPrint) void printing.print(receipt);
@@ -436,22 +440,19 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
 
   // F2 opens the Pay panel; 1–4 pick Cash / Card / Pay later / Part now while it is open.
   // Esc and Enter are the panel's own: Esc closes the dialog, Enter submits its form.
-  // Keys do nothing while a sale is being sent, while the receipt is showing, or under another dialog.
+  // Keys do nothing while a sale is being sent or under another dialog. The last receipt does not stop them.
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
-      if (e.defaultPrevented || e.repeat || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
-      if (busy || checking || inFlight.current || lastSale !== null || openDrawerDialog || variantPicker !== null) return;
-
-      if (e.key === 'F2') {
-        e.preventDefault();
-        if (!draft.checkoutOpen) openPay();
-        return;
-      }
-
-      const choice = choiceForKey(e);
-      if (choice === null || !draft.checkoutOpen || isTextField(e.target)) return;
+      // Decided once: preventDefault marks the event as handled, so asking again would give nothing.
+      const action = payKeyAction(e, {
+        blocked: busy || checking || inFlight.current || openDrawerDialog || variantPicker !== null,
+        payOpen: draft.checkoutOpen,
+        inTextField: isTextField(e.target),
+      });
+      if (action === null) return;
       e.preventDefault();
-      choosePayment(choice);
+      if (action === 'open_pay') openPay();
+      else if (action !== 'ignore') choosePayment(action);
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
@@ -461,6 +462,11 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
   function handlePaySubmit(e: FormEvent) {
     e.preventDefault();
     void savePayment();
+  }
+
+  // Choosing a customer moves focus to the next field, where a still-held Enter must not save the sale.
+  function ignoreHeldEnter(e: ReactKeyboardEvent) {
+    if (e.key === 'Enter' && e.repeat) e.preventDefault();
   }
 
   function handleNewSale() {
@@ -578,8 +584,13 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
           {lastSale && (
             <Panel
               title={`${t.sales.lastSale} #${lastSale.orderNumber}`}
-              className="card-sm min-h-0 max-h-[min(45%,18rem)] shrink-0 [&>.card-body]:min-h-0"
+              className="card-sm min-h-0 max-h-[min(50%,21rem)] shrink-0 [&>.card-body]:min-h-0"
             >
+              {lastChange !== null && (
+                <Row label={t.sales.change} className="shrink-0 items-baseline text-2xl font-bold tabular-nums">
+                  <bdi>{moneyCents(lastChange)}</bdi>
+                </Row>
+              )}
               <div className="min-h-0 overflow-auto">
                 <DocumentPreview input={lastSale.receipt} />
               </div>
@@ -631,6 +642,9 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
               onRetry={() => void reloadPicker()}
               empty={filteredProducts.length === 0}
               emptyText={emptyMessage('sales', debouncedQuery !== '')}
+              emptyAction={isAdmin && debouncedQuery === '' && sellable.length === 0 && (
+                <Button className="btn-primary btn-lg" onClick={openProducts}>{t.sales.goToProducts}</Button>
+              )}
               rows={4}
             >
               <div className="grid grid-cols-2 gap-3 md:grid-cols-3 2xl:grid-cols-4">
@@ -783,7 +797,7 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
             </>
           }
         >
-          <form id={payFormId} onSubmit={handlePaySubmit} noValidate>
+          <form id={payFormId} onSubmit={handlePaySubmit} onKeyDown={ignoreHeldEnter} noValidate>
             <Row label={t.sales.total} className="my-2 items-baseline rounded-box bg-base-200 px-3 py-2 text-xl tabular-nums">{moneyCents(totalCents)}</Row>
             <fieldset disabled={busy} className="fieldset gap-2 text-base">
               <div className="grid grid-cols-2 gap-2">
@@ -851,12 +865,12 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
                   </div>
                   {/* Optional: left blank, the sale records no cash handed over and its receipt shows no change. */}
                   {checkout.partMethod === 'cash' && (
-                    <Field label={t.checkout.received}>
+                    <Field label={t.checkout.handedOver}>
                       <input
                         type="text"
                         inputMode="decimal"
                         className="input input-lg w-full tabular-nums"
-                        aria-label={t.checkout.received}
+                        aria-label={t.checkout.handedOver}
                         aria-describedby={paymentMessageId}
                         value={draft.partReceived}
                         onChange={(e) => {
@@ -868,12 +882,19 @@ export default function SalesPage({ openPrinterSettings }: PrinterSettingsLink) 
                   )}
                 </>
               )}
+              {/* Part now keeps the line while the amount is being typed, so the panel does not jump. */}
+              {(payChoice === 'part' || checkout.debtCents !== null) && (
+                <Row label={t.checkout.goesOnAccount} className="tabular-nums">
+                  <bdi className="whitespace-nowrap">{checkout.debtCents === null ? '—' : moneyCents(checkout.debtCents)}</bdi>
+                </Row>
+              )}
               {showCustomer && (
                 <CustomerPicker accounts={customers} query={draft.customerName} selected={draft.customerId}
                   disabled={busy} inputRef={nameRef} onSearch={setCustomerName} onSelect={account => {
                     forgetRefusal();
                     setDraft({ customerName: account.name, customerId: account.id });
                     setCustomers(rows => rows.some(row => row.id === account.id) ? rows : [...rows, account]);
+                    setFocusTick(n => n + 1);
                   }} />
               )}
             </fieldset>

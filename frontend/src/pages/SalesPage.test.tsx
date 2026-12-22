@@ -23,10 +23,11 @@ const state = vi.hoisted(() => ({
   } as CheckoutDraft,
   // What the product picker loads (the page asks Rust for active products).
   products: [] as unknown[],
+  isAdmin: false,
 }))
 
 vi.mock('../auth/AuthContext', () => ({
-  useAuth: () => ({ isAdmin: false, recorder: { run: vi.fn() } }),
+  useAuth: () => ({ isAdmin: state.isAdmin, recorder: { run: vi.fn() } }),
 }))
 vi.mock('../cart/CartProvider', () => ({
   useCart: () => ({
@@ -70,7 +71,7 @@ const arabic: LanguageContextValue = {
 function renderSales(ctx: LanguageContextValue): string {
   return renderToStaticMarkup(
     <LanguageContext.Provider value={ctx}>
-      <SalesPage openPrinterSettings={() => {}} />
+      <SalesPage openPrinterSettings={() => {}} openProducts={() => {}} />
     </LanguageContext.Provider>,
   )
 }
@@ -91,6 +92,7 @@ function findButton(markup: string, label: string): string {
 
 beforeEach(() => {
   state.products = []
+  state.isAdmin = false
   state.lines = [
     {
       variant: 10,
@@ -171,7 +173,9 @@ const partNow: Partial<CheckoutDraft> = {
 }
 
 function receivedBoxes(markup: string): string[] {
-  return markup.match(/<input\b[^>]*aria-label="(?:Received|المبلغ المستلم)"[^>]*>/g) ?? []
+  const labels = [en.checkout.received, en.checkout.handedOver, ar.checkout.received, ar.checkout.handedOver]
+    .map(label => label.replace(/[()]/g, '\\$&'))
+  return markup.match(new RegExp(`<input\\b[^>]*aria-label="(?:${labels.join('|')})"[^>]*>`, 'g')) ?? []
 }
 
 // The panel's one message line, where change or "short" is said.
@@ -181,7 +185,7 @@ function messageLine(markup: string): string {
   return match![1]
 }
 
-test('part now in cash shows a Cash received box after Amount paid and before the customer', () => {
+test('part now in cash shows a box for the cash handed over after Amount paid and before the customer', () => {
   state.draft = { ...state.draft, ...partNow }
   const modal = payDialog(renderSales(english))
 
@@ -190,8 +194,9 @@ test('part now in cash shows a Cash received box after Amount paid and before th
   expect(boxes[0]).toContain('inputMode="decimal"')
   expect(boxes[0]).toContain('value=""')
   expect(modal.indexOf('aria-label="Amount paid now"')).toBeGreaterThan(-1)
-  expect(modal.indexOf('aria-label="Received"')).toBeGreaterThan(modal.indexOf('aria-label="Amount paid now"'))
-  expect(modal.indexOf('aria-label="Received"')).toBeLessThan(modal.indexOf('type="search"'))
+  const handedOver = `aria-label="${en.checkout.handedOver}"`
+  expect(modal.indexOf(handedOver)).toBeGreaterThan(modal.indexOf('aria-label="Amount paid now"'))
+  expect(modal.indexOf(handedOver)).toBeLessThan(modal.indexOf('type="search"'))
 })
 
 test('part now in cash with no cash typed says nothing about change and can be saved', () => {
@@ -315,8 +320,8 @@ test('the category and All counts only count the products that can be sold', () 
   ])
   const html = renderSales(english)
 
-  expect(html).toMatch(/Drinks<\/span><span[^>]*>1 items<\/span>/)
-  expect(html).toMatch(new RegExp(`${en.sales.allProducts}</span><span[^>]*>1 items</span>`))
+  expect(html).toMatch(/Drinks<\/span><span[^>]*>1 item<\/span>/)
+  expect(html).toMatch(new RegExp(`${en.sales.allProducts}</span><span[^>]*>1 item</span>`))
 })
 
 test('with nothing that can be sold, the grid says there is nothing, not a dead card', () => {
@@ -325,4 +330,50 @@ test('with nothing that can be sold, the grid says there is nothing, not a dead 
 
   expect(html).not.toContain('Ghost')
   expect(html).toContain('Nothing here')
+})
+
+// What goes on the account, as the Pay panel draws it: the value beside its label.
+function accountRow(markup: string, label: string): string | null {
+  const escaped = label.replace(/'/g, '&#x27;')
+  const match = markup.match(new RegExp(`${escaped}</span><span[^>]*>(?:<bdi[^>]*>)?([^<]*)`))
+  return match ? match[1] : null
+}
+
+test('the Pay panel says what goes on the account, above the customer', () => {
+  state.draft = { ...state.draft, ...partNow }
+  const part = payDialog(renderSales(english))
+  expect(accountRow(part, en.checkout.goesOnAccount)).toContain('15.00')
+  expect(part.indexOf('Goes on the customer')).toBeGreaterThan(part.indexOf(`aria-label="${en.checkout.handedOver}"`))
+  expect(part.indexOf('Goes on the customer')).toBeLessThan(part.indexOf('type="search"'))
+
+  // The line keeps its place while the amount is still being typed.
+  state.draft = { ...state.draft, payAmount: '' }
+  expect(accountRow(payDialog(renderSales(english)), en.checkout.goesOnAccount)).toBe('—')
+
+  state.draft = { ...state.draft, checkoutStatus: 'debt', customerId: undefined }
+  expect(accountRow(payDialog(renderSales(arabic)), ar.checkout.goesOnAccount)).toContain('٢٥٫٠٠')
+
+  state.draft = { ...state.draft, checkoutStatus: 'paid', method: 'card' }
+  expect(accountRow(payDialog(renderSales(english)), en.checkout.goesOnAccount)).toBeNull()
+})
+
+test('a choice with nothing entered yet is not drawn as an error', () => {
+  state.draft = { ...state.draft, checkoutStatus: 'debt', method: 'cash' }
+  const modal = payDialog(renderSales(english))
+  expect(messageLine(modal)).toBe(en.accounts.pick)
+  expect(modal).not.toContain('text-error')
+})
+
+test('an empty shop offers the owner the way to add products, and the cashier none', () => {
+  state.draft = { ...state.draft, checkoutOpen: false }
+  state.isAdmin = true
+  expect(findButton(renderSales(english), en.sales.goToProducts)).toContain('btn-primary')
+  expect(findButton(renderSales(arabic), ar.sales.goToProducts)).toContain('btn-primary')
+
+  state.isAdmin = false
+  expect(renderSales(english)).not.toContain(en.sales.goToProducts)
+
+  state.isAdmin = true
+  state.products = parseCommandOutput('products_list', [pickerProduct(1, 'Tea', [size(11, 1, 'Cup', true)])])
+  expect(renderSales(english)).not.toContain(en.sales.goToProducts)
 })

@@ -1,9 +1,10 @@
-import type { ReactNode } from 'react'
+import type { ReactElement, ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { beforeEach, expect, test, vi } from 'vitest'
 import { ar } from '../i18n/ar'
 import { LanguageContext, type LanguageContextValue } from '../i18n/context'
 import { en } from '../i18n/en'
+import { live } from '../test/liveRender'
 import RegisterPage from './RegisterPage'
 
 // The page loads the drawer (it starts as an empty drawer) and the movements (they start as []).
@@ -20,10 +21,20 @@ const shown = vi.hoisted(() => ({
   presses: [] as Array<{ label: ReactNode; onClick: (() => void) | undefined }>,
   printed: [] as unknown[],
   getCurrent: undefined as unknown as (input: unknown) => Promise<unknown>,
+  // What sends a cash in/out and a count correction.
+  recorder: null as unknown,
+  fixCount: undefined as unknown as (...input: unknown[]) => Promise<unknown>,
 }))
 
+// The page's state hooks keep their values between two draws (see test/liveRender.ts), so its windows
+// can be opened, typed in and submitted through their own handlers.
+vi.mock('react', async (importOriginal) => {
+  const { live: hooks } = await import('../test/liveRender')
+  return { ...(await importOriginal<typeof import('react')>()), ...hooks.hooks }
+})
+
 vi.mock('../auth/AuthContext', () => ({
-  useAuth: () => ({ isAdmin: shown.isAdmin, recorder: null }),
+  useAuth: () => ({ isAdmin: shown.isAdmin, recorder: shown.recorder }),
 }))
 vi.mock('../components/DocView', () => ({ DocumentPreview: () => null }))
 vi.mock('../components/OpenDrawerForm', () => ({ default: () => null }))
@@ -61,6 +72,7 @@ vi.mock('../api/client', async (importOriginal) => {
       ...original.api,
       getCurrentRegister: (input: unknown) => shown.getCurrent(input),
       allRegisterSessions: async () => [],
+      fixRegisterCount: (...input: unknown[]) => shown.fixCount(...input),
     },
   }
 })
@@ -122,6 +134,9 @@ beforeEach(() => {
   shown.presses = []
   shown.printed = []
   shown.getCurrent = vi.fn(async () => ({ session: openDrawer, summary, last_counted_total: null }))
+  shown.recorder = null
+  shown.fixCount = vi.fn(async () => ({}))
+  live.reset()
 })
 
 function page(language: LanguageContextValue = english): string {
@@ -289,4 +304,216 @@ test('in Arabic the receipt number in the movements table is isolated left to ri
 
   expect(html).toContain('<bdi dir="ltr">#26</bdi>')
   expect(html).not.toContain('#11')
+})
+
+const customerPayment = {
+  ...bags,
+  id: 32,
+  kind: 'debt_payment',
+  amount: '25.00',
+  reason: 'Debt collection: Ali',
+  debt_payment: 4,
+}
+
+test('a debt payment movement is labelled as a customer payment, not a debt', () => {
+  shown.isAdmin = true
+  shown.movements = [customerPayment]
+
+  const englishHtml = page(english)
+  const arabicHtml = page(arabic)
+
+  expect(englishHtml).toContain(en.payments.kindDebtPayment)
+  expect(englishHtml).not.toContain(`>${en.status.debt}<`)
+  expect(arabicHtml).toContain(ar.payments.kindDebtPayment)
+  expect(arabicHtml).not.toContain(`>${ar.status.debt}<`)
+})
+
+// The page drawn so that its state stays: `tree` holds the handlers, `html` what a person reads.
+let tree: ReactElement
+let html = ''
+function openPage(language: LanguageContextValue = english) {
+  function Probe() {
+    live.begin()
+    tree = RegisterPage({ openPrinterSettings: () => {} }) as ReactElement
+    return tree
+  }
+  const draw = () => {
+    html = renderToStaticMarkup(
+      <LanguageContext.Provider value={language}>
+        <Probe />
+      </LanguageContext.Provider>,
+    )
+  }
+  live.onChange(draw)
+  draw()
+}
+
+type Element = ReactElement<Record<string, unknown>>
+
+// Every element the page asked for, window buttons (`actions`) included.
+function elements(node: unknown): Element[] {
+  if (Array.isArray(node)) return node.flatMap(elements)
+  if (typeof node !== 'object' || node === null || !('props' in node)) return []
+  const element = node as Element
+  return [element, ...elements(element.props.actions), ...elements(element.props.children)]
+}
+
+const button = (label: string) => elements(tree).find((element) => element.props.children === label)!
+const click = (label: string) => (button(label).props.onClick as () => void)()
+const form = () => elements(tree).find((element) => element.type === 'form')!
+const inputs = () => elements(form()).filter((element) => element.type === 'input')
+const type = (field: number, value: string) =>
+  (inputs()[field].props.onChange as (event: { target: { value: string } }) => void)({ target: { value } })
+const submitHandler = () => form().props.onSubmit as (event: { preventDefault: () => void }) => void
+const submit = () => submitHandler()({ preventDefault: () => {} })
+const settle = () => new Promise((resolve) => setTimeout(resolve, 0))
+
+// The line above the buttons: its text and how it is coloured.
+function line(): { text: string; className: string } {
+  const match = html.match(/<p[^>]*aria-live="polite"[^>]*>(.*?)<\/p>/)
+  expect(match).not.toBeNull()
+  const span = match![1].match(/^<span class="([^"]*)">(.*)<\/span>$/)
+  return span ? { className: span[1], text: span[2] } : { className: '', text: match![1] }
+}
+
+function recorder(run: () => Promise<unknown> = async () => ({})) {
+  const spy = vi.fn(run)
+  shown.recorder = { run: spy, lookup: vi.fn() }
+  return spy
+}
+
+test('a cash in window says what is missing, and only a wrong amount is red', () => {
+  recorder()
+  openPage()
+  click(en.register.cashIn)
+  const confirm = () => button(en.common.confirm)
+
+  expect(line()).toEqual({ text: en.register.missingAmount, className: 'opacity-70' })
+  expect(confirm().props.disabled).toBe(true)
+  expect(html).not.toContain('input-error')
+
+  for (const wrong of ['abc', '0']) {
+    type(0, wrong)
+    expect(line()).toEqual({ text: en.debts.invalidAmount, className: 'text-error' })
+    expect(inputs()[0].props.className).toContain('input-error')
+    expect(confirm().props.disabled).toBe(true)
+  }
+
+  type(0, '10')
+  expect(line()).toEqual({ text: en.register.missingReason, className: 'opacity-70' })
+  expect(html).not.toContain('input-error')
+  expect(html).not.toContain('text-error">')
+
+  type(1, 'Change')
+  expect(line().text).toBe('')
+  expect(confirm().props.disabled).toBe(false)
+})
+
+test('the cash out window reads in Arabic', () => {
+  shown.isAdmin = true
+  recorder()
+  openPage(arabic)
+  click(ar.register.cashOut)
+
+  expect(line().text).toBe(ar.register.missingAmount)
+  type(0, '10')
+  expect(line().text).toBe(ar.register.missingReason)
+})
+
+test('Enter in the cash window presses Confirm, and Cancel stays a plain button', () => {
+  recorder()
+  openPage()
+  click(en.register.cashIn)
+
+  expect(form().props.noValidate).toBe(true)
+  expect(inputs()).toHaveLength(2)
+  expect(button(en.common.confirm).props.type).toBe('submit')
+  expect(button(en.common.confirm).props.form).toBe(form().props.id)
+  expect(button(en.common.confirm).props.onClick).toBeUndefined()
+  expect(button(en.common.cancel).props.type).toBe('button')
+})
+
+test('submitting while something is missing saves nothing', async () => {
+  const run = recorder()
+  openPage()
+  click(en.register.cashIn)
+
+  submit()
+  type(0, '10')
+  submit()
+  await settle()
+
+  expect(run).not.toHaveBeenCalled()
+})
+
+test('two presses before the page redraws save one movement', async () => {
+  const run = recorder()
+  openPage()
+  click(en.register.cashIn)
+  type(0, '10')
+  type(1, ' Change ')
+
+  const press = submitHandler()
+  press({ preventDefault: () => {} })
+  press({ preventDefault: () => {} })
+  await settle()
+
+  expect(run).toHaveBeenCalledTimes(1)
+  expect(run).toHaveBeenCalledWith('cash_movement_create', {
+    client_reference: expect.any(String), session: 7, kind: 'cash_in', amount: '10.00', reason: 'Change',
+  })
+})
+
+test('a refused movement can be sent again', async () => {
+  const run = recorder(async () => { throw new Error('refused') })
+  openPage()
+  click(en.register.cashIn)
+  type(0, '10')
+  type(1, 'Change')
+
+  submit()
+  await settle()
+  submit()
+  await settle()
+
+  expect(run).toHaveBeenCalledTimes(2)
+})
+
+test('the count correction window asks for the reason once the amount is good', async () => {
+  shown.isAdmin = true
+  shown.drawer = { session: null, summary: null, last_counted_total: '80.00', history: [closedDrawer] }
+  openPage()
+  click(en.register.fixCount)
+
+  expect(line().text).toBe('')
+  type(0, 'abc')
+  expect(line().text).toBe('')
+  // A drawer can be counted as empty.
+  type(0, '0')
+  expect(line()).toEqual({ text: en.register.missingReason, className: 'opacity-70' })
+  submit()
+  expect(shown.fixCount).not.toHaveBeenCalled()
+
+  type(1, 'Miscounted')
+  expect(line().text).toBe('')
+  expect(button(en.common.save).props.type).toBe('submit')
+  expect(button(en.common.save).props.form).toBe(form().props.id)
+  expect(button(en.common.save).props.onClick).toBeUndefined()
+  expect(button(en.common.cancel).props.type).toBe('button')
+
+  const press = submitHandler()
+  press({ preventDefault: () => {} })
+  press({ preventDefault: () => {} })
+  await settle()
+
+  expect(shown.fixCount).toHaveBeenCalledTimes(1)
+  expect(shown.fixCount).toHaveBeenCalledWith(6, '0.00', 'Miscounted')
+})
+
+test('closing the drawer stays click-only: Enter has nothing to submit', () => {
+  openPage()
+  click(en.register.closeRegister)
+
+  expect(button(en.register.confirmClose).props.type).not.toBe('submit')
+  expect(elements(tree).some((element) => element.type === 'form' || element.props.type === 'submit')).toBe(false)
 })

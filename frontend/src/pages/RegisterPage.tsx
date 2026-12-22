@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useId, useMemo, useRef, useState } from 'react';
 import { api, apiErrorCode, type RegisterMovement, type RegisterSession, type RegisterSummary } from '../api/client';
 import type { CommandInput, DocumentRequest } from '../api/contracts';
 import { runWithRecovery } from '../api/runWithRecovery';
@@ -18,6 +18,7 @@ import { useLanguage } from '../i18n/useLanguage';
 import { useShopSettings } from '../settings/ShopSettingsProvider';
 import { canSaveCountFix } from '../utils/countFix';
 import { formatDateTime } from '../utils/dates';
+import { movementMissing } from '../utils/missingInput';
 import { formatWire, parseMoney, wireToCents } from '../utils/money';
 
 type Tone = 'up' | 'down' | 'flat';
@@ -90,7 +91,6 @@ export default function RegisterPage({ openPrinterSettings }: PrinterSettingsLin
   const [movKind, setMovKind] = useState<MovementKind | null>(null);
   const [movAmount, setMovAmount] = useState('');
   const [movReason, setMovReason] = useState('');
-  const [movTouched, setMovTouched] = useState(false);
   const [closeDialog, setCloseDialog] = useState(false);
   const [counted, setCounted] = useState('');
   const [closeNote, setCloseNote] = useState('');
@@ -99,6 +99,10 @@ export default function RegisterPage({ openPrinterSettings }: PrinterSettingsLin
   const [fixAmount, setFixAmount] = useState('');
   const [fixReason, setFixReason] = useState('');
   const [busy, setBusy] = useState(false);
+  // Set as soon as Enter or a click starts a save: `busy` is read too late to stop a second one.
+  const saving = useRef(false);
+  const movementFormId = useId();
+  const fixFormId = useId();
   // True while we ask Rust whether a request with a lost reply was saved.
   const [checking, setChecking] = useState(false);
   // Why Rust refused, said inside the dialog that is open (a banner on the page would sit behind it).
@@ -112,8 +116,7 @@ export default function RegisterPage({ openPrinterSettings }: PrinterSettingsLin
 
   // Typed text → cents. A movement must be above zero.
   const movCents = parseMoney(movAmount);
-  const movAmountOk = movCents !== null && movCents > 0;
-  const movReasonOk = movReason.trim() !== '';
+  const movMissing = movementMissing(movAmount, movReason);
   // `null` until a valid count is typed; Close stays disabled until then.
   const countedCents = parseMoney(counted);
   const fixCents = parseMoney(fixAmount);
@@ -161,12 +164,11 @@ export default function RegisterPage({ openPrinterSettings }: PrinterSettingsLin
     setMovKind(kind);
     setMovAmount('');
     setMovReason('');
-    setMovTouched(false);
     setDialogError(null);
   }
 
   async function handleMovement() {
-    if (!movKind || !session || movCents === null || !movAmountOk || !movReasonOk) return;
+    if (!movKind || !session || movCents === null || movMissing !== null || saving.current) return;
     const input = {
       client_reference: crypto.randomUUID(),
       session: session.id,
@@ -174,7 +176,12 @@ export default function RegisterPage({ openPrinterSettings }: PrinterSettingsLin
       amount: formatWire(movCents),
       reason: movReason.trim(),
     };
-    if (await send('cash_movement_create', input)) setMovKind(null);
+    saving.current = true;
+    try {
+      if (await send('cash_movement_create', input)) setMovKind(null);
+    } finally {
+      saving.current = false;
+    }
   }
 
   function openCloseDialog() {
@@ -219,7 +226,8 @@ export default function RegisterPage({ openPrinterSettings }: PrinterSettingsLin
   }
 
   async function handleFixCount() {
-    if (!fixSession || !fixCanSave || fixCents === null || busy) return;
+    if (!fixSession || !fixCanSave || fixCents === null || busy || saving.current) return;
+    saving.current = true;
     setBusy(true);
     setDialogError(null);
     clearError();
@@ -231,6 +239,7 @@ export default function RegisterPage({ openPrinterSettings }: PrinterSettingsLin
     } catch (err) {
       setDialogError(formatError(err));
     } finally {
+      saving.current = false;
       setBusy(false);
     }
   }
@@ -239,7 +248,7 @@ export default function RegisterPage({ openPrinterSettings }: PrinterSettingsLin
     if (kind === 'cash_in') return t.register.cashIn;
     if (kind === 'cash_out') return t.register.cashOut;
     if (kind === 'sale') return t.payments.kindSale;
-    return t.payments.kindDebt;
+    return t.payments.kindDebtPayment;
   }
 
   const isOpen = session?.status === 'open';
@@ -526,42 +535,47 @@ export default function RegisterPage({ openPrinterSettings }: PrinterSettingsLin
               <button type="button" className="btn btn-sm" disabled={busy} onClick={() => setMovKind(null)}>
                 {t.common.cancel}
               </button>
-              <Button className="btn-primary btn-sm" loading={busy} disabled={!movAmountOk || !movReasonOk || !recorder} onClick={() => void handleMovement()}>
+              <Button type="submit" form={movementFormId} className="btn-primary btn-sm" loading={busy} disabled={movMissing !== null || !recorder}>
                 {t.common.confirm}
               </Button>
             </>
           }
         >
-          <Field label={t.forms.amount} hint={movTouched && !movAmountOk && <span className="text-error">{t.debts.invalidAmount}</span>}>
-            <input
-              type="text"
-              inputMode="decimal"
-              className={`input w-full ${movTouched && !movAmountOk ? 'input-error' : ''}`}
-              value={movAmount}
-              autoFocus
-              onChange={(e) => {
-                setMovAmount(e.target.value);
-                setMovTouched(true);
-              }}
-            />
-          </Field>
-          <Field label={t.register.reason} hint={movTouched && !movReasonOk && <span className="text-error">{t.register.reasonRequired}</span>}>
-            <input
-              type="text"
-              className={`input w-full ${movTouched && !movReasonOk ? 'input-error' : ''}`}
-              value={movReason}
-              onChange={(e) => {
-                setMovReason(e.target.value);
-                setMovTouched(true);
-              }}
-            />
-          </Field>
+          <form id={movementFormId} noValidate onSubmit={(e) => { e.preventDefault(); void handleMovement(); }}>
+            <Field label={t.forms.amount}>
+              <input
+                type="text"
+                inputMode="decimal"
+                className={`input w-full ${movMissing?.invalid ? 'input-error' : ''}`}
+                value={movAmount}
+                autoFocus
+                onChange={(e) => setMovAmount(e.target.value)}
+              />
+            </Field>
+            <Field label={t.register.reason}>
+              <input
+                type="text"
+                className="input w-full"
+                value={movReason}
+                onChange={(e) => setMovReason(e.target.value)}
+              />
+            </Field>
+          </form>
           {checking && <p className="text-xs opacity-70">{t.register.checking}</p>}
           {dialogError !== null && (
             <Banner kind="error" onClose={() => setDialogError(null)}>
               {dialogError}
             </Banner>
           )}
+          <p className="min-h-7 text-sm" aria-live="polite">
+            {movMissing && (
+              <span className={movMissing.invalid ? 'text-error' : 'opacity-70'}>
+                {movMissing.invalid
+                  ? t.debts.invalidAmount
+                  : movMissing.field === 'amount' ? t.register.missingAmount : t.register.missingReason}
+              </span>
+            )}
+          </p>
         </Modal>
       )}
 
@@ -619,7 +633,7 @@ export default function RegisterPage({ openPrinterSettings }: PrinterSettingsLin
               <button type="button" className="btn btn-sm" disabled={busy} onClick={() => setFixSession(null)}>
                 {t.common.cancel}
               </button>
-              <Button className="btn-primary btn-sm" loading={busy} disabled={!fixCanSave} onClick={() => void handleFixCount()}>
+              <Button type="submit" form={fixFormId} className="btn-primary btn-sm" loading={busy} disabled={!fixCanSave}>
                 {t.common.save}
               </Button>
             </>
@@ -628,33 +642,39 @@ export default function RegisterPage({ openPrinterSettings }: PrinterSettingsLin
           <p className="text-sm">
             {t.register.fixCountNow}: <b>{orDash(fixSession.closing_count)}</b>
           </p>
-          <Field
-            label={t.register.fixCountNew}
-            hint={fixAmount.trim() !== '' && fixCents === null && <span className="text-error">{t.register.invalidAmount}</span>}
-          >
-            <input
-              type="text"
-              inputMode="decimal"
-              className={`input w-full ${fixAmount.trim() !== '' && fixCents === null ? 'input-error' : ''}`}
-              value={fixAmount}
-              autoFocus
-              onChange={(e) => setFixAmount(e.target.value)}
-            />
-          </Field>
-          <Field label={t.register.fixCountReason}>
-            <input
-              type="text"
-              className="input w-full"
-              value={fixReason}
-              onChange={(e) => setFixReason(e.target.value)}
-            />
-          </Field>
+          <form id={fixFormId} noValidate onSubmit={(e) => { e.preventDefault(); void handleFixCount(); }}>
+            <Field
+              label={t.register.fixCountNew}
+              hint={fixAmount.trim() !== '' && fixCents === null && <span className="text-error">{t.register.invalidAmount}</span>}
+            >
+              <input
+                type="text"
+                inputMode="decimal"
+                className={`input w-full ${fixAmount.trim() !== '' && fixCents === null ? 'input-error' : ''}`}
+                value={fixAmount}
+                autoFocus
+                onChange={(e) => setFixAmount(e.target.value)}
+              />
+            </Field>
+            <Field label={t.register.fixCountReason}>
+              <input
+                type="text"
+                className="input w-full"
+                value={fixReason}
+                onChange={(e) => setFixReason(e.target.value)}
+              />
+            </Field>
+          </form>
           <p className="text-xs opacity-70">{t.register.fixCountHint}</p>
           {dialogError !== null && (
             <Banner kind="error" onClose={() => setDialogError(null)}>
               {dialogError}
             </Banner>
           )}
+          {/* An amount typed wrongly is said under its box; this line is only for the reason. */}
+          <p className="min-h-7 text-sm" aria-live="polite">
+            {fixCents !== null && !fixCanSave && <span className="opacity-70">{t.register.missingReason}</span>}
+          </p>
         </Modal>
       )}
 

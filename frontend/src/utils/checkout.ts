@@ -85,8 +85,10 @@ export interface CheckoutView {
   canConfirm: boolean
   /** The method Part now takes its payment with. */
   partMethod: PartMethod
+  /** What this payment puts on the customer's account, or `null` while it puts nothing there. */
+  debtCents: number | null
   message: CheckoutMessage | null
-  /** The message line is drawn as an error: Rust refused, or the payment cannot be saved as typed. */
+  /** The message line is drawn as an error: Rust refused, or what was typed cannot be saved. Nothing typed yet is not one. */
   isError: boolean
   /** The till warns that no drawer is open, before anything is chosen. */
   pageDrawerNotice: 'open_drawer' | null
@@ -180,6 +182,28 @@ export function choiceForKey(e: Pick<KeyboardEvent, 'code' | 'key'>): PayChoice 
   return /^[1-4]$/.test(e.key) ? CHOICE_KEYS[Number(e.key) - 1] : null
 }
 
+/** The change to hand back for a saved sale, in cents, or `null` when there is none. */
+export function changeDue(change: string | null | undefined): number | null {
+  if (change == null) return null
+  const cents = wireToCents(change)
+  return cents > 0 ? cents : null
+}
+
+type PayKey = Pick<KeyboardEvent, 'key' | 'code' | 'repeat' | 'defaultPrevented' | 'ctrlKey' | 'altKey' | 'metaKey' | 'shiftKey'>
+
+/**
+ * What a key does on the sales screen: F2 opens the closed Pay panel, 1–4 pick a choice in the open one.
+ * `ignore` is a key the screen takes and does nothing with; `null` is not the screen's key.
+ */
+export function payKeyAction(
+  e: PayKey,
+  state: { blocked: boolean; payOpen: boolean; inTextField: boolean },
+): 'open_pay' | 'ignore' | PayChoice | null {
+  if (state.blocked || e.defaultPrevented || e.repeat || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return null
+  if (e.key === 'F2') return state.payOpen ? 'ignore' : 'open_pay'
+  return state.payOpen && !state.inTextField ? choiceForKey(e) : null
+}
+
 /**
  * What a refused `sale_create` does on the screen, or `null` for any other failure. A changed price
  * gives the size its new price and marks a switched-off size unavailable; a `not_sellable` reply with
@@ -254,12 +278,21 @@ function evaluate(input: CheckoutInput): { view: CheckoutView; payment: SalePaym
       canOpen,
       canConfirm: payment !== null,
       partMethod: form.partMethod,
+      debtCents: debtOnAccount(choice, totalCents, form.amount),
       message,
-      isError: refusal.error !== null || shortCents !== null || problem !== null,
+      isError: refusal.error !== null || shortCents !== null
+        || (problem !== null && problem !== 'need_amount' && problem !== 'need_customer'),
       pageDrawerNotice: drawerNotice(drawerKnownOpen, null, form.partMethod),
       payDrawerNotice,
     },
   }
+}
+
+function debtOnAccount(choice: PayChoice | null, totalCents: number, amountText: string): number | null {
+  if (choice === 'later') return totalCents > 0 ? totalCents : null
+  if (choice !== 'part') return null
+  const amountCents = parseMoney(amountText)
+  return amountCents === null || amountCents === 0 || amountCents >= totalCents ? null : totalCents - amountCents
 }
 
 function partMethodOf(draft: Pick<CheckoutDraft, 'method'>): PartMethod {

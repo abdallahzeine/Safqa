@@ -2,12 +2,14 @@ import { expect, test } from 'vitest'
 import { apiErrorSchema, parseCommandOutput } from '../api/contracts.ts'
 import { DesktopInvokeError } from '../api/desktopInvoke.ts'
 import {
+  changeDue,
   checkoutResult,
   checkoutStatus,
   checkoutView,
   choiceDraftPatch,
   choiceForKey,
   choiceFromDraft,
+  payKeyAction,
   refusalEffect,
   saleInput,
 } from './checkout.ts'
@@ -167,7 +169,7 @@ test('cash that falls short shows the shortfall and sends nothing', () => {
 
 test('cash with nothing typed asks for no message and sends nothing, and unreadable cash says so', () => {
   const blank = till('cash', '4000.00')
-  expect(checkoutView(blank)).toMatchObject({ message: null, isError: true, canConfirm: false })
+  expect(checkoutView(blank)).toMatchObject({ message: null, isError: false, canConfirm: false })
   expect(saleInput(blank, REFERENCE)).toBeNull()
 
   for (const received of ['abc', '12.345']) {
@@ -196,7 +198,7 @@ test('card pays the full total, asks for no cash and shows the card hint', () =>
 
 test('pay later needs a customer and sends zero paid now', () => {
   const nobody = till('later', '4000.00')
-  expect(checkoutView(nobody)).toMatchObject({ message: { kind: 'pick_customer' }, isError: true, canConfirm: false })
+  expect(checkoutView(nobody)).toMatchObject({ message: { kind: 'pick_customer' }, isError: false, canConfirm: false })
   expect(saleInput(nobody, REFERENCE)).toBeNull()
 
   const sara = till('later', '4000.00', { customerId: 8 })
@@ -511,4 +513,88 @@ test('any other failure has no effect on the screen', () => {
   expect(refusalEffect(new DesktopInvokeError({ kind: 'invalid_response' }))).toBeNull()
   expect(refusalEffect(new Error('boom'))).toBeNull()
   expect(refusalEffect(null)).toBeNull()
+})
+
+test('a payment with nothing entered yet is not drawn as an error, a wrong one is', () => {
+  const sara = { customerId: 8 }
+  expect(checkoutView(till('cash', '25.00', { received: '   ' })).isError).toBe(false)
+  expect(checkoutView(till('part', '25.00')).isError).toBe(false)
+  expect(checkoutView(till('part', '25.00', sara)).isError).toBe(false)
+  expect(checkoutView(till('part', '25.00', { payAmount: '10' })).isError).toBe(false)
+
+  expect(checkoutView(till('cash', '25.00', { received: '20' })).isError).toBe(true)
+  expect(checkoutView(till('cash', '25.00', { received: 'abc' })).isError).toBe(true)
+  expect(checkoutView(till('part', '25.00', { ...sara, payAmount: '25' })).isError).toBe(true)
+  expect(checkoutView(till('part', '25.00', { ...sara, payAmount: 'abc' })).isError).toBe(true)
+  expect(checkoutView(partNow({ partReceived: '40' })).isError).toBe(true)
+  expect(checkoutView(till('later', '25.00', {}, { refusal: { shortCents: null, error: 'x' } })).isError).toBe(true)
+})
+
+test('pay later and part now say what goes on the account, with or without a customer', () => {
+  const debt = (input: CheckoutInput) => checkoutView(input).debtCents
+  expect(debt(till('later', '121.00'))).toBe(12100)
+  expect(debt(till('later', '121.00', { customerId: 8 }))).toBe(12100)
+  expect(debt(till('part', '121.00', { payAmount: '50.00' }))).toBe(7100)
+  expect(debt(till('part', '121.00', { customerId: 8, payAmount: '50.00', method: 'card' }))).toBe(7100)
+
+  for (const payAmount of ['121.00', '130', '0', '', '  ', 'abc']) {
+    expect(debt(till('part', '121.00', { payAmount })), payAmount).toBeNull()
+  }
+  expect(debt(till('cash', '121.00', { received: '200', payAmount: '50.00' }))).toBeNull()
+  expect(debt(till('card', '121.00', { payAmount: '50.00' }))).toBeNull()
+  expect(debt(till(null, '121.00'))).toBeNull()
+  expect(debt(till('later', '121.00', {}, { lines: [] }))).toBeNull()
+})
+
+test('change is due only when the saved sale hands some back', () => {
+  expect(changeDue('10.00')).toBe(1000)
+  expect(changeDue('0.00')).toBeNull()
+  expect(changeDue(null)).toBeNull()
+  expect(changeDue(undefined)).toBeNull()
+})
+
+function press(key: string, extra: Partial<Parameters<typeof payKeyAction>[0]> = {}) {
+  return {
+    key,
+    code: /^[0-9]$/.test(key) ? `Digit${key}` : key,
+    repeat: false,
+    defaultPrevented: false,
+    ctrlKey: false,
+    altKey: false,
+    metaKey: false,
+    shiftKey: false,
+    ...extra,
+  }
+}
+const panelClosed = { blocked: false, payOpen: false, inTextField: false }
+const panelOpen = { blocked: false, payOpen: true, inTextField: false }
+
+test('F2 opens the Pay panel only while it is closed, even from a text box', () => {
+  expect(payKeyAction(press('F2'), panelClosed)).toBe('open_pay')
+  expect(payKeyAction(press('F2'), { ...panelClosed, inTextField: true })).toBe('open_pay')
+  expect(payKeyAction(press('F2'), panelOpen)).toBe('ignore')
+})
+
+test('keys 1 to 4 pick a choice only in the open panel and outside a text box', () => {
+  expect(['1', '2', '3', '4'].map(key => payKeyAction(press(key), panelOpen))).toEqual(['cash', 'card', 'later', 'part'])
+  expect(payKeyAction(press('1'), panelClosed)).toBeNull()
+  expect(payKeyAction(press('1'), { ...panelOpen, inTextField: true })).toBeNull()
+  expect(payKeyAction(press('5'), panelOpen)).toBeNull()
+})
+
+test('pay keys do nothing while blocked, held down, combined with a modifier or already handled', () => {
+  const ignored: Partial<Parameters<typeof payKeyAction>[0]>[] = [
+    { repeat: true },
+    { defaultPrevented: true },
+    { ctrlKey: true },
+    { altKey: true },
+    { metaKey: true },
+    { shiftKey: true },
+  ]
+  for (const extra of ignored) {
+    expect(payKeyAction(press('F2', extra), panelClosed), JSON.stringify(extra)).toBeNull()
+    expect(payKeyAction(press('1', extra), panelOpen), JSON.stringify(extra)).toBeNull()
+  }
+  expect(payKeyAction(press('F2'), { ...panelClosed, blocked: true })).toBeNull()
+  expect(payKeyAction(press('1'), { ...panelOpen, blocked: true })).toBeNull()
 })

@@ -38,3 +38,19 @@ export type CustomerAccount = CommandOutput<'customers_list'>[number];
 export function accountLabel(account: Pick<CustomerAccount, 'name' | 'phone'>) {
   return [account.name, account.phone].filter(Boolean).join(' · ');
 }
+
+/**
+ * What Enter in the customer search does. `submit` leaves it to the form around the picker; every
+ * other answer keeps the form from being submitted.
+ */
+export function searchEnter<T>(query: string, matches: readonly T[], selected: number | undefined):
+  | { kind: 'submit' }
+  | { kind: 'select'; account: T }
+  | { kind: 'new'; name: string }
+  | { kind: 'none' } {
+  if (selected !== undefined) return { kind: 'submit' };
+  const name = query.trim();
+  if (!name) return { kind: 'none' };
+  if (matches.length === 1) return { kind: 'select', account: matches[0] };
+  return matches.length === 0 ? { kind: 'new', name } : { kind: 'none' };
+}

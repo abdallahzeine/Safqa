@@ -68,6 +68,7 @@ export interface Strings {
   empty: {
     noMatch: string;
     salesNone: string;
+    salesAskOwner: string;
     productsAskOwner: string;
     productsAddFirst: string;
     historyNone: string;
@@ -138,7 +139,10 @@ export interface Strings {
   historyPage: {
     title: string;
     searchPlaceholder: string;
-    itemsCount: string;
+    /** Table header. */
+    items: string;
+    /** One text per plural form. Placeholder: {count}. */
+    itemsCount: Record<Intl.LDMLPluralRule, string>;
     detailsTitle: string;
     itemsInSale: string;
     reprintReceipt: string;
@@ -185,6 +189,10 @@ export interface Strings {
     other: string;
     cardTerminal: string;
     netSales: string;
+    missingItems: string;
+    missingCash: string;
+    missingReason: string;
+    missingCancelReason: string;
   };
   reports: {
     averageOrder: string;
@@ -541,10 +549,13 @@ export interface Strings {
     drawerClosed: string;
     drawerClosedHint: string;
     openDrawer: string;
+    goToProducts: string;
   };
   accounts: {
     search: string;
     new: string;
+    /** The button that saves the new-customer form. `duplicateWarning` names it. */
+    saveNew: string;
     edit: string;
     merge: string;
     phone: string;
@@ -568,6 +579,8 @@ export interface Strings {
     partNow: string;
     cardHint: string;
     received: string;
+    handedOver: string;
+    goesOnAccount: string;
     short: string;
     amountPaid: string;
     partNotLess: string;
@@ -605,7 +618,7 @@ export interface Strings {
   };
   payments: {
     kindSale: string;
-    kindDebt: string;
+    kindDebtPayment: string;
     related: string;
   };
   register: {
@@ -640,7 +653,8 @@ export interface Strings {
     shortage: string;
     balanced: string;
     invalidAmount: string;
-    reasonRequired: string;
+    missingAmount: string;
+    missingReason: string;
     session: string;
     openedAt: string;
     closedAt: string;

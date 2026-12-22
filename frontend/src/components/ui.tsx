@@ -63,6 +63,7 @@ export function Async({
   onRetry,
   empty = false,
   emptyText = '',
+  emptyAction,
   rows = 5,
   children,
 }: {
@@ -71,12 +72,21 @@ export function Async({
   onRetry?: () => void;
   empty?: boolean;
   emptyText?: string;
+  /** Shown under the empty text: what the person can do about it. */
+  emptyAction?: ReactNode;
   rows?: number;
   children: ReactNode;
 }) {
   if (loading) return <LoadingBlock rows={rows} />;
   if (error) return <ErrorAlert message={error} onRetry={onRetry} />;
-  if (empty) return <EmptyBox message={emptyText} />;
+  if (empty) {
+    return (
+      <>
+        <EmptyBox message={emptyText} />
+        {emptyAction && <div className="text-center">{emptyAction}</div>}
+      </>
+    );
+  }
   return <>{children}</>;
 }
 

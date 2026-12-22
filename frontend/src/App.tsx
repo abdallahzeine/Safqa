@@ -12,7 +12,6 @@ import LockScreen from './components/LockScreen';
 import { PendingProvider } from './components/PendingBanner';
 import { ToastProvider } from './components/Toast';
 import { useBanner } from './components/useBanner';
-import type { PrinterSettingsLink } from './components/useDocumentPrint';
 import { useToast } from './components/useToast';
 import { updateWindowSize } from './config';
 import { LanguageProvider } from './i18n/LanguageContext';
@@ -20,6 +19,7 @@ import type { PageId } from './i18n/types';
 import { useLanguage } from './i18n/useLanguage';
 import { ShopSettingsProvider, useShopSettings } from './settings/ShopSettingsProvider';
 import type { CartDraftOwner } from './utils/cartPersistence';
+import type { PageLinks } from './utils/pageLinks';
 import { readSavedPage, savePage } from './utils/pageStorage';
 import { restorePage } from './utils/restorePage';
 import DebtsPage from './pages/DebtsPage';
@@ -35,7 +35,7 @@ import SettingsPage from './pages/SettingsPage';
 import SetupPage from './pages/SetupPage';
 import UsersPage from './pages/UsersPage';
 
-const PAGES: Record<PageId, ComponentType<PrinterSettingsLink>> = {
+const PAGES: Record<PageId, ComponentType<PageLinks>> = {
   sales: SalesPage,
   products: ProductsPage,
   history: HistoryPage,
@@ -131,6 +131,11 @@ function LoggedIn({ owner, user, locked }: { owner: CartDraftOwner; user: PosUse
     }
   }
 
+  function openProducts() {
+    clearBanners();
+    setSelectedPage('products');
+  }
+
   useEffect(() => {
     savePage(activePage);
   }, [activePage]);
@@ -141,7 +146,7 @@ function LoggedIn({ owner, user, locked }: { owner: CartDraftOwner; user: PosUse
         <CartProvider owner={owner}>
           <PendingProvider>
             <Layout activePage={activePage} onNavigate={setSelectedPage} shopName={settings.shopName} username={user.username} role={role}>
-              <Page openPrinterSettings={openPrinterSettings} />
+              <Page openPrinterSettings={openPrinterSettings} openProducts={openProducts} />
             </Layout>
           </PendingProvider>
         </CartProvider>

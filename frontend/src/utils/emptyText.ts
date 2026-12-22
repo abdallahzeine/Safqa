@@ -36,11 +36,12 @@ const NONE_YET: Record<Exclude<EmptyPage, 'products'>, EmptyKey> = {
 
 /**
  * Which text an empty list shows. Only a search or filter that the person turned on may blame a filter;
- * otherwise the list is simply empty, and the Products page tells the owner and the cashier different things
- * (only the owner has an Add button). `role` is null when nobody is signed in (Recovery).
+ * otherwise the list is simply empty, and the Sales and Products pages tell the owner and the cashier
+ * different things (only the owner can add products). `role` is null when nobody is signed in (Recovery).
  */
 export function emptyText(page: EmptyPage, filterOn: boolean, role: PosUser['role'] | null): EmptyKey {
   if (filterOn) return 'empty.noMatch';
   if (page === 'products') return role === 'admin' ? 'empty.productsAddFirst' : 'empty.productsAskOwner';
+  if (page === 'sales' && role !== 'admin') return 'empty.salesAskOwner';
   return NONE_YET[page];
 }

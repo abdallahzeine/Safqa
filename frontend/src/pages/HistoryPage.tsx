@@ -200,7 +200,7 @@ export default function HistoryPage({ openPrinterSettings }: PrinterSettingsLink
               <tr>
                 <th>{t.tables.order}</th>
                 <th>{t.tables.date}</th>
-                <th>{t.historyPage.itemsCount.replace('{count}', '')}</th>
+                <th>{t.historyPage.items}</th>
                 <th>{t.tables.total}</th>
                 <th>{t.tables.status}</th>
                 <th>{t.tables.method}</th>

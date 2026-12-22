@@ -4,6 +4,7 @@ import type { CommandInput } from '../api/contracts'
 import { useFormat } from '../i18n/useFormat'
 import { useLanguage } from '../i18n/useLanguage'
 import { parseWholeNumber } from '../utils/digits'
+import { returnMissing } from '../utils/missingInput'
 import { formatWire, lineTotal, parseMoney, sumCents, wireToCents } from '../utils/money'
 import { availableRefunds, refundAmounts, remainingItems } from '../utils/returnAmounts'
 import { Button, Field, Modal, Row } from './ui'
@@ -37,6 +38,12 @@ export function SaleReturnDialog({ sale, cancel, busy, error, onClose, onSubmit 
   const validAllocation = cash !== null && cash >= minCash && cash <= maxCash && other <= limits.other
   const card = validAllocation ? refund - other - cash : 0
   const cleanReason = reason.trim()
+  const missing = returnMissing({ cancel, selectedCount: selected.length, reason, cashOk: validAllocation })
+  const missingText = {
+    items: t.returns.missingItems,
+    cash: t.returns.missingCash,
+    reason: cancel ? t.returns.missingCancelReason : t.returns.missingReason,
+  }
 
   return (
     <Modal
@@ -52,7 +59,7 @@ export function SaleReturnDialog({ sale, cancel, busy, error, onClose, onSubmit 
         <Button
           className={cancel ? 'btn-error btn-sm' : 'btn-primary btn-sm'}
           loading={busy}
-          disabled={selected.length === 0 || !cleanReason || !validAllocation}
+          disabled={missing !== null}
           onClick={() => {
             if (cash === null) return
             onSubmit(
@@ -117,6 +124,9 @@ export function SaleReturnDialog({ sale, cancel, busy, error, onClose, onSubmit 
         </div>
       )}
       {error && <div className="mt-3"><div role="alert" className="alert alert-error alert-soft">{error}</div></div>}
+      <p className="mt-3 min-h-7 text-sm" aria-live="polite">
+        {missing && <span className={missing === 'cash' ? 'text-error' : 'opacity-70'}>{missingText[missing]}</span>}
+      </p>
     </Modal>
   )
 }
