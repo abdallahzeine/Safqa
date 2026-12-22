@@ -6,6 +6,7 @@ import { AuthProvider, useAuth } from './auth/AuthContext';
 import { bootScreen } from './auth/bootScreen';
 import { useIdleLock } from './auth/useIdleLock';
 import { CartProvider } from './cart/CartProvider';
+import { BackupStatusProvider } from './components/BackupStatusProvider';
 import { BannerProvider } from './components/Banner';
 import Layout from './components/Layout';
 import LockScreen from './components/LockScreen';
@@ -145,9 +146,11 @@ function LoggedIn({ owner, user, locked }: { owner: CartDraftOwner; user: PosUse
       <div inert={locked} className="contents">
         <CartProvider owner={owner}>
           <PendingProvider>
-            <Layout activePage={activePage} onNavigate={setSelectedPage} shopName={settings.shopName} username={user.username} role={role}>
-              <Page openPrinterSettings={openPrinterSettings} openProducts={openProducts} />
-            </Layout>
+            <BackupStatusProvider owner={role === 'admin'} page={activePage}>
+              <Layout activePage={activePage} onNavigate={setSelectedPage} shopName={settings.shopName} username={user.username} role={role}>
+                <Page openPrinterSettings={openPrinterSettings} openProducts={openProducts} />
+              </Layout>
+            </BackupStatusProvider>
           </PendingProvider>
         </CartProvider>
       </div>

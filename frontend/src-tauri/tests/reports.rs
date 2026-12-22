@@ -1180,7 +1180,7 @@ fn a_report_gives_the_same_figures_with_no_period_a_wide_period_or_one_open_end(
 // zone and the refused `utc_offset_minutes` are checked in `the_day_end_keeps_a_late_night_in_the_same_report_day`
 // and `a_sale_near_midnight_has_one_date_everywhere_in_the_shop_zone`; this test keeps what they do not.
 #[test]
-fn daily_copies_use_calendar_dates_and_resetting_the_day_end_or_switching_to_utc_moves_the_sale() {
+fn daily_copies_follow_the_shop_day_and_resetting_the_day_end_or_switching_to_utc_moves_the_sale() {
     let mut shop = Shop::new();
     shop.freeze_clock("2026-06-15T10:00:00.000000Z"); // 13:00 on 2026-06-15 in Asia/Damascus (UTC+3)
 
@@ -1192,23 +1192,18 @@ fn daily_copies_use_calendar_dates_and_resetting_the_day_end_or_switching_to_utc
     .expect("set day_ends_at 02:00");
 
     // 2026-06-15 22:30 UTC is 2026-06-16 01:30 in Asia/Damascus: a new calendar day, but still
-    // before the 02:00 day end. This is the first write of that calendar day.
+    // before the 02:00 day end.
     shop.freeze_clock("2026-06-15T22:30:00.000000Z");
     let tea = shop.product("Tea", &[("Cup", "4.00")])[0];
     let sale = shop.sell(&[(tea, 1, "4.00")], "4.00", "card", None);
 
-    // The daily copy is named by the calendar date, ignoring day_ends_at: there is a second copy for
-    // 2026-06-16 even though the shop day is still 2026-06-15.
+    // The daily copy follows the shop day, which is still 2026-06-15: no second copy.
     let copies = shop.call("daily_copies_list", json!({})).expect("daily copies");
     let copies = copies.as_array().unwrap();
-    assert_eq!(copies.len(), 2, "{copies:?}");
+    assert_eq!(copies.len(), 1, "{copies:?}");
     assert!(
-        copies[0]["name"].as_str().unwrap().contains("20260616"),
-        "newest daily copy should use calendar date 20260616: {copies:?}"
-    );
-    assert!(
-        copies[1]["name"].as_str().unwrap().contains("20260615"),
-        "older daily copy should use calendar date 20260615: {copies:?}"
+        copies[0]["name"].as_str().unwrap().contains("20260615"),
+        "the one copy was made on 15 June: {copies:?}"
     );
 
     // With the default 00:00 day end, 01:30 on 16 June is already the 16th's business day.

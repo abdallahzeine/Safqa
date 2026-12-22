@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api } from '../api/client';
 import { useAuth } from '../auth/AuthContext';
 import { useLoad } from '../hooks';
@@ -7,8 +7,10 @@ import { useLanguage } from '../i18n/useLanguage';
 import { needsStaffAcknowledgment, restoreApplyInput } from '../utils/candidate';
 import { rememberRestored } from '../utils/restoredNotice';
 import CandidateSummary from './CandidateSummary';
+import CopyTime from './CopyTime';
 import type { Candidate } from './CandidateSummary';
 import DailyCopiesList from './DailyCopiesList';
+import { useBackupStatus } from './useBackupStatus';
 import { useBanner } from './useBanner';
 import { useToast } from './useToast';
 import { Button, Modal, Panel } from './ui';
@@ -30,13 +32,25 @@ export default function BackupPanel() {
   const [staffAcknowledged, setStaffAcknowledged] = useState(false);
 
   const location = useLoad(api.backupLocationGet, null);
+  const { status, folderChanged } = useBackupStatus();
+
+  // The reminder above the page can choose the folder too: read its path again when one appears.
+  const secondFolder = status?.second_folder;
+  const seenSecondFolder = useRef(secondFolder);
+  const { reload: reloadLocation } = location;
+  useEffect(() => {
+    if (secondFolder === true && seenSecondFolder.current === false) void reloadLocation();
+    seenSecondFolder.current = secondFolder;
+  }, [secondFolder, reloadLocation]);
 
   async function handleLocation(clear: boolean) {
     setWorking('location');
     clearError();
     try {
-      await api.backupLocationSet({ clear });
+      const chosen = await api.backupLocationSet({ clear });
       location.reload();
+      // With no folder back and nothing removed, the owner closed the dialog.
+      if (clear || chosen !== null) folderChanged();
     } catch (err) {
       showError(formatError(err));
     } finally {
@@ -119,6 +133,12 @@ export default function BackupPanel() {
             <p className="text-sm break-all" dir={location.data ? 'ltr' : undefined}>
               {location.loading ? t.common.loading : location.data ?? t.backup.noSecondLocation}
             </p>
+          )}
+          {status !== null && (
+            <div className="mt-2 text-sm opacity-70">
+              <p>{t.backup.lastCopy}: <CopyTime at={status.last_copy_at} /></p>
+              {status.second_folder && <p>{t.backup.lastSecondCopy}: <CopyTime at={status.second_copy_at} /></p>}
+            </div>
           )}
           <div className="card-actions mt-2">
             <Button loading={working === 'location'} disabled={working !== null} onClick={() => void handleLocation(false)}>

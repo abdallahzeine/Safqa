@@ -351,7 +351,13 @@ mod windows {
             let destination = self.path.join(name);
             safe_path(&destination)?;
             absent(&destination)?;
-            create_snapshot(source, &self.paths, &destination, at)
+            create_snapshot(
+                source,
+                &self.paths,
+                &destination,
+                at,
+                crate::local_storage::automatic_copy_bytes,
+            )
         }
         pub(crate) fn inspect(&self, name: &str) -> Result<DailyFile> {
             self.inspect_with_share(name, FILE_SHARE_READ | FILE_SHARE_DELETE)
@@ -458,7 +464,8 @@ mod windows {
             let destination = path.join(name);
             absent(&destination)?;
             let length = self.source.metadata()?.len();
-            crate::local_storage::require_space(&path, length)?;
+            // Twice, as for any automatic copy: this folder may be on the database's disk.
+            crate::local_storage::require_space(&path, length.saturating_mul(2))?;
             let temporary = path.join(format!(".safqa-copy-{}.pending", Uuid::new_v4()));
             let mut output = OpenOptions::new()
                 .write(true)
@@ -628,8 +635,14 @@ mod windows {
             return Err(busy());
         }
         let selection = Selection::open(source, paths, destination)?;
-        create_snapshot(source, paths, &selection.destination, UtcMicros::now())
-            .map(|(backup, _)| backup)
+        create_snapshot(
+            source,
+            paths,
+            &selection.destination,
+            UtcMicros::now(),
+            crate::local_storage::copy_bytes,
+        )
+        .map(|(backup, _)| backup)
     }
 
     /// Create a verified retained copy BEFORE closing the healthy live source.
@@ -668,7 +681,14 @@ mod windows {
         let destination = directory.join(format!("pre-restore-{}.sqlite3", Uuid::new_v4()));
         safe_path(&destination)?;
         absent(&destination)?;
-        create_snapshot(source, paths, &destination, UtcMicros::now()).map(|(backup, _)| backup)
+        create_snapshot(
+            source,
+            paths,
+            &destination,
+            UtcMicros::now(),
+            crate::local_storage::copy_bytes,
+        )
+        .map(|(backup, _)| backup)
     }
 
     fn create_snapshot(
@@ -676,6 +696,7 @@ mod windows {
         paths: &Paths,
         destination: &Path,
         at: UtcMicros,
+        room: fn(u64) -> u64,
     ) -> Result<(BackupResult, Fingerprint)> {
         if !source.connection.is_autocommit() {
             return Err(busy());
@@ -684,7 +705,7 @@ mod windows {
         let snapshot = source.connection.unchecked_transaction()?;
         crate::local_storage::require_space(
             destination.parent().ok_or_else(invalid)?,
-            crate::local_storage::database_bytes(&snapshot)?.saturating_add(65536),
+            room(crate::local_storage::database_bytes(&snapshot)?),
         )?;
         let high_water = crate::local_storage::order_mark(paths, &snapshot)?;
         let identity = db::validate_light(&snapshot).map_err(|_| invalid())?;

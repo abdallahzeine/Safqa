@@ -721,6 +721,7 @@ export const en: Strings = {
     discard: 'Discard',
     checkFailed: "Can't check earlier records right now.",
     tryAgain: 'Try again',
+    others: 'Another person has an unconfirmed request. Check History before entering it again.',
   },
   backup: {
     secondLocation: 'Second backup folder',
@@ -745,6 +746,12 @@ export const en: Strings = {
     dailyCopiesHint:
       'A copy is saved before the first change each day and after each drawer close. One copy is kept for each of the last 30 days the shop was used, and one for each of the last 12 months. Select a copy to restore it.',
     dailyCopiesFailed: 'Could not load the daily copies.',
+    onlyThisPc: "Copies of the shop's data are only on this PC. If its disk fails, everything is lost. Choose a folder on a USB stick or another disk.",
+    remindLater: 'Remind me later',
+    locationChosen: 'Folder chosen. Copies will be kept there too.',
+    lastCopy: 'Last backup',
+    lastSecondCopy: 'Last copy in the second folder',
+    neverCopied: 'None yet',
   },
   pageDescription: {
     history: 'Sales history with date filtering and receipt reprinting.',

@@ -68,6 +68,28 @@
     },
     "backup_location_get": null,
     "backup_location_set": null,
+    "backup_status": {
+      "last_copy_at": "2026-11-29T09:30:00.123457Z",
+      "second_copy_at": "2026-11-29T09:30:00.123457Z",
+      "second_folder": true
+    },
+    "cash_movement_create": {
+      "duplicate": false,
+      "movement": {
+        "amount": "20.00",
+        "created_by": 1,
+        "debt_payment": null,
+        "id": 2,
+        "kind": "cash_in",
+        "method": "cash",
+        "occurred_at": "2026-11-29T09:30:00.123456Z",
+        "order_number": null,
+        "reason": "Change",
+        "sale": null,
+        "sale_payment": null,
+        "session": 1
+      }
+    },
     "customer_create": {
       "balance": "0.00",
       "credit_limit": null,
@@ -189,6 +211,60 @@
         "phone": "079111"
       }
     ],
+    "debt_create": {
+      "debt": {
+        "created_at": "2026-11-29T09:30:00.123456Z",
+        "created_by": 1,
+        "customer_id": 1,
+        "customer_name": "Huda",
+        "id": 1,
+        "notes": "Rice",
+        "original_amount": "8.00",
+        "payments": [],
+        "remaining_balance": "8.00",
+        "sale": null,
+        "status": "open",
+        "updated_at": "2026-11-29T09:30:00.123456Z"
+      },
+      "duplicate": false
+    },
+    "debt_payment_create": {
+      "debt": {
+        "created_at": "2026-11-29T09:30:00.123456Z",
+        "created_by": 1,
+        "customer_id": 1,
+        "customer_name": "Huda",
+        "id": 1,
+        "notes": "Rice",
+        "original_amount": "8.00",
+        "payments": [
+          {
+            "amount": "3.00",
+            "cash_attached": true,
+            "debt": 1,
+            "id": 1,
+            "method": "cash",
+            "occurred_at": "2026-11-29T09:30:00.123456Z",
+            "recorded_by": 1
+          }
+        ],
+        "remaining_balance": "5.00",
+        "sale": null,
+        "status": "open",
+        "updated_at": "2026-11-29T09:30:00.123456Z"
+      },
+      "duplicate": false,
+      "payment": {
+        "amount": "3.00",
+        "cash_attached": true,
+        "debt": 1,
+        "id": 1,
+        "method": "cash",
+        "occurred_at": "2026-11-29T09:30:00.123456Z",
+        "recorded_by": 1
+      },
+      "sale": null
+    },
     "debt_payment_move": {
       "duplicate": false,
       "id": 1
@@ -375,6 +451,7 @@
       ]
     },
     "pending_operations_load": "{\"operations\":[]}",
+    "pending_operations_others": true,
     "pending_operations_save": null,
     "recovery_code_create": {
       "created_at": "2026-11-29T09:30:00.123456Z",
@@ -416,6 +493,26 @@
         "opening": "100.00",
         "sales_cash_count": 1,
         "sales_cash_total": "7.05"
+      }
+    },
+    "register_open": {
+      "duplicate": false,
+      "session": {
+        "closed_at": null,
+        "closed_by": null,
+        "closed_by_username": null,
+        "closing_count": null,
+        "closing_note": "",
+        "difference": null,
+        "expected_total": null,
+        "id": 1,
+        "opened_at": "2026-11-29T09:30:00.123456Z",
+        "opened_by": 1,
+        "opened_by_username": "owner",
+        "opening_difference": null,
+        "opening_float": "50.00",
+        "opening_note": "Morning",
+        "status": "open"
       }
     },
     "restore_prepare": {

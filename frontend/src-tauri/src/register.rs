@@ -229,7 +229,9 @@ fn daily_copy_waits(store: &Store, now: UtcMicros) -> bool {
     })
 }
 
-fn backup_warning(store: &Store, after_close: bool) -> Result<()> {
+/// `after_close` makes a copy even when today already has one, as after a drawer close and after
+/// a second folder is chosen.
+pub(crate) fn backup_warning(store: &Store, after_close: bool) -> Result<()> {
     let database = store.database.as_ref().ok_or_else(storage_error)?;
     let now = UtcMicros::now();
     if !after_close && daily_copy_waits(store, now) {

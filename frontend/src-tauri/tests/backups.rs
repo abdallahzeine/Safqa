@@ -1018,7 +1018,15 @@ fn half_written_copies_are_cleared_and_never_reported_as_strangers() {
         .unwrap()
         .to_owned();
     let secondary = external.path().join("Safqa-backups").join(&relative);
-    fs::create_dir_all(&secondary).unwrap();
+    // Count only finished copies: a copy still being written sits in the folder as a `.pending` file.
+    let finished_copies = |folder: &Path| {
+        entry_names(folder)
+            .iter()
+            .filter(|name| name.starts_with("auto-"))
+            .count()
+    };
+    // The copy made when the folder was chosen.
+    wait_for(|| secondary.is_dir() && finished_copies(&secondary) == 1);
     let primary_leftover = primary.join(format!(
         ".safqa-manual-{}.sqlite3.pending",
         uuid::Uuid::new_v4()
@@ -1031,18 +1039,11 @@ fn half_written_copies_are_cleared_and_never_reported_as_strangers() {
     shop.freeze_clock("2026-11-23T06:00:00.000000Z");
     shop.sell(&[(tea, 1, "1.50")], "1.50", "card", None);
     assert!(!primary_leftover.exists());
-    // Count only finished copies: a copy still being written sits in the folder as a `.pending` file.
-    let finished_copies = |folder: &Path| {
-        entry_names(folder)
-            .iter()
-            .filter(|name| name.starts_with("auto-"))
-            .count()
-    };
-    wait_for(|| !secondary_leftover.exists() && finished_copies(&secondary) == 1);
+    wait_for(|| !secondary_leftover.exists() && finished_copies(&secondary) == 2);
 
     shop.freeze_clock("2026-11-24T06:00:00.000000Z");
     shop.sell(&[(tea, 1, "1.50")], "1.50", "card", None);
-    wait_for(|| finished_copies(&secondary) == 2);
+    wait_for(|| finished_copies(&secondary) == 3);
     assert!(entry_names(&primary).iter().all(|name| name.starts_with("auto-")));
     assert_eq!(shop.call("failure_log_list", json!({})).unwrap(), json!([]));
 }
@@ -1974,14 +1975,15 @@ fn refused_second_backup_folder_makes_no_daily_copy_and_keeps_saved_location() {
         shop.select_second_backup_folder(external.path()).unwrap(),
         json!(external.path())
     );
-    assert_eq!(copy_count(&mut shop), 1);
+    // The daily copy before the change, and the copy into the new folder.
+    assert_eq!(copy_count(&mut shop), 2);
 
     shop.freeze_clock("2026-11-23T06:00:00.000000Z");
     assert_eq!(
         shop.select_second_backup_folder(&inside_root),
         Err("invalid_backup".to_string())
     );
-    assert_eq!(copy_count(&mut shop), 1);
+    assert_eq!(copy_count(&mut shop), 2);
     assert_eq!(
         shop.call("backup_location_get", json!({})).unwrap(),
         json!(external.path())
@@ -2026,4 +2028,273 @@ fn a_version_9_shop_upgrades_to_10_with_password_attempts_and_a_pre_upgrade_copy
         .collect();
     assert_eq!(copies.len(), 1, "{copies:?}");
     assert_eq!(db::inspect(&copies[0]).expect("valid copy").schema_version, 9);
+}
+
+// ---------------------------------------------------------------- the shop's day, the backup status
+
+fn backup_status(shop: &mut Shop) -> Value {
+    shop.call("backup_status", json!({}))
+        .expect("backup_status")
+}
+
+fn second_copy_of(shop: &Shop, external: &Path) -> PathBuf {
+    let epoch = daily_folder(shop);
+    external.join("Safqa-backups").join(
+        epoch
+            .strip_prefix(shop.paths.backups.join("daily"))
+            .unwrap(),
+    )
+}
+
+fn secondary_failure_logged(shop: &mut Shop) -> bool {
+    shop.call("failure_log_list", json!({}))
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|entry| entry["kind"] == "secondary_backup_failed")
+}
+
+#[test]
+fn the_daily_copy_follows_the_shops_day_not_the_calendar() {
+    let mut shop = Shop::new();
+    shop.freeze_clock("2026-12-20T09:00:00.000000Z");
+    shop.call("settings_save", json!({"values": {"day_ends_at": "04:00"}}))
+        .unwrap();
+    let tea = shop.product("Tea", &[("Cup", "1.50")])[0];
+    let before = copy_count(&mut shop);
+
+    // 23:00 on the 22nd in Damascus (UTC+3).
+    shop.freeze_clock("2026-12-22T20:00:00.000000Z");
+    sell_by_card(&mut shop, tea);
+    assert_eq!(copy_count(&mut shop), before + 1);
+
+    // 02:30 on the 23rd is still the shop's 22nd.
+    shop.freeze_clock("2026-12-22T23:30:00.000000Z");
+    sell_by_card(&mut shop, tea);
+    assert_eq!(copy_count(&mut shop), before + 1);
+
+    // 04:00: the 23rd begins.
+    shop.freeze_clock("2026-12-23T01:00:00.000000Z");
+    sell_by_card(&mut shop, tea);
+    assert_eq!(copy_count(&mut shop), before + 2);
+
+    // The file names keep the real local time.
+    let copies = shop.call("daily_copies_list", json!({})).unwrap();
+    let name = |index: usize| copies[index]["name"].as_str().unwrap().to_owned();
+    assert!(name(0).starts_with("auto-20261223-040000-"), "{}", name(0));
+    assert!(name(1).starts_with("auto-20261222-230000-"), "{}", name(1));
+}
+
+#[test]
+fn a_new_shop_has_no_copy_and_no_second_folder() {
+    let mut shop = Shop::new();
+
+    assert_eq!(
+        backup_status(&mut shop),
+        json!({"last_copy_at": null, "second_folder": false, "second_copy_at": null})
+    );
+}
+
+#[test]
+fn the_backup_status_tells_when_the_newest_automatic_copy_was_made() {
+    let mut shop = Shop::new();
+    shop.freeze_clock("2026-12-22T07:38:00.000000Z");
+    shop.product("Tea", &[("Cup", "1.50")]);
+
+    assert_eq!(
+        backup_status(&mut shop),
+        json!({"last_copy_at": "2026-12-22T07:38:00.000000Z", "second_folder": false, "second_copy_at": null})
+    );
+}
+
+#[test]
+fn only_the_owner_reads_the_backup_status() {
+    let mut shop = Shop::new();
+    shop.add_cashier("sara");
+    shop.login("sara", "password2");
+    assert_eq!(shop.call_err("backup_status", json!({})).0, "forbidden");
+    shop.set_session(None);
+    assert_eq!(shop.call_err("backup_status", json!({})).0, "stale_session");
+}
+
+#[test]
+fn a_saved_copy_that_cannot_be_trusted_reads_as_no_copy() {
+    let mut shop = Shop::new();
+    shop.freeze_clock("2026-12-22T07:38:00.000000Z");
+    shop.product("Tea", &[("Cup", "1.50")]);
+    let connection = Connection::open(&shop.paths.database).unwrap();
+    let saved: String = connection
+        .query_row(
+            "SELECT value FROM app_meta WHERE key='last_daily_backup'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let save = |value: &str| {
+        connection
+            .execute(
+                "UPDATE app_meta SET value=?1 WHERE key='last_daily_backup'",
+                [value],
+            )
+            .unwrap();
+    };
+    let changed = |key: &str, value: Value| {
+        let mut marker: Value = serde_json::from_str(&saved).unwrap();
+        marker[key] = value;
+        marker.to_string()
+    };
+    let made = json!("2026-12-22T07:38:00.000000Z");
+    assert_eq!(backup_status(&mut shop)["last_copy_at"], made);
+
+    for (what, value) in [
+        ("damaged", "not json".to_owned()),
+        (
+            "another dataset",
+            changed("dataset_epoch", json!(Uuid::new_v4())),
+        ),
+        ("no time", changed("created_at", Value::Null)),
+        ("a damaged time", changed("created_at", json!("yesterday"))),
+        (
+            "another folder",
+            changed("relative_path", json!("safqa.sqlite3")),
+        ),
+    ] {
+        save(&value);
+        assert_eq!(
+            backup_status(&mut shop)["last_copy_at"],
+            Value::Null,
+            "{what}"
+        );
+    }
+
+    save(&saved);
+    assert_eq!(backup_status(&mut shop)["last_copy_at"], made);
+    let copies = shop.call("daily_copies_list", json!({})).unwrap();
+    let copy = daily_folder(&shop).join(copies[0]["name"].as_str().unwrap());
+    wait_for(|| fs::remove_file(&copy).is_ok());
+    assert_eq!(backup_status(&mut shop)["last_copy_at"], Value::Null);
+}
+
+#[test]
+fn choosing_the_second_folder_copies_into_it_right_away_and_removing_it_copies_nothing() {
+    let mut shop = Shop::new();
+    shop.freeze_clock("2026-12-22T07:38:00.000000Z");
+    let external = tempfile::tempdir().unwrap();
+
+    shop.select_second_backup_folder(external.path()).unwrap();
+
+    wait_for(|| backup_status(&mut shop)["second_copy_at"] != Value::Null);
+    // The daily copy before the change, then the copy into the new folder.
+    let made = "2026-12-22T07:38:00.000001Z";
+    assert_eq!(
+        backup_status(&mut shop),
+        json!({"last_copy_at": made, "second_folder": true, "second_copy_at": made})
+    );
+    let copies = shop.call("daily_copies_list", json!({})).unwrap();
+    let newest = copies[0]["name"].as_str().unwrap().to_owned();
+    assert_eq!(
+        entry_names(&second_copy_of(&shop, external.path())),
+        [newest]
+    );
+    assert!(shop.backup_failures().is_empty());
+
+    let count = copy_count(&mut shop);
+    shop.call("backup_location_set", json!({"clear": true}))
+        .unwrap();
+    assert_eq!(
+        backup_status(&mut shop),
+        json!({"last_copy_at": made, "second_folder": false, "second_copy_at": null})
+    );
+    assert_eq!(copy_count(&mut shop), count);
+}
+
+#[test]
+fn a_new_second_folder_that_gets_no_copy_does_not_show_the_old_folders_time() {
+    let mut shop = Shop::new();
+    let first = tempfile::tempdir().unwrap();
+    shop.select_second_backup_folder(first.path()).unwrap();
+    wait_for(|| backup_status(&mut shop)["second_copy_at"] != Value::Null);
+    let second = tempfile::tempdir().unwrap();
+    fs::write(second.path().join("Safqa-backups"), b"not a folder").unwrap();
+
+    shop.select_second_backup_folder(second.path())
+        .expect("choosing succeeds although the copy into it fails");
+
+    assert_eq!(backup_status(&mut shop)["second_copy_at"], Value::Null);
+    wait_for(|| secondary_failure_logged(&mut shop));
+    let status = backup_status(&mut shop);
+    assert_eq!(status["second_folder"], true);
+    assert_eq!(status["second_copy_at"], Value::Null);
+}
+
+#[test]
+fn choosing_the_second_folder_succeeds_when_the_copy_right_after_fails() {
+    let mut shop = Shop::new();
+    shop.freeze_clock("2026-12-22T07:38:00.000000Z");
+    shop.product("Tea", &[("Cup", "1.50")]);
+    break_daily_folder(&shop);
+    let external = tempfile::tempdir().unwrap();
+
+    let chosen = shop.select_second_backup_folder(external.path());
+
+    assert_eq!(chosen, Ok(json!(external.path())));
+    // The daily copy before the change, then the copy into the new folder.
+    assert_eq!(shop.backup_failures(), [failed(), failed()]);
+    assert_eq!(daily_failures_logged(&mut shop), 2);
+}
+
+#[test]
+fn a_damaged_note_of_the_second_copy_reads_as_none() {
+    let mut shop = Shop::new();
+    let external = tempfile::tempdir().unwrap();
+    shop.select_second_backup_folder(external.path()).unwrap();
+    wait_for(|| backup_status(&mut shop)["second_copy_at"] != Value::Null);
+    let note = shop.root().join("backup-location-last");
+    let saved = fs::read_to_string(&note).unwrap();
+    let mut other: Value = serde_json::from_str(&saved).unwrap();
+    other["dataset_epoch"] = json!(Uuid::new_v4());
+
+    for value in [
+        "not json".to_owned(),
+        String::new(),
+        "x".repeat(100_000),
+        other.to_string(),
+    ] {
+        fs::write(&note, &value).unwrap();
+        let status = backup_status(&mut shop);
+        assert_eq!(status["second_copy_at"], Value::Null);
+        assert_eq!(status["second_folder"], true);
+    }
+}
+
+#[test]
+fn a_second_copy_whose_time_cannot_be_noted_is_not_a_warning() {
+    let mut shop = Shop::new();
+    shop.freeze_clock("2026-12-22T07:38:00.000000Z");
+    let tea = shop.product("Tea", &[("Cup", "1.50")])[0];
+    let external = tempfile::tempdir().unwrap();
+    shop.select_second_backup_folder(external.path()).unwrap();
+    wait_for(|| backup_status(&mut shop)["second_copy_at"] != Value::Null);
+    let note = shop.root().join("backup-location-last");
+    fs::remove_file(&note).unwrap();
+    fs::create_dir(&note).unwrap();
+    let second = second_copy_of(&shop, external.path());
+    let finished = |folder: &Path| {
+        entry_names(folder)
+            .iter()
+            .filter(|name| name.starts_with("auto-"))
+            .count()
+    };
+
+    // The worker takes one copy at a time: once the later one is there, the earlier one is done.
+    for (day, copies) in [(23, 2), (24, 3)] {
+        shop.freeze_clock(&format!("2026-12-{day}T07:38:00.000000Z"));
+        sell_by_card(&mut shop, tea);
+        wait_for(|| finished(&second) == copies);
+    }
+
+    assert!(shop.backup_failures().is_empty());
+    assert!(!secondary_failure_logged(&mut shop));
+    assert_eq!(backup_status(&mut shop)["second_copy_at"], Value::Null);
 }

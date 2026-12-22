@@ -508,6 +508,12 @@ const dailyCopies = z.strictObject({
   name: text,
   created_at: utcMicrosSchema,
 }).array()
+// When the automatic copies were last made. The second folder's path is not in this reply.
+const backupStatus = z.strictObject({
+  last_copy_at: utcMicrosSchema.nullable(),
+  second_folder: flag,
+  second_copy_at: utcMicrosSchema.nullable(),
+})
 
 function committedOperation<const Name extends string, Shape extends z.ZodRawShape>(
   command: Name,
@@ -926,6 +932,7 @@ export const commandSchemas = {
   operation_lookup: authenticatedCommand(operationReference, operationLookupSchema),
   pending_operations_load: authenticatedCommand(empty, text.nullable()),
   pending_operations_save: authenticatedCommand(z.strictObject({ value: text.nullable() }), unitResult),
+  pending_operations_others: authenticatedCommand(empty, flag),
   app_status: publicCommand('public', empty, appStatusSchema),
   recovery_retry: publicCommand('public', empty, appStatusSchema),
   setup_create: publicCommand('public', setupCreate, readyStatus.extend({ recovery_code: recoveryCodeSchema })),
@@ -934,6 +941,7 @@ export const commandSchemas = {
   backup_create: authenticatedCommand(empty, backupResult),
   backup_location_get: authenticatedCommand(empty, text.nullable()),
   backup_location_set: authenticatedCommand(z.strictObject({ clear: flag.optional() }), text.nullable()),
+  backup_status: authenticatedCommand(empty, backupStatus),
   daily_copies_list: publicCommand('dual-mode', maintenanceSession, dailyCopies),
   failure_log_list: publicCommand('dual-mode', failureLogList, failureLogEntry.array()),
   restore_prepare: publicCommand('dual-mode', restorePrepare, candidate),
@@ -966,6 +974,7 @@ export type WireMoney = z.infer<typeof wireMoneySchema>
 export type SignedMoney = z.infer<typeof signedMoneySchema>
 export type UtcMicros = z.infer<typeof utcMicrosSchema>
 export type AppStatus = z.infer<typeof appStatusSchema>
+export type BackupStatus = z.infer<typeof backupStatus>
 export type ApiError = z.infer<typeof apiErrorSchema>
 export type OperationLookup = z.infer<typeof operationLookupSchema>
 export type AuthSession = z.infer<typeof authSession>

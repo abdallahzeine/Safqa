@@ -863,6 +863,12 @@ pub struct BackupResult {
     pub created_at: UtcMicros,
 }
 #[derive(Debug, Serialize)]
+pub struct BackupStatus {
+    pub last_copy_at: Option<UtcMicros>,
+    pub second_folder: bool,
+    pub second_copy_at: Option<UtcMicros>,
+}
+#[derive(Debug, Serialize)]
 pub struct DailyCopy {
     pub name: String,
     pub created_at: UtcMicros,

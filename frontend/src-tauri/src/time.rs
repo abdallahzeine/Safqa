@@ -259,6 +259,18 @@ fn parse_bound(value: &str, upper: bool, clock: ShopClock) -> Result<i64> {
     }
 }
 
+/// The shop's business day at `at`. It begins at the day end, so with a day end of 04:00 the hour
+/// 02:30 still belongs to the day before.
+pub fn shop_day(at: UtcMicros, clock: ShopClock) -> Result<NaiveDate> {
+    Ok(at
+        .datetime()?
+        .with_timezone(&clock.zone)
+        .naive_local()
+        .checked_sub_signed(Duration::minutes(i64::from(clock.day_end_minutes)))
+        .ok_or_else(invalid)?
+        .date())
+}
+
 /// Period bounds in the shop zone. Every day is a business day that begins at the shop's day end:
 /// the presets and custom dates alike. A custom range from date A to date B runs from the day end
 /// on A up to the day end on the day after B, so it covers exactly what the same days cover as a
@@ -275,13 +287,7 @@ pub fn resolve(period: &Period, now: UtcMicros, clock: ShopClock) -> Result<Date
     }
     let (from, to, label) = match period.preset {
         Some(Preset::Today | Preset::ThisWeek | Preset::ThisMonth) => {
-            let today = now
-                .datetime()?
-                .with_timezone(&zone)
-                .naive_local()
-                .checked_sub_signed(Duration::minutes(i64::from(day_end)))
-                .ok_or_else(invalid)?
-                .date();
+            let today = shop_day(now, clock)?;
             let first = match period.preset {
                 Some(Preset::ThisWeek) => today
                     .checked_sub_days(Days::new(u64::from(today.weekday().num_days_from_monday())))
@@ -411,6 +417,21 @@ mod tests {
         assert_eq!(custom.to_exclusive, preset.to_exclusive);
         assert_eq!(custom.from_date, preset.from_date);
         assert_eq!(custom.to_date, preset.to_date);
+    }
+
+    #[test]
+    fn the_shop_day_begins_at_the_day_end() {
+        for (end, instant, day) in [
+            // 02:30 on the 23rd in Damascus (UTC+3).
+            ("04:00", "2026-12-22T23:30:00.000000Z", "2026-12-22"),
+            // 04:00 on the 23rd.
+            ("04:00", "2026-12-23T01:00:00.000000Z", "2026-12-23"),
+            ("00:00", "2026-12-22T21:00:00.000000Z", "2026-12-23"),
+        ] {
+            let at = UtcMicros::parse(instant).expect("test instant");
+            let found = shop_day(at, clock(DAMASCUS, end)).expect("shop day");
+            assert_eq!(found.to_string(), day, "{end} {instant}");
+        }
     }
 
     #[test]

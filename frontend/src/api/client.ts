@@ -263,6 +263,7 @@ export const api = {
   backupCreate: () => authed('backup_create', {}),
   backupLocationGet: () => authed('backup_location_get', {}),
   backupLocationSet: (input: CommandInput<'backup_location_set'> = {}) => authed('backup_location_set', input),
+  backupStatus: () => authed('backup_status', {}),
 
   // Signing in
   login: (username: string, password: string) => desktopInvoke('auth_login', { input: { username, password } }),
@@ -344,6 +345,9 @@ export const api = {
   // Paper: the printers on this PC (owner only), and one document sent to the shop's printer
   printersList: () => authed('printers_list', {}),
   printDocument: (input: CommandInput<'print_document'>) => authed('print_document', input),
+
+  // Whether someone else on this shop's data has a request that was never confirmed
+  pendingOthers: () => authed('pending_operations_others', {}),
 
   // Used by the recorder to ask whether a request was saved
   operationLookup: (command: CommandInput<'operation_lookup'>['command'], request: { client_reference: string }) =>

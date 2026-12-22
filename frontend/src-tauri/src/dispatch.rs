@@ -119,6 +119,9 @@ pub fn execute(store: &mut Store, command: &str, body: Value) -> Result<Value> {
             authed(body, |s, _: &Empty| operations::pending_load(store, s))
         }
         "pending_operations_save" => authed(body, |s, i| operations::pending_save(store, s, i)),
+        "pending_operations_others" => {
+            authed(body, |s, _: &Empty| operations::pending_others(store, s))
+        }
         "recovery_retry" => public(body, |_: &Empty| store.recovery_retry()),
         "setup_create" => public(body, |i| setup::setup_create(store, i)),
         "import_apply" => public(body, |i: &ImportApply| {
@@ -131,6 +134,9 @@ pub fn execute(store: &mut Store, command: &str, body: Value) -> Result<Value> {
         }),
         "backup_location_get" => authed(body, |s, _: &Empty| {
             maintenance_commands::backup_location_get(store, s)
+        }),
+        "backup_status" => authed(body, |s, _: &Empty| {
+            maintenance_commands::backup_status(store, s)
         }),
         "daily_copies_list" => public(body, |i: &DailyCopiesList| {
             candidate::list_daily_copies(store, i.session_id.as_deref())

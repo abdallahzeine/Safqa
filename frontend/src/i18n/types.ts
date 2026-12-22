@@ -697,6 +697,8 @@ export interface Strings {
     discard: string;
     checkFailed: string;
     tryAgain: string;
+    /** Another person has a request that was never confirmed. */
+    others: string;
   };
   backup: {
     secondLocation: string;
@@ -720,6 +722,14 @@ export interface Strings {
     dailyCopies: string;
     dailyCopiesHint: string;
     dailyCopiesFailed: string;
+    /** The owner's reminder while the only copies are on this PC. */
+    onlyThisPc: string;
+    remindLater: string;
+    locationChosen: string;
+    /** When the last automatic copy was made: on this PC, or in the second folder. */
+    lastCopy: string;
+    lastSecondCopy: string;
+    neverCopied: string;
   };
   pageDescription: {
     history: string;

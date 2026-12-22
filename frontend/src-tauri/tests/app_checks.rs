@@ -16,6 +16,10 @@ const SHORT_REFERENCE: &str = "a3e1f9c4-6d2b-4e8a-b7c5-0f1d3e5a7b92";
 const CUSTOMER_PAYMENT_REFERENCE: &str = "3b9d7e41-5c28-4a60-9f1e-8d2c6b0a4e75";
 // Every shop gets a new random dataset id; the sample keeps a fixed one of the same form.
 const DATASET_EPOCH: &str = "0b6f1d2e-3c4a-4b5d-8e9f-a1b2c3d4e5f6";
+const OPEN_REFERENCE: &str = "1e6a9b3c-2f4d-4a8e-b0c1-7d5e3f9a2b64";
+const DEBT_REFERENCE: &str = "9c4b2a7e-8d1f-4e3a-a5b6-0c2d4e6f8a13";
+const DEBT_PAYMENT_REFERENCE: &str = "2a8d5f1b-6c3e-4b9a-8f7d-4e1a0b9c6d52";
+const CASH_MOVEMENT_REFERENCE: &str = "6f3b8c2d-9a1e-4d7f-b4c5-8e0a2f1d3c97";
 // Recovery codes and session ids are random too; the samples keep fixed ones of the same form.
 const RECOVERY_CODE: &str = "7K3M-0QX9-B2RT-H8VW";
 const SESSION_ID: &str = "7d1c9e52-3b4a-4f60-8a1d-5e2f9c0b7a34";
@@ -303,6 +307,64 @@ fn samples() -> Value {
     let too_many_attempts = serde_json::to_value(too_many_attempts).unwrap();
     assert_eq!(too_many_attempts["code"], "too_many_attempts");
 
+    // The newest samples come from a shop of their own, so that nothing above moves.
+    let mut till = Shop::new();
+    till.freeze_clock(NOW);
+    let register_open = till
+        .call(
+            "register_open",
+            json!({"client_reference": OPEN_REFERENCE, "opening_float": "50.00", "note": "Morning"}),
+        )
+        .unwrap();
+    let debt_create = till
+        .call(
+            "debt_create",
+            json!({
+                "client_reference": DEBT_REFERENCE, "customer_name": "Huda",
+                "original_amount": "8.00", "notes": "Rice"
+            }),
+        )
+        .unwrap();
+    let debt_payment_create = till
+        .call(
+            "debt_payment_create",
+            common::payment_input(
+                DEBT_PAYMENT_REFERENCE,
+                debt_create["debt"]["id"].as_i64().unwrap(),
+                "3.00",
+                "cash",
+            ),
+        )
+        .unwrap();
+    let cash_movement_create = till
+        .call(
+            "cash_movement_create",
+            json!({
+                "client_reference": CASH_MOVEMENT_REFERENCE,
+                "session": register_open["session"]["id"],
+                "kind": "cash_in", "amount": "20.00", "reason": "Change"
+            }),
+        )
+        .unwrap();
+    let second_folder = tempfile::tempdir().unwrap();
+    till.select_second_backup_folder(second_folder.path())
+        .unwrap();
+    let mut backup_status = Value::Null;
+    common::wait_for(|| {
+        backup_status = till.call("backup_status", json!({})).unwrap();
+        !backup_status["second_copy_at"].is_null()
+    });
+    till.add_cashier("sara");
+    till.login("sara", "password2");
+    till.call(
+        "pending_operations_save",
+        json!({"value": "{\"operations\":[1]}"}),
+    )
+    .unwrap();
+    till.login(common::OWNER, OWNER_PASSWORD);
+    let pending_operations_others = till.call("pending_operations_others", json!({})).unwrap();
+    assert_eq!(pending_operations_others, true);
+
     let mut fresh = Shop::empty();
     let mut setup_create = fresh.call("setup_create", common::setup_input()).unwrap();
     setup_create["dataset_epoch"] = json!(DATASET_EPOCH);
@@ -317,6 +379,12 @@ fn samples() -> Value {
             "auth_recover": auth_recover,
             "pending_operations_load": pending_operations_load,
             "pending_operations_save": pending_operations_save,
+            "pending_operations_others": pending_operations_others,
+            "backup_status": backup_status,
+            "register_open": register_open,
+            "debt_create": debt_create,
+            "debt_payment_create": debt_payment_create,
+            "cash_movement_create": cash_movement_create,
             "backup_location_get": backup_location_get,
             "backup_location_set": backup_location_set,
             "restore_prepare": restore_prepare,

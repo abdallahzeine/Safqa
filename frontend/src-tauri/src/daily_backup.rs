@@ -6,7 +6,7 @@
 use crate::{
     backup::{DailyDirectory, DailyFile, Fingerprint, fingerprint},
     db::{Database, Paths},
-    dto::BackupResult,
+    dto::{BackupResult, BackupStatus},
     error::{ApiError, Result},
     time::UtcMicros,
 };
@@ -15,7 +15,11 @@ use rusqlite::{OptionalExtension, TransactionBehavior};
 #[cfg(windows)]
 use serde::{Deserialize, Serialize};
 #[cfg(windows)]
-use std::{fs, path::Path};
+use std::{
+    fs,
+    path::Path,
+    sync::{Mutex, PoisonError},
+};
 
 #[cfg(windows)]
 #[derive(Debug)]
@@ -109,6 +113,54 @@ pub(crate) fn remove_unfinished_copies(folder: &Path) {
     }
 }
 
+/// The open dataset's folder of automatic copies, as the saved marker writes it.
+#[cfg(windows)]
+fn daily_relative(source: &Database) -> String {
+    format!(
+        "backups/daily/{}/{}",
+        source.identity.database_uuid, source.identity.dataset_epoch
+    )
+}
+
+/// The newest automatic copy as recorded in the shop database. None when nothing, or nothing
+/// readable, is recorded.
+#[cfg(windows)]
+fn saved_marker(source: &Database) -> Result<Option<Marker>> {
+    let saved: Option<Option<String>> = source
+        .connection
+        .query_row(
+            "SELECT value FROM app_meta WHERE key='last_daily_backup'",
+            [],
+            |r| Ok(r.get(0).ok()),
+        )
+        .optional()?;
+    Ok(saved
+        .flatten()
+        .and_then(|value| serde_json::from_str(&value).ok()))
+}
+
+/// What the owner is told about the automatic copies. A time that cannot be vouched for is None.
+#[cfg(windows)]
+pub(crate) fn status(source: &Database, paths: &Paths) -> Result<BackupStatus> {
+    let relative = daily_relative(source);
+    let epoch = &source.identity.dataset_epoch;
+    let last_copy_at = saved_marker(source)?
+        .filter(|marker| &marker.dataset_epoch == epoch)
+        .filter(|marker| {
+            marker_name(marker, Path::new(&relative)).is_some_and(|name| {
+                fs::symlink_metadata(paths.root.join(&relative).join(name))
+                    .is_ok_and(|found| found.is_file())
+            })
+        })
+        .and_then(|marker| marker.created_at);
+    let second_folder = second_location(paths)?.is_some();
+    Ok(BackupStatus {
+        last_copy_at,
+        second_folder,
+        second_copy_at: second_copy_at(paths, epoch).filter(|_| second_folder),
+    })
+}
+
 #[cfg(windows)]
 fn marker_name<'a>(marker: &'a Marker, relative: &Path) -> Option<&'a str> {
     let tail = Path::new(&marker.relative_path)
@@ -147,26 +199,14 @@ pub(crate) fn write_copy(
             "Storage is busy. Retry the same request.",
         ));
     }
-    let local = now.datetime()?.with_timezone(
-        &crate::settings::load(&source.connection)
-            .unwrap_or_default()
-            .clock
-            .zone,
-    );
-    let shop_day = local.format("%Y-%m-%d").to_string();
-    let relative = format!(
-        "backups/daily/{}/{}",
-        source.identity.database_uuid, source.identity.dataset_epoch
-    );
-    let saved: Option<String> = source
-        .connection
-        .query_row(
-            "SELECT value FROM app_meta WHERE key='last_daily_backup'",
-            [],
-            |r| r.get(0),
-        )
-        .optional()?;
-    let previous = saved.and_then(|value| serde_json::from_str::<Marker>(&value).ok());
+    let clock = crate::settings::load(&source.connection)
+        .unwrap_or_default()
+        .clock;
+    let shop_day = crate::time::shop_day(now, clock)?
+        .format("%Y-%m-%d")
+        .to_string();
+    let relative = daily_relative(source);
+    let previous = saved_marker(source)?;
     if matches!(kind, CopyKind::Daily)
         && let Some(marker) = &previous
         && marker.shop_day == shop_day
@@ -205,13 +245,14 @@ pub(crate) fn write_copy(
         "INSERT INTO app_meta(key,value) VALUES('last_daily_backup',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [value])?;
     transaction.commit()?;
     let entries = retention_entries(&directory);
+    let epoch = &source.identity.dataset_epoch;
     let warnings = match pruning {
         Pruning::Immediate => {
-            enqueue_secondary(&directory, paths, &backup, None);
+            enqueue_secondary(&directory, paths, &backup, epoch, None);
             prune(&directory, name, entries)
         }
         Pruning::Background(events) => {
-            enqueue_secondary(&directory, paths, &backup, events);
+            enqueue_secondary(&directory, paths, &backup, epoch, events);
             enqueue_pruning(
                 directory.for_pruning(),
                 name.to_owned(),
@@ -325,6 +366,49 @@ pub(crate) fn second_location(paths: &Paths) -> Result<Option<std::path::PathBuf
     )
 }
 
+/// This PC's note of the last copy that reached the chosen second folder. It is kept outside the
+/// shop database, so no backup or restore carries it.
+#[cfg(windows)]
+const SECOND_NOTE: &str = "backup-location-last";
+
+/// Choosing the folder and noting a finished copy must not happen at the same time.
+#[cfg(windows)]
+static SECOND_NOTE_LOCK: Mutex<()> = Mutex::new(());
+
+#[cfg(windows)]
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct SecondNote {
+    dataset_epoch: String,
+    copied_at: UtcMicros,
+}
+
+/// Note a copy that reached `folder`, unless the owner has chosen something else since. A failure
+/// loses only the time shown to the owner: the copy itself is good.
+#[cfg(windows)]
+fn record_second_copy(paths: &Paths, folder: &Path, epoch: &str, at: UtcMicros) {
+    let _guard = SECOND_NOTE_LOCK
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if !second_location(paths).is_ok_and(|chosen| chosen.as_deref() == Some(folder)) {
+        return;
+    }
+    let note = SecondNote {
+        dataset_epoch: epoch.to_owned(),
+        copied_at: at,
+    };
+    if let Ok(value) = serde_json::to_string(&note) {
+        let _ = crate::local_storage::write(&paths.root.join(SECOND_NOTE), &value);
+    }
+}
+
+#[cfg(windows)]
+fn second_copy_at(paths: &Paths, epoch: &str) -> Option<UtcMicros> {
+    let value = crate::local_storage::read(&paths.root.join(SECOND_NOTE), 1024).ok()??;
+    let note: SecondNote = serde_json::from_str(&value).ok()?;
+    (note.dataset_epoch == epoch).then_some(note.copied_at)
+}
+
 #[cfg(windows)]
 pub(crate) fn set_second_location(paths: &Paths, folder: Option<&Path>) -> Result<Option<String>> {
     let value = folder
@@ -336,6 +420,14 @@ pub(crate) fn set_second_location(paths: &Paths, folder: Option<&Path>) -> Resul
                 .ok_or_else(ApiError::internal)
         })
         .transpose()?;
+    let _guard = SECOND_NOTE_LOCK
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    // The time noted belongs to the choice that ends here, even when the same folder is chosen.
+    match fs::remove_file(paths.root.join(SECOND_NOTE)) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
+        _ => {}
+    }
     crate::local_storage::write(
         &paths.root.join("backup-location"),
         value.as_deref().unwrap_or_default(),
@@ -348,6 +440,7 @@ fn enqueue_secondary(
     directory: &DailyDirectory,
     paths: &Paths,
     backup: &BackupResult,
+    epoch: &str,
     events: Option<&BackupEvents>,
 ) {
     use crate::backup::SecondaryCopy;
@@ -355,6 +448,8 @@ fn enqueue_secondary(
     static WORKER: Worker = Worker::new();
 
     let location = second_location(paths);
+    let noted = paths.clone();
+    let epoch = epoch.to_owned();
     let paths = paths.clone();
     let events = events.cloned();
     let at = backup.created_at;
@@ -369,21 +464,27 @@ fn enqueue_secondary(
 
     let copy = location.and_then(|folder| {
         folder
-            .map(|folder| SecondaryCopy::new(directory, backup, folder))
+            .map(|folder| {
+                SecondaryCopy::new(directory, backup, folder.clone()).map(|copy| (copy, folder))
+            })
             .transpose()
     });
-    let copy = match copy {
+    let (copy, folder) = match copy {
         Ok(Some(copy)) => copy,
         Ok(None) => return,
         Err(error) => return warn(error.code, error.message),
     };
     let queue_warning = warn.clone();
     let job = Box::new(move || match copy.publish() {
-        Ok(warnings) if warnings.has_issues() => warn(
-            "pruning_warnings",
-            "Some secondary copies could not be pruned.",
-        ),
-        Ok(_) => {}
+        Ok(warnings) => {
+            record_second_copy(&noted, &folder, &epoch, at);
+            if warnings.has_issues() {
+                warn(
+                    "pruning_warnings",
+                    "Some secondary copies could not be pruned.",
+                );
+            }
+        }
         Err(error) => warn(error.code, error.message),
     });
     if !queue(&WORKER, "secondary-backup", job) {
@@ -488,7 +589,18 @@ fn enqueue_pruning(
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
+    use crate::{
+        backup::{
+            DailyDirectory, SecondaryCopy, create_manual_snapshot, create_pre_restore_snapshot,
+        },
+        dto::{Language, SetupCreate},
+        local_storage::{TEST_FREE_BYTES, automatic_copy_bytes, database_bytes},
+        setup::setup_create,
+        state::Store,
+    };
     use chrono::NaiveDate;
+    use serde_json::json;
+    use std::sync::{Arc, Mutex};
 
     fn date(text: &str) -> NaiveDate {
         NaiveDate::parse_from_str(text, "%Y-%m-%d").expect("test date")
@@ -590,5 +702,154 @@ mod tests {
     #[test]
     fn no_copies_keep_nothing() {
         assert_eq!(kept(&[], None), Vec::<String>::new());
+    }
+
+    fn shop() -> (tempfile::TempDir, Store) {
+        let dir = tempfile::tempdir().expect("temp folder");
+        let mut store = Store::startup(Paths::app_local(dir.path().to_path_buf()));
+        setup_create(
+            &mut store,
+            &SetupCreate {
+                username: "owner".into(),
+                password: "password1".into(),
+                shop_name: "Test".into(),
+                language: Language::En,
+                currency: "SYP".into(),
+            },
+        )
+        .expect("setup_create");
+        (dir, store)
+    }
+
+    fn database(store: &Store) -> &Database {
+        store.database.as_ref().expect("shop database")
+    }
+
+    /// Run `run` on a disk that has only `free` bytes left, as far as this thread can tell.
+    fn with_free<T>(free: u64, run: impl FnOnce() -> T) -> T {
+        TEST_FREE_BYTES.set(Some(free));
+        let result = run();
+        TEST_FREE_BYTES.set(None);
+        result
+    }
+
+    /// The room a manual copy needs, and the room an automatic one needs.
+    fn room(store: &Store) -> (u64, u64) {
+        let bytes = database_bytes(&database(store).connection).expect("database size");
+        (bytes + 65536, 2 * bytes + 65536)
+    }
+
+    #[test]
+    fn an_automatic_copy_needs_room_for_one_more_whole_database() {
+        assert_eq!(automatic_copy_bytes(0), 65536);
+        assert_eq!(automatic_copy_bytes(1_000_000), 2_065_536);
+        assert_eq!(automatic_copy_bytes(u64::MAX), u64::MAX);
+    }
+
+    #[test]
+    fn automatic_copies_of_both_kinds_leave_the_database_its_room_and_manual_ones_need_less() {
+        let (_dir, store) = shop();
+        let outside = tempfile::tempdir().expect("backup folder");
+        let now = UtcMicros::parse("2026-12-22T07:38:00.000000Z").expect("test time");
+
+        let (manual, _) = room(&store);
+        with_free(manual, || {
+            create_manual_snapshot(
+                database(&store),
+                &store.paths,
+                &outside.path().join("manual.sqlite3"),
+            )
+        })
+        .expect("a manual backup");
+        with_free(manual, || {
+            create_pre_restore_snapshot(database(&store), &store.paths)
+        })
+        .expect("the copy before a restore");
+
+        for kind in [CopyKind::Daily, CopyKind::ShiftClose] {
+            let (_, automatic) = room(&store);
+            let refused = with_free(automatic - 1, || {
+                write_copy(
+                    database(&store),
+                    &store.paths,
+                    now,
+                    kind,
+                    Pruning::Immediate,
+                )
+            });
+            assert_eq!(refused.expect_err("no room").code, "storage_full");
+        }
+        let (_, automatic) = room(&store);
+        let made = with_free(automatic, || {
+            ensure_daily_backup(database(&store), &store.paths, now)
+        });
+        assert!(matches!(made, Ok(DailyBackup::Created { .. })));
+    }
+
+    #[test]
+    fn a_change_goes_on_and_the_window_is_told_when_there_is_no_room_for_a_copy() {
+        let (_dir, mut store) = shop();
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&told);
+        store.backup_events = Some(Arc::new(move |warning| {
+            seen.lock()
+                .unwrap()
+                .push(serde_json::to_value(warning).unwrap());
+        }));
+
+        let (manual, _) = room(&store);
+        with_free(manual, || store.before_write()).expect("the change goes on");
+
+        assert_eq!(*told.lock().unwrap(), [json!({"code": "storage_full"})]);
+    }
+
+    #[test]
+    fn the_copy_to_the_second_folder_needs_twice_its_length() {
+        let (_dir, store) = shop();
+        let external = tempfile::tempdir().expect("second folder");
+        let now = UtcMicros::parse("2026-12-22T07:38:00.000000Z").expect("test time");
+        let Ok(DailyBackup::Created { backup, .. }) =
+            ensure_daily_backup(database(&store), &store.paths, now)
+        else {
+            panic!("expected a daily copy");
+        };
+        let length = fs::metadata(&backup.path).expect("the copy").len();
+        let directory = DailyDirectory::open(database(&store), &store.paths).expect("daily folder");
+        let copy = || {
+            SecondaryCopy::new(&directory, &backup, external.path().to_path_buf())
+                .expect("second copy")
+        };
+
+        let first = copy();
+        let refused = with_free(2 * length - 1, || first.publish());
+        assert_eq!(refused.expect_err("no room").code, "storage_full");
+        let second = copy();
+        with_free(2 * length, || second.publish()).expect("room enough");
+    }
+
+    #[test]
+    fn the_second_copys_time_counts_only_for_the_chosen_folder_and_dataset() {
+        let (_dir, store) = shop();
+        let paths = &store.paths;
+        let first = tempfile::tempdir().expect("first folder");
+        let other = tempfile::tempdir().expect("other folder");
+        let at = UtcMicros::parse("2026-12-22T07:38:00.000000Z").expect("test time");
+        set_second_location(paths, Some(first.path())).expect("choose");
+        assert_eq!(second_copy_at(paths, "epoch"), None);
+
+        // A copy that was on its way to a folder the owner has since replaced.
+        record_second_copy(paths, other.path(), "epoch", at);
+        assert_eq!(second_copy_at(paths, "epoch"), None);
+        record_second_copy(paths, first.path(), "epoch", at);
+        assert_eq!(second_copy_at(paths, "epoch"), Some(at));
+        assert_eq!(second_copy_at(paths, "another epoch"), None);
+
+        set_second_location(paths, Some(first.path())).expect("choose again");
+        assert_eq!(second_copy_at(paths, "epoch"), None);
+        record_second_copy(paths, first.path(), "epoch", at);
+        set_second_location(paths, None).expect("remove");
+        assert_eq!(second_copy_at(paths, "epoch"), None);
+        record_second_copy(paths, first.path(), "epoch", at);
+        assert_eq!(second_copy_at(paths, "epoch"), None);
     }
 }

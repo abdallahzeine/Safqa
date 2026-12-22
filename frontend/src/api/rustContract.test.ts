@@ -18,7 +18,7 @@ function rustCommandNames(source: string): string[] {
 
 test('the Rust command inventory and the client command list name the same commands in the same order', () => {
   const rust = rustCommandNames(rustInventory)
-  expect(rust).toHaveLength(70)
+  expect(rust).toHaveLength(72)
   expect(Object.keys(commandSchemas)).toEqual(rust)
 })
 
@@ -43,6 +43,8 @@ test('real Rust replies from the golden file pass the client output checks', () 
     'app_status', 'sale_create', 'sale_return', 'sale_cancel', 'sales_report', 'document_image',
     'register_current', 'payments_history', 'operation_lookup',
     'sales_list', 'debts_list', 'audit_list',
+    'debt_create', 'debt_payment_create', 'register_open', 'cash_movement_create',
+    'pending_operations_others', 'backup_status',
   ]))
   for (const name of names) {
     expect(name in commandSchemas, name).toBe(true)

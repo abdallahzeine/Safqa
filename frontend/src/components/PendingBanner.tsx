@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
-import { apiErrorCode, onUnlocked } from '../api/client'
+import { api, apiErrorCode, onUnlocked } from '../api/client'
 import type { ErrorCode, SaleCreated } from '../api/client'
 import type { Recorder, RecordedCommand, ResolvedOperation } from '../api/recorded'
 import { useAuth } from '../auth/AuthContext'
@@ -38,6 +38,9 @@ export interface PendingValue {
   retry: (operation: PendingOperation) => Promise<void>
   discard: (operation: PendingOperation) => void
   dismiss: (id: number) => void
+  /** Another person has a request that was never confirmed. */
+  others: boolean
+  dismissOthers: () => void
 }
 
 const PendingContext = createContext<PendingValue | null>(null)
@@ -62,6 +65,7 @@ export function PendingProvider({ children }: { children: ReactNode }) {
   const [saved, setSaved] = useState<readonly SavedNotice[]>([])
   const [problems, setProblems] = useState<Readonly<Record<string, ErrorCode>>>({})
   const [retrying, setRetrying] = useState<string | null>(null)
+  const [others, setOthers] = useState(false)
   const [checkedRecorder, setCheckedRecorder] = useState<Recorder | null>(null)
 
   // What was found. Saved sales empty the cart they were paid from; `announce` also tells the cashier.
@@ -92,6 +96,14 @@ export function PendingProvider({ children }: { children: ReactNode }) {
       setCheckedRecorder(recorder)
     }, () => undefined)
   }, [recorder, apply])
+
+  // Once after sign-in: this provider lasts as long as the sign-in does, through locks and new passwords.
+  const askedOthers = useRef(false)
+  useEffect(() => {
+    if (askedOthers.current) return
+    askedOthers.current = true
+    void api.pendingOthers().then(setOthers, () => undefined)
+  }, [])
 
   const check = useCallback(async () => {
     if (!recorder) return []
@@ -173,10 +185,11 @@ export function PendingProvider({ children }: { children: ReactNode }) {
   )
 
   const dismiss = useCallback((id: number) => setSaved(prev => prev.filter(notice => notice.id !== id)), [])
+  const dismissOthers = useCallback(() => setOthers(false), [])
 
   const value = useMemo<PendingValue>(
-    () => ({ ready: recorder !== null && checkedRecorder === recorder, waiting, check, saved, problems, retrying, retry, discard, dismiss }),
-    [recorder, checkedRecorder, waiting, check, saved, problems, retrying, retry, discard, dismiss],
+    () => ({ ready: recorder !== null && checkedRecorder === recorder, waiting, check, saved, problems, retrying, retry, discard, dismiss, others, dismissOthers }),
+    [recorder, checkedRecorder, waiting, check, saved, problems, retrying, retry, discard, dismiss, others, dismissOthers],
   )
 
   return <PendingContext.Provider value={value}>{children}</PendingContext.Provider>
@@ -221,14 +234,14 @@ function amountOf(operation: PendingOperation): string | null {
   }
 }
 
-/** Shown at the top of every page: records from earlier that were saved, or that need a decision. */
+/** Shown at the top of every page: records from earlier that were saved, or that need a decision, and whether someone else has one. */
 export default function PendingBanner() {
   const { t } = useLanguage()
   const { money } = useFormat()
-  const { waiting, saved, problems, retrying, check, retry, discard, dismiss } = usePending()
+  const { waiting, saved, problems, retrying, check, retry, discard, dismiss, others, dismissOthers } = usePending()
   const [checking, setChecking] = useState(false)
 
-  if (saved.length === 0 && waiting.length === 0) return null
+  if (saved.length === 0 && waiting.length === 0 && !others) return null
 
   const lookupFailed = waiting.some(item => item.state === 'error')
   const unconfirmed = waiting.filter(item => item.state !== 'error')
@@ -295,6 +308,15 @@ export default function PendingBanner() {
           </div>
         )
       })}
+
+      {others && (
+        <div role="alert" className="alert alert-warning alert-soft">
+          <span>{t.pending.others}</span>
+          <button type="button" className="btn btn-sm btn-ghost" onClick={dismissOthers}>
+            {t.common.close}
+          </button>
+        </div>
+      )}
     </div>
   )
 }

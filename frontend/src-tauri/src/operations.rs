@@ -3,7 +3,7 @@
 use rusqlite::{Transaction, TransactionBehavior, params};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
-use std::path::PathBuf;
+use std::{path::PathBuf, time::SystemTime};
 use uuid::Uuid;
 
 use crate::{
@@ -76,6 +76,67 @@ pub fn pending_save(store: &Store, session_id: &str, input: &PendingOperationsSa
     let path = pending_file(store, session_id)?;
     std::fs::create_dir_all(path.parent().ok_or_else(ApiError::internal)?)?;
     crate::local_storage::write(&path, value)
+}
+
+/// How long another person's unconfirmed list is worth mentioning.
+const PENDING_RECENT_MICROS: i128 = 7 * 24 * 60 * 60 * 1_000_000;
+
+/// Whether someone else on this dataset has requests waiting, saved in the past week. It reads
+/// only file names and sizes and times, so it never tells who, what or how much.
+pub fn pending_others(store: &Store, session_id: &str) -> Result<bool> {
+    let own = pending_file(store, session_id)?;
+    let (Some(folder), Some((epoch, actor))) = (
+        own.parent(),
+        own.file_stem()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.rsplit_once('-')),
+    ) else {
+        return Err(ApiError::internal());
+    };
+    let entries = match std::fs::read_dir(folder) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error.into()),
+    };
+    let oldest = i128::from(UtcMicros::now().value()) - PENDING_RECENT_MICROS;
+    let prefix = format!("{epoch}-");
+    for entry in entries {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(user) = name
+            .to_str()
+            .and_then(|name| name.strip_prefix(&prefix))
+            .and_then(|name| name.strip_suffix(".json"))
+        else {
+            continue;
+        };
+        // Exactly as `pending_file` writes a user id.
+        if user == actor
+            || user.starts_with('0')
+            || !user.bytes().all(|byte| byte.is_ascii_digit())
+            || user.parse().ok().and_then(|id| Id::new(id).ok()).is_none()
+        {
+            continue;
+        }
+        // Not followed: a link is not a plain file. One that has just gone is not waiting.
+        let Ok(found) = std::fs::symlink_metadata(entry.path()) else {
+            continue;
+        };
+        if found.is_file()
+            && found.len() > 0
+            && found.modified().is_ok_and(|at| unix_micros(at) >= oldest)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn unix_micros(at: SystemTime) -> i128 {
+    match at.duration_since(SystemTime::UNIX_EPOCH) {
+        Ok(after) => after.as_micros() as i128,
+        Err(before) => -(before.duration().as_micros() as i128),
+    }
 }
 
 /// A reply that says whether it answers a repeat of a request.

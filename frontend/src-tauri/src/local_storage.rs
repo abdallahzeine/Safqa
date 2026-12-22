@@ -20,6 +20,24 @@ fn wide(path: &Path) -> Vec<u16> {
     path.as_os_str().encode_wide().chain(Some(0)).collect()
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Unit tests pretend the disk has only this much room, for their own thread.
+    pub(crate) static TEST_FREE_BYTES: std::cell::Cell<Option<u64>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Room for a copy of a database of this size.
+pub(crate) fn copy_bytes(database_bytes: u64) -> u64 {
+    database_bytes.saturating_add(65536)
+}
+
+/// An automatic copy also leaves room for one more whole database, so automatic copies can never
+/// take the space the live one needs.
+pub(crate) fn automatic_copy_bytes(database_bytes: u64) -> u64 {
+    copy_bytes(database_bytes).saturating_add(database_bytes)
+}
+
 pub(crate) fn require_space(directory: &Path, bytes: u64) -> Result<()> {
     let mut available = 0;
     if unsafe {
@@ -32,6 +50,10 @@ pub(crate) fn require_space(directory: &Path, bytes: u64) -> Result<()> {
     } == 0
     {
         return Err(std::io::Error::last_os_error().into());
+    }
+    #[cfg(test)]
+    if let Some(free) = TEST_FREE_BYTES.get() {
+        available = free;
     }
     if available < bytes {
         return Err(ApiError::new(

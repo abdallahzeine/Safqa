@@ -16,10 +16,14 @@ import {
 } from 'lucide-react';
 import { useLanguage } from '../i18n/useLanguage';
 import { useShopSettings } from '../settings/ShopSettingsProvider';
+import BackupReminder from './BackupReminder';
 import { BannerStack } from './Banner';
+import CopyTime from './CopyTime';
 import PendingBanner from './PendingBanner';
+import { useBackupStatus } from './useBackupStatus';
 import { useBanner } from './useBanner';
 import { canOpenPage, NAV_GROUP_ORDER, NAV_GROUPS, PAGE_IDS, type PageId } from '../i18n/types';
+import { lastCopy } from '../utils/backupStatus';
 import { formatDay } from '../utils/dates';
 
 interface LayoutProps {
@@ -53,6 +57,8 @@ export default function Layout({ activePage, onNavigate, shopName, username, rol
   const { settings } = useShopSettings();
   const { logout } = useAuth();
   const { clear: clearBanners } = useBanner();
+  const { status: backupStatus } = useBackupStatus();
+  const copy = lastCopy(backupStatus);
   const [menuOpen, setMenuOpen] = useState(false);
   const menuButton = useRef<HTMLButtonElement>(null);
   const activeMenuItem = useRef<HTMLButtonElement>(null);
@@ -132,11 +138,13 @@ export default function Layout({ activePage, onNavigate, shopName, username, rol
             <div className="max-h-[30%] shrink-0 overflow-y-auto">
               <BannerStack />
               <PendingBanner />
+              <BackupReminder />
             </div>
           ) : (
             <>
               <BannerStack />
               <PendingBanner />
+              <BackupReminder />
             </>
           )}
           {children}
@@ -185,6 +193,12 @@ export default function Layout({ activePage, onNavigate, shopName, username, rol
               </Fragment>
             ))}
           </ul>
+          {copy !== null && (
+            <div className="px-4 pb-4 text-xs opacity-70">
+              <p>{copy.place === 'pc' ? t.backup.lastCopy : t.backup.lastSecondCopy}</p>
+              <p><CopyTime at={copy.at} /></p>
+            </div>
+          )}
         </nav>
       </div>
     </div>

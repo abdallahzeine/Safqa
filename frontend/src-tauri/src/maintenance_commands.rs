@@ -117,6 +117,12 @@ pub fn backup_location_get(store: &Store, session_id: &str) -> Result<Option<Str
         .and_then(|path| path.into_os_string().into_string().ok()))
 }
 
+pub fn backup_status(store: &Store, session_id: &str) -> Result<dto::BackupStatus> {
+    store.authorize(&store.generation(session_id)?, Gate::Admin)?;
+    let database = store.database.as_ref().ok_or_else(ApiError::internal)?;
+    crate::daily_backup::status(database, &store.paths)
+}
+
 pub fn backup_location_begin(store: &Store, body: Value) -> Result<Option<BackupSelection>> {
     let request = dto::decode::<dto::AuthEnvelope<dto::BackupLocationSet>>(body)?.request;
     let selection = backup_selection(store, &request.session_id)?;
@@ -140,7 +146,11 @@ pub fn complete_backup_location(
     };
     crate::backup::validate_second_location(&folder, &store.paths)?;
     store.before_write()?;
-    crate::daily_backup::set_second_location(&store.paths, Some(&folder))
+    let chosen = crate::daily_backup::set_second_location(&store.paths, Some(&folder))?;
+    // A copy right away, so the new folder is not empty until tomorrow. Its failure is logged and
+    // told like any automatic copy's, and the folder stays chosen.
+    let _ = crate::register::backup_warning(store, true);
+    Ok(chosen)
 }
 
 /// Decode before any service/state effects. Release Store after receiving this
