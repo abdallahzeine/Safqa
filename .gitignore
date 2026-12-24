@@ -20,7 +20,7 @@ frontend/src-tauri/gen/
 .env
 .env.*
 *.local
-.claude/settings.local.json
+.claude
 
 # Logs
 *.log
